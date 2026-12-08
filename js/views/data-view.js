@@ -4,6 +4,29 @@ import { analyzeTest, calcTheoreticalMaxHr } from "../physiology.js";
 import { svgInnocorTimeline } from "../charts-svg.js";
 import { buildAnomalyAlertsHtml, bindAnomalyAlertEvents } from "../anomaly-banner.js";
 
+function toIsoDateInputValue(raw) {
+  const s = String(raw || "").trim();
+  if (!s) return "";
+  // Already valid YYYY-MM-DD?
+  let m = s.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (m) {
+    const yr = m[1], p2 = Number(m[2]), p3 = Number(m[3]);
+    if (p2 >= 1 && p2 <= 12 && p3 >= 1 && p3 <= 31) return `${yr}-${m[2]}-${m[3]}`;
+    // Fix swapped YYYY-DD-MM (e.g. "2025-24-09" -> "2025-09-24")
+    if (p2 > 12 && p2 <= 31 && p3 >= 1 && p3 <= 12) return `${yr}-${m[3].padStart(2, "0")}-${m[2].padStart(2, "0")}`;
+    return "";
+  }
+  // DD-MM-YYYY or DD/MM/YYYY
+  m = s.match(/^(\d{1,2})[./-](\d{1,2})[./-](\d{4})$/);
+  if (m) {
+    const d = Number(m[1]), mo = Number(m[2]), yr = m[3];
+    if (mo >= 1 && mo <= 12 && d >= 1 && d <= 31) {
+      return `${yr}-${String(mo).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+    }
+  }
+  return "";
+}
+
 export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipment, onSave, onRefreshHeader, onOpenRawInnocor, onOpenNewTestModal }) {
   const container = document.getElementById("dataContent");
   if (!container) return;
@@ -221,7 +244,7 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
           </div>
           <div class="compact-field">
             <label for="cmpDate">Dato</label>
-            <input id="cmpDate" type="date" class="compact-input compact-input-med" value="${esc(test.date || "")}" />
+            <input id="cmpDate" type="date" class="compact-input compact-input-med" value="${esc(toIsoDateInputValue(test.date))}" />
           </div>
         </div>
         <div class="field-group-row">
@@ -478,7 +501,7 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
     }
     test.innocor = parsed;
     const m = parsed.meta || {};
-    if (m.testDato) test.date = m.testDato;
+    if (m.testDato) test.date = toIsoDateInputValue(m.testDato) || m.testDato;
     if (m.vaegtKg) test.sessionMetrics.weightKg = m.vaegtKg;
     if (m.hojdeCm) test.sessionMetrics.heightCm = m.hojdeCm;
     if (athlete) {
