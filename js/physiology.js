@@ -1,0 +1,1922 @@
+export function toFiniteNum(v) {
+  if (v === null || v === undefined || v === "") return null;
+  const n = typeof v === "number" ? v : Number(String(v).trim().replace(",", "."));
+  return Number.isFinite(n) ? n : null;
+}
+
+// js/physiology.js — Exact spreadsheet calculations: Bsln+0.5/1.0/1.5/2.0, cubic ModDmax (only on max), Fat/CHO kcal & g/min, Wasserman/ExCO2, 5-zone & 3-zone models
+
+export function calcAgeYears(dobStr, refDateStr) {
+  if (!dobStr) return null;
+  const dob = new Date(dobStr);
+  const ref = refDateStr ? new Date(refDateStr) : new Date();
+  if (isNaN(dob.getTime()) || isNaN(ref.getTime())) return null;
+  const diffMs = ref.getTime() - dob.getTime();
+  return diffMs > 0 ? diffMs / (365.2425 * 24 * 3600 * 1000) : null;
+}
+
+// Tanaka theoretical max HR: 208 - 0.7 * age (matches Mingus 20.99 yr -> 193.3 bpm in your spreadsheet!)
+export function calcTheoreticalMaxHr(dobStr, testDateStr) {
+  const age = calcAgeYears(dobStr, testDateStr);
+  if (age === null) return null;
+  return +(208 - 0.7 * age).toFixed(1);
+}
+
+export function speedToPaceMmSs(kmh) {
+  if (!Number.isFinite(kmh) || kmh <= 0) return "–";
+  const totalSec = Math.round((60 / kmh) * 60);
+  const m = Math.floor(totalSec / 60);
+  const s = totalSec % 60;
+  return `${String(m).padStart(2, "0")}.${String(s).padStart(2, "0")}`;
+}
+
+export function linearRegression(points) {
+  const valid = points.filter((p) => typeof p.x === "number" && Number.isFinite(p.x) && typeof p.y === "number" && Number.isFinite(p.y));
+  if (valid.length < 2) return null;
+  const n = valid.length;
+  const sumX = valid.reduce((s, p) => s + p.x, 0);
+  const sumY = valid.reduce((s, p) => s + p.y, 0);
+  const sumXY = valid.reduce((s, p) => s + p.x * p.y, 0);
+  const sumXX = valid.reduce((s, p) => s + p.x * p.x, 0);
+  const denom = n * sumXX - sumX * sumX;
+  if (Math.abs(denom) < 1e-12) return null;
+  const slope = (n * sumXY - sumX * sumY) / denom;
+  const intercept = (sumY - slope * sumX) / n;
+  const meanY = sumY / n;
+  let ssTot = 0, ssRes = 0;
+  for (const p of valid) {
+    const pred = slope * p.x + intercept;
+    ssTot += (p.y - meanY) ** 2;
+    ssRes += (p.y - pred) ** 2;
+  }
+  const r2 = ssTot > 0 ? Math.max(0, 1 - ssRes / ssTot) : 1;
+  return { slope, intercept, r2, n };
+}
+
+// Fit 3rd-degree polynomial y = a*x^3 + b*x^2 + c*x + d via normal equations (Gaussian elimination)
+function fitCubicPolynomial(xs, ys) {
+  const n = xs.length;
+  if (n < 4) return null;
+  const deg = 3;
+  const m = deg + 1;
+  const A = Array.from({ length: m }, () => Array(m + 1).fill(0));
+  for (let r = 0; r < m; r++) {
+    for (let c = 0; c < m; c++) {
+      const pow = 2 * deg - r - c;
+      A[r][c] = xs.reduce((s, x) => s + Math.pow(x, pow), 0);
+    }
+    const yPow = deg - r;
+    A[r][m] = xs.reduce((s, x, idx) => s + ys[idx] * Math.pow(x, yPow), 0);
+  }
+  // Gaussian elimination with partial pivoting
+  for (let i = 0; i < m; i++) {
+    let maxRow = i;
+    for (let k = i + 1; k < m; k++) {
+      if (Math.abs(A[k][i]) > Math.abs(A[maxRow][i])) maxRow = k;
+    }
+    [A[i], A[maxRow]] = [A[maxRow], A[i]];
+    if (Math.abs(A[i][i]) < 1e-12) return null;
+    for (let k = i + 1; k < m; k++) {
+      const f = A[k][i] / A[i][i];
+      for (let j = i; j <= m; j++) A[k][j] -= f * A[i][j];
+    }
+  }
+  const coeffs = Array(m).fill(0);
+  for (let i = m - 1; i >= 0; i--) {
+    let sum = A[i][m];
+    for (let j = i + 1; j < m; j++) sum -= A[i][j] * coeffs[j];
+    coeffs[i] = sum / A[i][i];
+  }
+  return coeffs; // [a, b, c, d]
+}
+
+// Exact Bishop (1998) Modified Dmax matching spreadsheet (13.662 km/t on Mingus Test 1!)
+function calculateCubicModDmax(pts) {
+  if (pts.length < 4) return null;
+  const xs = pts.map((p) => p.x);
+  const ys = pts.map((p) => p.lac);
+  const coeffs = fitCubicPolynomial(xs, ys);
+  if (!coeffs) return null;
+  const [a, b, c, d] = coeffs;
+
+  // Point preceding the first lactate increase >= 0.4 mmol/L
+  let startIdx = 0;
+  for (let i = 1; i < pts.length; i++) {
+    if (pts[i].lac - pts[i - 1].lac >= 0.4) {
+      startIdx = i - 1;
+      break;
+    }
+  }
+  const x1 = xs[startIdx], y1 = ys[startIdx];
+  const x2 = xs[xs.length - 1], y2 = ys[ys.length - 1];
+  if (x2 <= x1) return null;
+
+  const slope = (y2 - y1) / (x2 - x1);
+  // Solve 3*a*x^2 + 2*b*x + (c - slope) = 0
+  const A = 3 * a, B = 2 * b, C = c - slope;
+  let bestX = null;
+  if (Math.abs(A) < 1e-12) {
+    if (Math.abs(B) > 1e-12) {
+      const root = -C / B;
+      if (root >= x1 && root <= x2) bestX = root;
+    }
+  } else {
+    const disc = B * B - 4 * A * C;
+    if (disc >= 0) {
+      const r1 = (-B + Math.sqrt(disc)) / (2 * A);
+      const r2 = (-B - Math.sqrt(disc)) / (2 * A);
+      const cands = [r1, r2].filter((r) => r >= x1 && r <= x2);
+      // Pick the root where line is ABOVE the curve (y_line - y_poly > 0) with maximum positive distance
+      let maxDiff = -Infinity;
+      for (const r of cands) {
+        const yPoly = ((a * r + b) * r + c) * r + d;
+        const yLine = y1 + slope * (r - x1);
+        const diff = yLine - yPoly;
+        if (diff > maxDiff) {
+          maxDiff = diff;
+          bestX = r;
+        }
+      }
+    }
+  }
+
+  if (bestX === null) return null;
+  const lacAtBest = ((a * bestX + b) * bestX + c) * bestX + d;
+  return { intensity: bestX, lactate: Math.max(0, lacAtBest) };
+}
+
+function interpolateXAtLactate(pts, targetLac) {
+  // Search after minimum baseline point so initial slight warm-up drop doesn't confuse crossing
+  let minIdx = 0;
+  for (let i = 1; i < pts.length; i++) {
+    if (pts[i].lac < pts[minIdx].lac) minIdx = i;
+  }
+  for (let i = minIdx; i < pts.length - 1; i++) {
+    const a = pts[i], b = pts[i + 1];
+    if (a.lac <= targetLac && b.lac >= targetLac) {
+      const dLac = b.lac - a.lac;
+      if (Math.abs(dLac) < 1e-9) return a.x;
+      return a.x + ((targetLac - a.lac) / dLac) * (b.x - a.x);
+    }
+  }
+  return null;
+}
+
+export function interpolateLactateAtIntensity(steps, targetX) {
+  if (!Number.isFinite(targetX)) return null;
+  const pts = (steps || [])
+    .filter((s) => toFiniteNum(s.intensity) !== null && toFiniteNum(s.lactate) !== null)
+    .map((s) => ({ x: Number(s.intensity), lac: Number(s.lactate) }))
+    .sort((a, b) => a.x - b.x);
+  if (!pts.length) return null;
+  if (pts.length === 1) return Math.abs(pts[0].x - targetX) < 0.01 ? pts[0].lac : null;
+  if (targetX <= pts[0].x) return pts[0].lac;
+  if (targetX >= pts[pts.length - 1].x) return pts[pts.length - 1].lac;
+  for (let i = 0; i < pts.length - 1; i++) {
+    const a = pts[i], b = pts[i + 1];
+    if (targetX >= a.x && targetX <= b.x) {
+      const dx = b.x - a.x;
+      if (Math.abs(dx) < 1e-9) return a.lac;
+      return a.lac + ((targetX - a.x) / dx) * (b.lac - a.lac);
+    }
+  }
+  return null;
+}
+
+// Lactate calculation table: Bsln+0.5, Bsln+1.0, Bsln+1.5, Bsln+2.0 — and ModDmax ONLY when it is a max step test!
+export function computeLactateCalculationsTable(steps, hrReg, vo2Reg, showModDmax) {
+  const pts = steps
+    .filter((s) => toFiniteNum(s.intensity) !== null && toFiniteNum(s.lactate) !== null)
+    .map((s) => ({ x: Number(s.intensity), lac: Number(s.lactate), hr: Number(s.hr) }))
+    .sort((a, b) => a.x - b.x);
+
+  if (pts.length < 2) return [];
+
+  const bsln = Math.min(...pts.map((p) => p.lac));
+  const hrAt = (x) => (hrReg && typeof x === "number" ? hrReg.slope * x + hrReg.intercept : null);
+  const vo2At = (x) => (vo2Reg && typeof x === "number" ? vo2Reg.slope * x + vo2Reg.intercept : null);
+
+  const rows = [
+    { id: "bsln_05", label: "Bsln + 0.5 (LT1)", offset: 0.5, role: "lt1" },
+    { id: "bsln_10", label: "Bsln + 1.0", offset: 1.0, role: "lt1_alt" },
+    { id: "bsln_15", label: "Bsln + 1.5 (LT2)", offset: 1.5, role: "lt2" },
+    { id: "bsln_20", label: "Bsln + 2.0", offset: 2.0, role: "lt2_alt" }
+  ].map((item) => {
+    const target = bsln + item.offset;
+    const xVal = interpolateXAtLactate(pts, target);
+    return {
+      id: item.id,
+      label: item.label,
+      role: item.role,
+      available: xVal !== null,
+      intensity: xVal,
+      lactate: xVal !== null ? target : null,
+      hr: xVal !== null ? hrAt(xVal) : null,
+      vo2: xVal !== null ? vo2At(xVal) : null
+    };
+  });
+
+  if (showModDmax) {
+    const mod = calculateCubicModDmax(pts);
+    if (mod) {
+      rows.push({
+        id: "mod_dmax",
+        label: "ModDmax",
+        role: "lt2",
+        available: true,
+        intensity: mod.intensity,
+        lactate: mod.lactate,
+        hr: hrAt(mod.intensity),
+        vo2: vo2At(mod.intensity)
+      });
+    }
+  }
+
+  return rows;
+}
+
+function computeStepPlateauStatus(step, rawSeries, isPureMaxTest) {
+  const f = Number(step.fromRow);
+  const t = Number(step.toRow);
+  const cv = typeof step.cvVo2Pct === "number" ? step.cvVo2Pct : null;
+  if (isPureMaxTest) {
+    return { durationSec: Number.isFinite(f) && Number.isFinite(t) && t >= f ? (t - f + 1) * 10 : null, isSteadyPlateau: false, vo2DriftMl: null };
+  }
+
+  let sampleCount = Number.isFinite(f) && Number.isFinite(t) && t >= f ? (t - f + 1) : 0;
+  let durationSec = sampleCount > 0 ? sampleCount * 10 : null;
+  let vo2DriftMl = typeof step.vo2DriftMl === "number" ? step.vo2DriftMl : null;
+
+  if (rawSeries.length > 0 && sampleCount > 0) {
+    const slice = rawSeries.filter((r) => r.seqRow >= f && r.seqRow <= t);
+    if (slice.length > 0) {
+      sampleCount = slice.length;
+      const s0 = slice[0].sec, s1 = slice[slice.length - 1].sec;
+      durationSec = Number.isFinite(s0) && Number.isFinite(s1) && s1 >= s0 ? (s1 - s0) + 10 : slice.length * 10;
+      const vo2s = slice.map((x) => x.vo2Lmin).filter((v) => typeof v === "number" && v > 0);
+      const half = Math.floor(vo2s.length / 2);
+      if (half >= 2) {
+        const m1 = vo2s.slice(0, half).reduce((a, b) => a + b, 0) / half;
+        const m2 = vo2s.slice(-half).reduce((a, b) => a + b, 0) / half;
+        vo2DriftMl = (m2 - m1) * 1000;
+      }
+    }
+  }
+
+  // Steady-state plateau on submax / long intervals: >= 60s (>= 6 samples), CV% <= 5.0%, and |drift| <= 135 mL/min
+  const isSteadyPlateau = Boolean(
+    sampleCount >= 6 &&
+    (durationSec === null || durationSec >= 55) &&
+    cv !== null &&
+    cv <= 5.0 &&
+    (vo2DriftMl === null || Math.abs(vo2DriftMl) <= 135)
+  );
+
+  return { sampleCount, durationSec, vo2DriftMl, isSteadyPlateau };
+}
+
+function detectStepIncompleteStatus(step, idx, allSteps, isMaxTest) {
+  if (step.isIncomplete === true) return { isIncomplete: true, reason: "Markeret ufuldstændigt" };
+  if (step.isIncomplete === false) return { isIncomplete: false, reason: "" };
+
+  const isLast = idx === allSteps.length - 1;
+  if (!isLast || allSteps.length < 3) return { isIncomplete: false, reason: "" };
+
+  const r1 = Number(step.fromRow);
+  const r2 = Number(step.toRow);
+  const hasRows = Number.isFinite(r1) && Number.isFinite(r2) && r2 >= r1;
+  const sampleCnt = hasRows ? (r2 - r1 + 1) : null;
+
+  const prevVo2 = allSteps[idx - 1]?.vo2Lmin;
+  const curVo2 = step.vo2Lmin;
+  const vo2DidNotRise = typeof prevVo2 === "number" && typeof curVo2 === "number" && curVo2 < prevVo2 + 0.05;
+
+  if (isMaxTest && sampleCnt !== null && sampleCnt <= 4 && vo2DidNotRise) {
+    return { isIncomplete: true, reason: `Kort sluttrin (${sampleCnt * 10}s) før VO2 nåede op` };
+  }
+  return { isIncomplete: false, reason: "" };
+}
+
+export function analyzeTest(test, athleteProfile = {}) {
+  const weightKg = Number(test.sessionMetrics?.weightKg) || 75;
+  const isPureMaxTest = test.protocolType === "vo2_max";
+  const isMaxTest = isPureMaxTest ? true : (test.isMaxTest !== undefined ? Boolean(test.isMaxTest) : (test.protocolType !== "submax_vo2" && test.protocolType !== "peak_watt"));
+  const steps = Array.isArray(test.steps) ? test.steps : [];
+  const rawSeries = Array.isArray(test.innocor?.series) ? test.innocor.series : [];
+
+  const enrichedSteps = steps.map((s, idx) => {
+    const intensity = Number(s.intensity);
+    const vo2Lmin = typeof s.vo2Lmin === "number" && Number.isFinite(s.vo2Lmin) ? s.vo2Lmin : null;
+    const vco2Lmin = typeof s.vco2Lmin === "number" && Number.isFinite(s.vco2Lmin) ? s.vco2Lmin : null;
+    const veLmin = typeof s.veLmin === "number" && Number.isFinite(s.veLmin) ? s.veLmin : null;
+    const rf = typeof s.rf === "number" && Number.isFinite(s.rf) ? s.rf : null;
+    const rq = (s.rqManual && typeof s.rq === "number" && Number.isFinite(s.rq)) ? s.rq : (vo2Lmin && vco2Lmin && vo2Lmin > 0 ? vco2Lmin / vo2Lmin : (typeof s.rq === "number" ? s.rq : null));
+    const vo2MlKgMin = vo2Lmin !== null && weightKg > 0 ? (vo2Lmin * 1000) / weightKg : null;
+
+    // Economy: Running economy (ml/kg/km) or Cycling Gross Efficiency (%)
+    let economyValue = null;
+    if (test.modality === "running") {
+      if (vo2MlKgMin !== null && intensity > 0) economyValue = vo2MlKgMin * (60 / intensity);
+    } else if (vo2Lmin !== null && intensity > 0) {
+      const kcalM = vco2Lmin !== null ? (3.869 * vo2Lmin + 1.195 * vco2Lmin) : (vo2Lmin * 4.9);
+      if (kcalM > 0) economyValue = ((intensity * 0.014333) / kcalM) * 100;
+    }
+
+    // Exact substrate & energy math from your spreadsheet (R060-R066)
+    let kcalMin = null, fatKcalMin = null, choKcalMin = null, fatGMin = null, choGMin = null, veVo2 = null, veVco2 = null, exCo2 = null;
+    if (vo2Lmin !== null && rq !== null) {
+      const vco2Est = vco2Lmin !== null ? vco2Lmin : vo2Lmin * rq;
+      kcalMin = 3.869 * vo2Lmin + 1.195 * vco2Est;
+      const fatShare = Math.max(0, Math.min(1, (1.0 - rq) / 0.3));
+      const choShare = 1.0 - fatShare;
+      fatKcalMin = kcalMin * fatShare;
+      choKcalMin = kcalMin * choShare;
+      fatGMin = fatKcalMin / 9.4;
+      choGMin = choKcalMin / 4.2;
+      if (veLmin !== null && vo2Lmin > 0) veVo2 = veLmin / vo2Lmin;
+      if (veLmin !== null && vco2Est > 0) veVco2 = veLmin / vco2Est;
+      if (vco2Est > 0 && vo2Lmin > 0) exCo2 = (vco2Est * vco2Est) / vo2Lmin - vco2Est;
+    }
+
+    const incInfo = detectStepIncompleteStatus(s, idx, steps, isMaxTest);
+    return {
+      ...s,
+      isIncomplete: incInfo.isIncomplete,
+      incompleteReason: incInfo.reason,
+      metrics: {
+        vo2Lmin,
+        vco2Lmin,
+        veLmin,
+        rf,
+        vtL: veLmin !== null && rf !== null && rf > 0 ? veLmin / rf : null,
+        o2Pulse: vo2Lmin !== null && Number(s.hr) > 30 ? (vo2Lmin * 1000) / Number(s.hr) : null,
+        caloricCostKcalKgKm: test.modality === "running" && kcalMin !== null && weightKg > 0 && intensity > 0 ? (kcalMin / weightKg) * (60 / intensity) : null,
+        vo2MlKgMin,
+        rq,
+        economyValue,
+        kcalMin,
+        fatKcalMin,
+        choKcalMin,
+        fatGMin,
+        choGMin,
+        veVo2,
+        veVco2,
+        exCo2,
+        cvVo2Pct: typeof s.cvVo2Pct === "number" ? s.cvVo2Pct : null,
+        ...computeStepPlateauStatus(s, rawSeries, isPureMaxTest)
+      }
+    };
+  });
+
+  // Regressions (HR and VO2 vs intensity)
+  const hrReg = linearRegression(
+    enrichedSteps
+      .filter((s) => Number.isFinite(Number(s.intensity)) && Number.isFinite(Number(s.hr)) && Number(s.hr) > 0)
+      .map((s) => ({ x: Number(s.intensity), y: Number(s.hr) }))
+  );
+  const vo2Reg = linearRegression(
+    enrichedSteps
+      .filter((s) => Number.isFinite(Number(s.intensity)) && typeof s.metrics.vo2Lmin === "number")
+      .map((s) => ({ x: Number(s.intensity), y: s.metrics.vo2Lmin }))
+  );
+
+  // Max data (either explicit maxData row or peak across steps)
+  const stepVo2s = enrichedSteps.map((s) => s.metrics.vo2Lmin).filter((v) => typeof v === "number");
+  const peakStepVo2 = stepVo2s.length ? Math.max(...stepVo2s) : null;
+  const maxRowVo2 = typeof test.maxData?.vo2Lmin === "number" && test.maxData.vo2Lmin > 0 ? test.maxData.vo2Lmin : null;
+  const vo2MaxLmin = maxRowVo2 || peakStepVo2;
+  const kondital = vo2MaxLmin !== null && weightKg > 0 ? (vo2MaxLmin * 1000) / weightKg : null;
+
+  // Plateau check (Taylor criterion: last vs 2nd last step < 2.1 ml/kg/min or < 150 ml/min)
+  let vo2DiffLastTwoMl = null;
+  if (stepVo2s.length >= 2) {
+    vo2DiffLastTwoMl = (stepVo2s[stepVo2s.length - 1] - stepVo2s[stepVo2s.length - 2]) * 1000;
+  }
+
+  // Theoretical Max HR from DOB
+  const theoMaxHr = calcTheoreticalMaxHr(athleteProfile?.dob, test.date) || Number(test.sessionMetrics?.estMaxHr) || 193;
+  const stepHrs = enrichedSteps.map((s) => toFiniteNum(s.hr)).filter((v) => v !== null && v > 0);
+  const peakStepHr = stepHrs.length ? Math.max(...stepHrs) : null;
+  const maxDataHr = toFiniteNum(test.maxData?.hr);
+  const explicitSessionMaxHr = toFiniteNum(test.sessionMetrics?.measuredMaxHr);
+  const bestObservedMaxHr = isMaxTest
+    ? (Math.max(maxDataHr || 0, peakStepHr || 0) || null)
+    : (maxDataHr || null);
+  const measMaxHr = explicitSessionMaxHr || bestObservedMaxHr;
+  const maxHr = measMaxHr || theoMaxHr;
+  const maxHrSource = measMaxHr ? "Målt maxpuls" : "Teoretisk maxpuls";
+
+  const lacts = enrichedSteps.map((s) => toFiniteNum(s.lactate)).filter((v) => v !== null);
+  const maxLacOverride = toFiniteNum(test.maxData?.lactate);
+  const peakLactate = maxLacOverride || (lacts.length ? Math.max(...lacts) : null);
+
+  const rqs = enrichedSteps.map((s) => s.metrics.rq).filter((v) => typeof v === "number");
+  const peakRq = Math.max(Number(test.maxData?.rq) || 0, ...(rqs.length ? rqs : [0])) || null;
+
+  const ves = enrichedSteps.map((s) => s.metrics.veLmin).filter((v) => typeof v === "number");
+  const peakVe = Math.max(Number(test.maxData?.veLmin) || 0, ...(ves.length ? ves : [0])) || null;
+  const peakVeVo2 = vo2MaxLmin && peakVe ? peakVe / vo2MaxLmin : null;
+
+  const economies = enrichedSteps.map((s) => s.metrics.economyValue).filter((v) => typeof v === "number");
+  const meanEconomy = economies.length ? economies.reduce((a, b) => a + b, 0) / economies.length : null;
+
+  // Max incline check (on incline ramp tests we do NOT know flat vVO2max!)
+  const maxStepIncline = test.modality === "running"
+    ? enrichedSteps.reduce((m, s) => Math.max(m, Number(s.inclineOrWkg) || 0), Number(test.fixedInclinePct) || 0)
+    : 0;
+
+  // ModDmax is ONLY valid/shown on a Max step test (trappetest til max), never on submax cutoff or pure max ramp
+  const isMaxStepTest = Boolean(isMaxTest && !isPureMaxTest && test.protocolType !== "peak_watt");
+  const calcTable = isPureMaxTest ? [] : computeLactateCalculationsTable(enrichedSteps, hrReg, vo2Reg, isMaxStepTest);
+
+  // Resolve LT1 and LT2 (skipped completely on pure Max-Ramp tests!)
+  const hrAtInt = (x) => (hrReg && typeof x === "number" && Number.isFinite(x) ? hrReg.slope * x + hrReg.intercept : null);
+  const vo2AtInt = (x) => (vo2Reg && typeof x === "number" && Number.isFinite(x) ? vo2Reg.slope * x + vo2Reg.intercept : null);
+  const lacAtInt = (x) => interpolateLactateAtIntensity(enrichedSteps, x);
+
+  let lt1 = null, lt2 = null;
+  if (!isPureMaxTest) {
+    if (test.manualLt1?.enabled && Number.isFinite(Number(test.manualLt1.intensity))) {
+      const inten = Number(test.manualLt1.intensity);
+      lt1 = {
+        source: test.manualLt1.methodLabel || "Valgt",
+        intensity: inten,
+        lactate: lacAtInt(inten) ?? (Number.isFinite(Number(test.manualLt1.lactate)) ? Number(test.manualLt1.lactate) : null),
+        hr: hrAtInt(inten) ?? (Number.isFinite(Number(test.manualLt1.hr)) ? Number(test.manualLt1.hr) : null),
+        vo2: vo2AtInt(inten)
+      };
+    } else {
+      const def1 = calcTable.find((r) => r.id === "bsln_05" && r.available);
+      if (def1) lt1 = { source: def1.label, intensity: def1.intensity, lactate: def1.lactate, hr: def1.hr, vo2: def1.vo2 };
+    }
+
+    if (test.manualLt2?.enabled && Number.isFinite(Number(test.manualLt2.intensity))) {
+      const inten = Number(test.manualLt2.intensity);
+      lt2 = {
+        source: test.manualLt2.methodLabel || "Valgt",
+        intensity: inten,
+        lactate: lacAtInt(inten) ?? (Number.isFinite(Number(test.manualLt2.lactate)) ? Number(test.manualLt2.lactate) : null),
+        hr: hrAtInt(inten) ?? (Number.isFinite(Number(test.manualLt2.hr)) ? Number(test.manualLt2.hr) : null),
+        vo2: vo2AtInt(inten)
+      };
+    } else {
+      const def2 = (isMaxStepTest && calcTable.find((r) => r.id === "mod_dmax" && r.available)) || calcTable.find((r) => r.id === "bsln_15" && r.available);
+      if (def2) lt2 = { source: def2.label, intensity: def2.intensity, lactate: def2.lactate, hr: def2.hr, vo2: def2.vo2 };
+    }
+  }
+
+  // FatMax & Ventilatory hints (only meaningful when submax stages exist; on pure Max-Ramp we use dedicated maxRampAnalysis)
+  let fatMaxStep = null;
+  const fatSteps = enrichedSteps.filter((s) => Number.isFinite(Number(s.intensity)) && typeof s.metrics.fatGMin === "number");
+  if (!isPureMaxTest && fatSteps.length > 0) {
+    let bestIdx = 0;
+    for (let i = 1; i < fatSteps.length; i++) {
+      if (fatSteps[i].metrics.fatGMin > fatSteps[bestIdx].metrics.fatGMin) bestIdx = i;
+    }
+    const s0 = fatSteps[0];
+    const startHrPct = s0.hr && maxHr ? (Number(s0.hr) / maxHr) * 100 : null;
+    const alreadyPastFatMax =
+      bestIdx === 0 &&
+      fatSteps.length >= 2 &&
+      fatSteps[1].metrics.fatGMin < s0.metrics.fatGMin &&
+      ((s0.metrics.rq !== null && s0.metrics.rq >= 0.89) || (startHrPct !== null && startHrPct >= 78));
+
+    fatMaxStep = {
+      intensity: Number(fatSteps[bestIdx].intensity),
+      fatGMin: fatSteps[bestIdx].metrics.fatGMin,
+      hr: Number(fatSteps[bestIdx].hr) || null,
+      alreadyAboveAtStart: alreadyPastFatMax,
+      startRq: s0.metrics.rq,
+      startHrPct
+    };
+  }
+
+  let vt1Hint = null, vt2Hint = null;
+  const ventSteps = enrichedSteps.filter((s) => Number.isFinite(Number(s.intensity)) && typeof s.metrics.veVo2 === "number");
+  if (!isPureMaxTest && ventSteps.length >= 3) {
+    const v0 = ventSteps[0];
+    const v1 = ventSteps[1];
+    const startHrPct = v0.hr && maxHr ? (Number(v0.hr) / maxHr) * 100 : null;
+
+    let minVeVo2Idx = 0;
+    for (let i = 1; i < ventSteps.length - 1; i++) {
+      if (ventSteps[i].metrics.veVo2 <= ventSteps[minVeVo2Idx].metrics.veVo2) minVeVo2Idx = i;
+    }
+
+    const risingFromFirstStep = minVeVo2Idx === 0 && (v1.metrics.veVo2 - v0.metrics.veVo2 > 0.8);
+    const startedAboveVt1 = risingFromFirstStep && ((v0.metrics.rq !== null && v0.metrics.rq >= 0.89) || (startHrPct !== null && startHrPct >= 78));
+
+    if (startedAboveVt1) {
+      vt1Hint = {
+        startedAboveVt1: true,
+        startIntensity: Number(v0.intensity),
+        startRq: v0.metrics.rq,
+        startHr: Number(v0.hr) || null,
+        startHrPct
+      };
+    } else {
+      let breakIdx = minVeVo2Idx;
+      if (minVeVo2Idx === 0 && ventSteps.length >= 4) {
+        for (let i = 1; i < ventSteps.length - 1; i++) {
+          const sPrev = (ventSteps[i].metrics.veVo2 - ventSteps[i - 1].metrics.veVo2) / Math.max(0.1, Number(ventSteps[i].intensity) - Number(ventSteps[i - 1].intensity));
+          const sNext = (ventSteps[i + 1].metrics.veVo2 - ventSteps[i].metrics.veVo2) / Math.max(0.1, Number(ventSteps[i + 1].intensity) - Number(ventSteps[i].intensity));
+          if (sNext > sPrev + 0.8) { breakIdx = i; break; }
+        }
+      }
+      vt1Hint = {
+        startedAboveVt1: false,
+        intensity: Number(ventSteps[breakIdx].intensity),
+        veVo2: ventSteps[breakIdx].metrics.veVo2,
+        hr: Number(ventSteps[breakIdx].hr) || null
+      };
+    }
+
+    const vco2Steps = ventSteps.filter((s) => typeof s.metrics.veVco2 === "number");
+    if (vco2Steps.length >= 4) {
+      let bestK = -1;
+      let bestSse = Infinity;
+      for (let k = 1; k < vco2Steps.length - 1; k++) {
+        const leftPts = vco2Steps.slice(0, k + 1).map((s) => ({ x: Number(s.intensity), y: s.metrics.veVco2 }));
+        const rightPts = vco2Steps.slice(k).map((s) => ({ x: Number(s.intensity), y: s.metrics.veVco2 }));
+        const regL = linearRegression(leftPts);
+        const regR = linearRegression(rightPts);
+        const rqAtK = vco2Steps[k].metrics.rq ?? 0;
+        if (regL && regR && regR.slope > regL.slope + 0.55 && rqAtK >= 0.94) {
+          const sseL = leftPts.reduce((acc, p) => acc + (p.y - (regL.slope * p.x + regL.intercept)) ** 2, 0);
+          const sseR = rightPts.reduce((acc, p) => acc + (p.y - (regR.slope * p.x + regR.intercept)) ** 2, 0);
+          if (sseL + sseR < bestSse) {
+            bestSse = sseL + sseR;
+            bestK = k;
+          }
+        }
+      }
+      if (bestK > 0) {
+        const st = vco2Steps[bestK];
+        const stNext = vco2Steps[bestK + 1];
+        vt2Hint = {
+          intensity: Number(st.intensity),
+          veVco2: st.metrics.veVco2,
+          nextVeVco2: stNext?.metrics.veVco2 ?? null,
+          rq: st.metrics.rq,
+          hr: Number(st.hr) || null
+        };
+      }
+    }
+  }
+
+  // Max intensity achieved
+  const ints = enrichedSteps.map((s) => Number(s.intensity)).filter((v) => Number.isFinite(v));
+  const peakIntensity = Number(test.maxData?.intensity) || (ints.length ? Math.max(...ints) : null);
+  const peakWatt = test.modality === "cycling" ? peakIntensity : null;
+
+  // Scientifically rigorous Submax Extrapolation (Billat & Koralsztein 1996 / Åstrand-ACSM / Daniels)
+  const hasKnownMeasuredMaxHr = Boolean(Number(test.sessionMetrics?.measuredMaxHr) > 100);
+  const submaxExtrapolation = !isMaxTest
+    ? evaluateSubmaxExtrapolation({
+        test,
+        enrichedSteps,
+        weightKg,
+        maxHr,
+        hasKnownMeasuredMaxHr,
+        lt2
+      })
+    : null;
+
+  // Estimated vVO2max / wVO2max:
+  // - Pure Max-Ramp with incline: null (we do not know flat vVO2max without submax economy!)
+  // - Max Step Test (INEOS): from measured VO2max & flat step VO2-speed regression (if R² >= 0.90)
+  // - Submax Cutoff Test: ONLY if submaxExtrapolation passes all scientific validity gates!
+  let estVvo2Max = null;
+  let estVvo2MaxSource = null;
+  if (isPureMaxTest) {
+    estVvo2Max = null;
+  } else if (isMaxTest) {
+    if (vo2MaxLmin && vo2Reg && vo2Reg.slope > 1e-4 && vo2Reg.r2 >= 0.88 && maxStepIncline <= 2.0) {
+      const cand = (vo2MaxLmin - vo2Reg.intercept) / vo2Reg.slope;
+      if (cand > 5 && cand < (test.modality === "cycling" ? 800 : 28)) {
+        estVvo2Max = cand;
+        estVvo2MaxSource = "Målt VO2max + økonomi";
+      }
+    }
+  } else if (submaxExtrapolation?.isValid) {
+    estVvo2Max = submaxExtrapolation.extrapolatedVvo2Max;
+    estVvo2MaxSource = submaxExtrapolation.confidenceLabel;
+  }
+
+  // Dedicated Max-Ramp Progression & VO2 Flattening Analysis (knows whether speed or incline drives the ramp!)
+  const maxRampAnalysis = isMaxTest
+    ? analyzeMaxProgressionAndPlateau({
+        test,
+        enrichedSteps,
+        rawSeries,
+        weightKg,
+        vo2MaxLmin,
+        kondital,
+        maxHr,
+        theoMaxHr,
+        peakRq,
+        peakVeVo2,
+        peakLactate
+      })
+    : null;
+
+  const taylorCriteria = isMaxTest
+    ? computeTaylorMaxCriteria({
+        isMaxTest,
+        maxRampAnalysis,
+        vo2DiffLastTwoMl,
+        weightKg,
+        peakRq,
+        maxHr,
+        theoMaxHr,
+        hasMeasuredHr: Boolean(measMaxHr),
+        peakVeVo2,
+        peakLactate,
+        borgPeak: test.sessionMetrics?.borgPeak
+      })
+    : null;
+
+  // Zone Mode:
+  // - Pure Maxtest (`vo2_max`): ALWAYS `"hr_max_only"` -> based strictly on MaxHR, NO speeds or paces!
+  // - Step / Submax test with LT2: `"lactate_thresholds"`
+  // - Step / Submax test without LT2: `"hr_max_fallback"`
+  const hasLtThresholds = !isPureMaxTest && Boolean(lt2 && lt2.hr && (lt2.intensity || hrReg));
+  const zoneMode = isPureMaxTest ? "hr_max_only" : (hasLtThresholds ? "lactate_thresholds" : "hr_max_fallback");
+  const hideSpeedAndPaceInZones = isPureMaxTest;
+
+  const { zones5, zones3 } = buildZoneModels({
+    zoneMode,
+    hideSpeedAndPace: hideSpeedAndPaceInZones,
+    modality: test.modality,
+    maxHr,
+    peakIntensity,
+    lt1,
+    lt2,
+    hrReg
+  });
+
+  const deepPhysiology = computeDeepSingleTestInsights({
+    test,
+    isMaxTest,
+    isPureMaxTest,
+    weightKg,
+    maxHr,
+    vo2MaxLmin,
+    kondital,
+    meanEconomy: isPureMaxTest && maxStepIncline > 0.5 ? null : meanEconomy,
+    enrichedSteps,
+    lt1,
+    lt2,
+    hrReg,
+    vo2Reg,
+    submaxExtrapolation
+  });
+
+  const dataDiagnostics = detectDataAnomaliesAndBaseline({
+    test,
+    enrichedSteps,
+    rawSeries,
+    isMaxTest,
+    isPureMaxTest,
+    vo2MaxLmin,
+    kondital,
+    maxHr,
+    measMaxHr,
+    explicitSessionMaxHr,
+    maxDataHr,
+    peakStepHr,
+    theoMaxHr,
+    peakRq,
+    peakLactate
+  });
+
+  return {
+    dataDiagnostics,
+    deepPhysiology,
+    submaxExtrapolation,
+    maxRampAnalysis,
+    taylorCriteria,
+    isMaxTest,
+    isPureMaxTest,
+    isMaxStepTest,
+    hideSpeedAndPaceInZones,
+    maxStepIncline,
+    weightKg,
+    theoMaxHr,
+    enrichedSteps,
+    vo2MaxLmin,
+    kondital,
+    estVvo2Max,
+    estVvo2MaxSource,
+    vo2DiffLastTwoMl,
+    maxHr,
+    maxHrSource,
+    peakLactate,
+    peakRq,
+    peakVe,
+    peakVeVo2,
+    peakIntensity,
+    peakWatt,
+    meanEconomy: isPureMaxTest && maxStepIncline > 0.5 ? null : meanEconomy,
+    fatMaxStep,
+    vt1Hint,
+    vt2Hint,
+    hrReg,
+    vo2Reg,
+    calcTable,
+    lt1,
+    lt2,
+    zoneMode,
+    zones5,
+    zones3,
+    zones: zones5
+  };
+}
+
+function buildZoneModels({ zoneMode, hideSpeedAndPace = false, modality, maxHr, peakIntensity, lt1, lt2, hrReg }) {
+  const isRunning = modality === "running";
+  const unit = isRunning ? "km/t" : "W";
+  const intFromHr = (hr) => {
+    if (hideSpeedAndPace) return null;
+    if (!hrReg || Math.abs(hrReg.slope) < 1e-5 || !Number.isFinite(hr)) return null;
+    const v = (hr - hrReg.intercept) / hrReg.slope;
+    return v > 0 ? v : null;
+  };
+
+  if (zoneMode === "lactate_thresholds" && lt2?.hr) {
+    const refHr = lt2.hr;
+    const refInt = lt2.intensity || intFromHr(refHr);
+    const maxInt = peakIntensity || (refInt ? refInt * 1.22 : null);
+
+    // 5-zone model anchored on LT2 (% of LT2: 50-75%, 75-85%, 85-95%, 95-102%, 102%-max + Zone 6 Speed endurance)
+    const defs5 = [
+      { cls: "zone-tr-1", zone: "1. Restitution", fromPct: "50%", toPct: "75%", f1: 0.50, f2: 0.75, rpe: "1-2", color: "#8ab8e6" },
+      { cls: "zone-tr-2", zone: "2. Udholdenhed", fromPct: "75%", toPct: "85%", f1: 0.75, f2: 0.85, rpe: "2-3", color: "#a4d49c" },
+      { cls: "zone-tr-3", zone: "3. Tempo", fromPct: "85%", toPct: "95%", f1: 0.85, f2: 0.95, rpe: "4-5", color: "#f6dc86" },
+      { cls: "zone-tr-4", zone: "4. Tærskel", fromPct: "95%", toPct: "102%", f1: 0.95, f2: 1.02, rpe: "7-8", color: "#f4b178" },
+      { cls: "zone-tr-5", zone: "5. VO2max", fromPct: "102%", toPct: "max", f1: 1.02, f2: null, rpe: "9-10", color: "#e27878" }
+    ];
+
+    const zones5 = defs5.map((d) => {
+      const hr1 = Math.round(refHr * d.f1);
+      const hr2 = d.f2 ? Math.round(refHr * d.f2) : Math.round(Math.max(maxHr, refHr * 1.06));
+      const i1 = refInt ? refInt * d.f1 : intFromHr(hr1);
+      const i2 = d.f2 ? (refInt ? refInt * d.f2 : intFromHr(hr2)) : maxInt;
+      return {
+        cls: d.cls,
+        zone: d.zone,
+        fromPct: d.fromPct,
+        toPct: d.toPct,
+        hrFrom: hr1,
+        hrTo: hr2,
+        hrRange: `${hr1}–${hr2} bpm`,
+        intFrom: i1,
+        intTo: i2,
+        intensityRange: i1 && i2 ? `${i1.toFixed(1)}–${i2.toFixed(1)} ${unit}` : "–",
+        paceFrom: isRunning && i1 ? speedToPaceMmSs(i1) : "–",
+        paceTo: isRunning && i2 ? speedToPaceMmSs(i2) : "–",
+        rpe: d.rpe,
+        color: d.color
+      };
+    });
+
+    zones5.push({
+      cls: "zone-tr-6",
+      zone: "6. Hurtigheds-udholdenhed",
+      fromPct: "",
+      toPct: "",
+      hrFrom: null,
+      hrTo: null,
+      hrRange: "Ikke pulsbaseret",
+      intFrom: maxInt,
+      intTo: null,
+      intensityRange: maxInt ? `> ${maxInt.toFixed(1)} ${unit}` : "Sprint / Maks",
+      paceFrom: isRunning && maxInt ? `> ${speedToPaceMmSs(maxInt)}` : "–",
+      paceTo: "",
+      rpe: "9-10",
+      color: "#b983b5"
+    });
+
+    // 3-zone polarized/Seiler model anchored on LT1 and LT2
+    const lt1Hr = lt1?.hr ? Math.round(lt1.hr) : Math.round(refHr * 0.88);
+    const lt1Int = lt1?.intensity || (refInt ? refInt * 0.82 : intFromHr(lt1Hr));
+    const lt2HrRound = Math.round(refHr);
+    const maxHrRound = Math.round(Math.max(maxHr, lt2HrRound + 5));
+    const lowHr = Math.round(refHr * 0.50);
+    const lowInt = refInt ? refInt * 0.50 : intFromHr(lowHr);
+
+    const zones3 = [
+      {
+        type: "zone", cls: "zone-tr-2", zone: "1. Let", fromPct: "50%", toPct: `${Math.round((lt1Hr / maxHrRound) * 100)}%`,
+        hrFrom: lowHr, hrTo: lt1Hr, intFrom: lowInt, intTo: lt1Int,
+        paceFrom: isRunning && lowInt ? speedToPaceMmSs(lowInt) : "–",
+        paceTo: isRunning && lt1Int ? speedToPaceMmSs(lt1Int) : "–",
+        rpe: "2-4"
+      },
+      {
+        type: "marker", cls: "zone-tr-marker", zone: "LT1",
+        hrFrom: lt1Hr, intFrom: lt1Int, paceFrom: isRunning && lt1Int ? speedToPaceMmSs(lt1Int) : "–"
+      },
+      {
+        type: "zone", cls: "zone-tr-3", zone: "2. Moderat", fromPct: `${Math.round((lt1Hr / maxHrRound) * 100)}%`, toPct: `${Math.round((lt2HrRound / maxHrRound) * 100)}%`,
+        hrFrom: lt1Hr, hrTo: lt2HrRound, intFrom: lt1Int, intTo: refInt,
+        paceFrom: isRunning && lt1Int ? speedToPaceMmSs(lt1Int) : "–",
+        paceTo: isRunning && refInt ? speedToPaceMmSs(refInt) : "–",
+        rpe: "5-7"
+      },
+      {
+        type: "marker", cls: "zone-tr-marker", zone: "LT2",
+        hrFrom: lt2HrRound, intFrom: refInt, paceFrom: isRunning && refInt ? speedToPaceMmSs(refInt) : "–"
+      },
+      {
+        type: "zone", cls: "zone-tr-5", zone: "3. Hårdt", fromPct: `${Math.round((lt2HrRound / maxHrRound) * 100)}%`, toPct: "100%",
+        hrFrom: lt2HrRound, hrTo: maxHrRound, intFrom: refInt, intTo: maxInt,
+        paceFrom: isRunning && refInt ? speedToPaceMmSs(refInt) : "–",
+        paceTo: isRunning && maxInt ? speedToPaceMmSs(maxInt) : "–",
+        rpe: "8-10"
+      }
+    ];
+
+    return { zones5, zones3 };
+  }
+
+  // Fallback: % of HRmax when LT1/LT2 not set
+  const hrDefs = [
+    { cls: "zone-tr-1", zone: "1. Restitution", fromPct: "55%", toPct: "68%", f1: 0.55, f2: 0.68, rpe: "1-2", color: "#8ab8e6" },
+    { cls: "zone-tr-2", zone: "2. Udholdenhed", fromPct: "68%", toPct: "78%", f1: 0.68, f2: 0.78, rpe: "2-3", color: "#a4d49c" },
+    { cls: "zone-tr-3", zone: "3. Tempo", fromPct: "78%", toPct: "85%", f1: 0.78, f2: 0.85, rpe: "4-5", color: "#f6dc86" },
+    { cls: "zone-tr-4", zone: "4. Tærskel", fromPct: "85%", toPct: "92%", f1: 0.85, f2: 0.92, rpe: "7-8", color: "#f4b178" },
+    { cls: "zone-tr-5", zone: "5. VO2max", fromPct: "92%", toPct: "100%", f1: 0.92, f2: 1.00, rpe: "9-10", color: "#e27878" }
+  ];
+
+  const zones5 = hrDefs.map((d) => {
+    const hr1 = Math.round(maxHr * d.f1);
+    const hr2 = Math.round(maxHr * d.f2);
+    const i1 = intFromHr(hr1);
+    const i2 = intFromHr(hr2);
+    return {
+      cls: d.cls,
+      zone: d.zone,
+      fromPct: d.fromPct,
+      toPct: d.toPct,
+      hrFrom: hr1,
+      hrTo: hr2,
+      hrRange: `${hr1}–${hr2} bpm`,
+      intFrom: i1,
+      intTo: i2,
+      intensityRange: i1 && i2 ? `${i1.toFixed(1)}–${i2.toFixed(1)} ${unit}` : "–",
+      paceFrom: isRunning && i1 ? speedToPaceMmSs(i1) : "–",
+      paceTo: isRunning && i2 ? speedToPaceMmSs(i2) : "–",
+      rpe: d.rpe,
+      color: d.color
+    };
+  });
+
+  const zones3 = [
+    { type: "zone", cls: "zone-tr-2", zone: "1. Let", fromPct: "55%", toPct: "78%", hrFrom: Math.round(maxHr * 0.55), hrTo: Math.round(maxHr * 0.78), intFrom: intFromHr(maxHr * 0.55), intTo: intFromHr(maxHr * 0.78), paceFrom: isRunning && intFromHr(maxHr * 0.55) ? speedToPaceMmSs(intFromHr(maxHr * 0.55)) : "–", paceTo: isRunning && intFromHr(maxHr * 0.78) ? speedToPaceMmSs(intFromHr(maxHr * 0.78)) : "–", rpe: "2-4" },
+    { type: "zone", cls: "zone-tr-3", zone: "2. Moderat", fromPct: "78%", toPct: "88%", hrFrom: Math.round(maxHr * 0.78), hrTo: Math.round(maxHr * 0.88), intFrom: intFromHr(maxHr * 0.78), intTo: intFromHr(maxHr * 0.88), paceFrom: isRunning && intFromHr(maxHr * 0.78) ? speedToPaceMmSs(intFromHr(maxHr * 0.78)) : "–", paceTo: isRunning && intFromHr(maxHr * 0.88) ? speedToPaceMmSs(intFromHr(maxHr * 0.88)) : "–", rpe: "5-7" },
+    { type: "zone", cls: "zone-tr-5", zone: "3. Hårdt", fromPct: "88%", toPct: "100%", hrFrom: Math.round(maxHr * 0.88), hrTo: Math.round(maxHr), intFrom: intFromHr(maxHr * 0.88), intTo: intFromHr(maxHr), paceFrom: isRunning && intFromHr(maxHr * 0.88) ? speedToPaceMmSs(intFromHr(maxHr * 0.88)) : "–", paceTo: isRunning && intFromHr(maxHr) ? speedToPaceMmSs(intFromHr(maxHr)) : "–", rpe: "8-10" }
+  ];
+
+  return { zones5, zones3 };
+}
+
+
+// Detect residual fatigue, post-race muscular stress, or hydration/weight shifts (comparing against baseline test + internal step physiology)
+export function analyzeFatigueAndRecovery(test, analysis, baselineTest = null, athleteProfile = {}) {
+  const findings = [];
+  const steps = analysis.enrichedSteps || [];
+  if (steps.length < 2) return { hasSignals: false, findings: [] };
+
+  const unit = test.modality === "cycling" ? "W" : "km/t";
+  const baseAn = baselineTest ? analyzeTest(baselineTest, athleteProfile) : null;
+
+  // 1. Compare matched submaximal steps against previous test of same modality!
+  if (baseAn && (baseAn.enrichedSteps || []).length >= 2) {
+    const matched = [];
+    for (const cur of steps) {
+      const cInt = Number(cur.intensity);
+      if (!Number.isFinite(cInt)) continue;
+      const prev = baseAn.enrichedSteps.find((p) => Math.abs(Number(p.intensity) - cInt) < 0.05);
+      if (prev) matched.push({ intensity: cInt, cur, prev });
+    }
+
+    if (matched.length >= 2) {
+      // A) Early submaximal HR elevation that converges near max ("sympathetic / post-race fatigue signature")
+      const lowSteps = matched.slice(0, Math.min(3, Math.ceil(matched.length / 2)));
+      const highSteps = matched.slice(-2);
+      const lowHrDiffs = lowSteps
+        .filter((m) => Number(m.cur.hr) > 0 && Number(m.prev.hr) > 0)
+        .map((m) => Number(m.cur.hr) - Number(m.prev.hr));
+      const highHrDiffs = highSteps
+        .filter((m) => Number(m.cur.hr) > 0 && Number(m.prev.hr) > 0)
+        .map((m) => Number(m.cur.hr) - Number(m.prev.hr));
+
+      if (lowHrDiffs.length > 0 && highHrDiffs.length > 0) {
+        const meanLowHrDelta = lowHrDiffs.reduce((a, b) => a + b, 0) / lowHrDiffs.length;
+        const meanHighHrDelta = highHrDiffs.reduce((a, b) => a + b, 0) / highHrDiffs.length;
+        if (meanLowHrDelta >= 2.2 && meanLowHrDelta - meanHighHrDelta >= 1.8) {
+          findings.push({
+            type: "fatigue_hr",
+            title: "Forhøjet submaksimal puls på de første trin",
+            detail: `Pulsen ligger +${meanLowHrDelta.toFixed(1)} bpm højere på de lave trin (${lowSteps.map((m) => m.intensity + " " + unit).join("–")}) ift. ${baselineTest.label}, men flader ud mod toppen (Δ ${meanHighHrDelta >= 0 ? "+" : ""}${meanHighHrDelta.toFixed(1)} bpm). Klassisk tegn på resttræthed, væsketab eller forhøjet sympatisk respons efter hård belastning/konkurrence.`
+          });
+        }
+      }
+
+      // B) First-step Running Economy / Mechanical Cost impairment (muscle fiber fatigue / DOMS)
+      const firstMatch = matched[0];
+      const curEcon1 = firstMatch.cur.metrics.economyValue;
+      const prevEcon1 = firstMatch.prev.metrics.economyValue;
+      if (test.modality === "running" && typeof curEcon1 === "number" && typeof prevEcon1 === "number") {
+        const econDelta = curEcon1 - prevEcon1;
+        if (econDelta >= 3.5) {
+          findings.push({
+            type: "fatigue_economy",
+            title: "Dårligere løbeøkonomi ved opstart (muskulær træthed)",
+            detail: `Ved ${firstMatch.intensity} km/t koster det ${curEcon1.toFixed(0)} ml/kg/km mod ${prevEcon1.toFixed(0)} ml/kg/km sidst (+${econDelta.toFixed(1)} ml/kg/km højere iltkrav). Ses ofte 1–4 dage efter langvarigt løb (f.eks. halvmaraton), hvor trætte type I-fibre og mikroskader giver stivere afsæt i starten.`
+          });
+        }
+      }
+
+      // C) Upward RQ shift across submaximal steps (+0.02 to +0.05 higher RQ)
+      const subRqDiffs = matched
+        .slice(0, Math.max(2, matched.length - 1))
+        .filter((m) => typeof m.cur.metrics.rq === "number" && typeof m.prev.metrics.rq === "number")
+        .map((m) => m.cur.metrics.rq - m.prev.metrics.rq);
+      if (subRqDiffs.length >= 2) {
+        const meanRqDelta = subRqDiffs.reduce((a, b) => a + b, 0) / subRqDiffs.length;
+        if (meanRqDelta >= 0.018) {
+          findings.push({
+            type: "fatigue_rq",
+            title: "Højere RQ på alle submaksimale trin (tidligere kulhydrat-dominans)",
+            detail: `RQ ligger i snit +${meanRqDelta.toFixed(2)} højere på samme hastigheder ift. ${baselineTest.label}. Det peger enten på øget metabolisk stress / tidligere rekruttering af hurtige muskelfibre efter hård belastning eller massiv kulhydrat-opfyldning i dagene før testen.`
+          });
+        }
+      }
+
+      // D) Acute body weight shift (+2.0 kg or -1.5 kg) while absolute VO2max is preserved/higher
+      const curW = Number(test.sessionMetrics?.weightKg);
+      const prevW = Number(baselineTest.sessionMetrics?.weightKg);
+      if (Number.isFinite(curW) && Number.isFinite(prevW) && Math.abs(curW - prevW) >= 1.8) {
+        const wDiff = curW - prevW;
+        const absVo2Delta = analysis.vo2MaxLmin && baseAn.vo2MaxLmin ? analysis.vo2MaxLmin - baseAn.vo2MaxLmin : null;
+        if (wDiff > 0 && absVo2Delta !== null && absVo2Delta > 0.03) {
+          findings.push({
+            type: "weight_masking",
+            title: `Vægtstigning (+${wDiff.toFixed(1)} kg) skjuler fremgang i absolut VO2max`,
+            detail: `Absolut VO2max er faktisk steget med +${(absVo2Delta * 1000).toFixed(0)} mL/min (${baseAn.vo2MaxLmin.toFixed(2)} → ${analysis.vo2MaxLmin.toFixed(2)} L/min), men +${wDiff.toFixed(1)} kg højere vægt trækker konditallet ned. Efter konkurrence skyldes +1,5–3 kg ofte væskeretention i øm muskulatur (inflammation) samt glykogen-superkompensation (~3 g vand pr. g glykogen).`
+          });
+        }
+      }
+    }
+  }
+
+  // 2. Standalone single-test warning: Very high starting RQ (>= 0.91) + high starting %HRmax (>= 80%)
+  const s0 = steps[0];
+  if (s0 && typeof s0.metrics.rq === "number" && Number(s0.hr) > 0 && analysis.maxHr) {
+    const hrPct0 = (Number(s0.hr) / analysis.maxHr) * 100;
+    if (s0.metrics.rq >= 0.91 && hrPct0 >= 80 && findings.length === 0) {
+      findings.push({
+        type: "high_start_load",
+        title: "Høj fysiologisk belastning allerede fra første trin",
+        detail: `Første trin (${s0.intensity} ${unit}) starter ved ${Math.round(hrPct0)}% af maxpuls (${Math.round(Number(s0.hr))} bpm) med RQ ${s0.metrics.rq.toFixed(2)}. Skyldes enten høj starthastighed ift. LT1, manglende restitution/træthed på dagen eller nyligt kulhydratindtag.`
+      });
+    }
+  }
+
+  return {
+    hasSignals: findings.length > 0,
+    baselineLabel: baselineTest?.label || null,
+    findings
+  };
+}
+
+
+function formatDurationHhMmSs(totalMinutes) {
+  if (!Number.isFinite(totalMinutes) || totalMinutes <= 0) return "–";
+  const totalSec = Math.round(totalMinutes * 60);
+  const h = Math.floor(totalSec / 3600);
+  const m = Math.floor((totalSec % 3600) / 60);
+  const s = totalSec % 60;
+  if (h > 0) return `${h}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+  return `${m}:${String(s).padStart(2, "0")}`;
+}
+
+// Scientifically rigorous Submax -> VO2max & vVO2max extrapolation (Billat & Koralsztein 1996; Daniels VDOT; Åstrand/ACSM)
+export function evaluateSubmaxExtrapolation({ test, enrichedSteps, weightKg, maxHr, hasKnownMeasuredMaxHr, lt2 }) {
+  const isRunning = test.modality === "running";
+  const unit = isRunning ? "km/t" : "W";
+
+  // Use submaximal steady-state steps (exclude non-steady respiratory compensation steps with RER > 1.03)
+  const validSteps = (enrichedSteps || []).filter(
+    (s) =>
+      Number.isFinite(Number(s.intensity)) &&
+      Number(s.intensity) > 0 &&
+      Number.isFinite(Number(s.hr)) &&
+      Number(s.hr) >= 95 &&
+      typeof s.metrics.vo2Lmin === "number" &&
+      s.metrics.vo2Lmin > 0.5 &&
+      (s.metrics.rq === null || s.metrics.rq <= 1.04)
+  );
+
+  if (validSteps.length < 3) {
+    return {
+      isValid: false,
+      reason: `Kræver mindst 3 steady-state submax-trin med både hastighed/${unit}, puls og VO2 (har ${validSteps.length}).`
+    };
+  }
+
+  const hrs = validSteps.map((s) => Number(s.hr));
+  const minSubHr = Math.min(...hrs);
+  const maxSubHr = Math.max(...hrs);
+  const hrSpan = maxSubHr - minSubHr;
+  const peakHrPct = maxHr > 0 ? (maxSubHr / maxHr) * 100 : 0;
+
+  if (peakHrPct < 81.5) {
+    return {
+      isValid: false,
+      reason: `Testen blev afbrudt ved ${Math.round(maxSubHr)} bpm (${peakHrPct.toFixed(0)}% af HRmax). Videnskabelig lineær ekstrapolation til vVO2max kræver målinger op til mindst 82% af HRmax.`
+    };
+  }
+
+  if (hrSpan < 15) {
+    return {
+      isValid: false,
+      reason: `For lille pulsspænd mellem første og sidste trin (Δ ${Math.round(hrSpan)} bpm; kræver ≥ 15 bpm for stabil hældning).`
+    };
+  }
+
+  // Gate 1: HR -> VO2 linearity (Åstrand/Swain relationship)
+  const hrToVo2 = linearRegression(validSteps.map((s) => ({ x: Number(s.hr), y: s.metrics.vo2Lmin })));
+  // Gate 2: Speed/Watt -> VO2 linearity (Billat/Daniels oxygen cost economy line)
+  const intToVo2 = linearRegression(validSteps.map((s) => ({ x: Number(s.intensity), y: s.metrics.vo2Lmin })));
+
+  if (!hrToVo2 || hrToVo2.slope <= 0.005 || hrToVo2.r2 < 0.93) {
+    return {
+      isValid: false,
+      reason: `Puls–VO2 sammenhængen er ikke tilstrækkeligt lineær til sikker ekstrapolation (R² = ${hrToVo2 ? hrToVo2.r2.toFixed(2) : "–"}, kræver R² ≥ 0,93).`
+    };
+  }
+
+  if (!intToVo2 || intToVo2.slope <= 1e-4 || intToVo2.r2 < 0.93) {
+    return {
+      isValid: false,
+      reason: `Intensitet–VO2 (økonomi-linjen) er ikke tilstrækkeligt lineær (R² = ${intToVo2 ? intToVo2.r2.toFixed(2) : "–"}, kræver R² ≥ 0,93).`
+    };
+  }
+
+  const extrapolatedVo2MaxLmin = hrToVo2.slope * maxHr + hrToVo2.intercept;
+  const extrapolatedKondital = weightKg > 0 ? (extrapolatedVo2MaxLmin * 1000) / weightKg : null;
+  // Billat & Koralsztein (1996): vVO2max = minimal velocity eliciting VO2max on the submaximal O2-cost regression line
+  const extrapolatedVvo2Max = (extrapolatedVo2MaxLmin - intToVo2.intercept) / intToVo2.slope;
+
+  const maxSubInt = Math.max(...validSteps.map((s) => Number(s.intensity)));
+  if (
+    !Number.isFinite(extrapolatedVvo2Max) ||
+    extrapolatedVvo2Max <= maxSubInt * 0.98 ||
+    extrapolatedVvo2Max > maxSubInt * 1.42 ||
+    (extrapolatedKondital !== null && (extrapolatedKondital < 22 || extrapolatedKondital > 92))
+  ) {
+    return {
+      isValid: false,
+      reason: "Ekstrapoleret vVO2max falder uden for fysiologisk plausibelt område ift. målte submax-trin."
+    };
+  }
+
+  if (lt2?.intensity && (extrapolatedVvo2Max < lt2.intensity * 1.03 || extrapolatedVvo2Max > lt2.intensity * 1.32)) {
+    return {
+      isValid: false,
+      reason: `Ekstrapoleret vVO2max (${extrapolatedVvo2Max.toFixed(1)} ${unit}) afviger urealistisk fra målt LT2 (${lt2.intensity.toFixed(1)} ${unit}).`
+    };
+  }
+
+  return {
+    isValid: true,
+    hasKnownMeasuredMaxHr,
+    confidence: hasKnownMeasuredMaxHr ? "high" : "moderate",
+    confidenceLabel: hasKnownMeasuredMaxHr
+      ? "Ekstrapoleret (kendt maxpuls)"
+      : "Vejledende (teor. maxpuls ±10 bpm)",
+    extrapolatedVo2MaxLmin,
+    extrapolatedKondital,
+    extrapolatedVvo2Max,
+    hrVo2R2: hrToVo2.r2,
+    intVo2R2: intToVo2.r2,
+    peakHrPct,
+    note: hasKnownMeasuredMaxHr
+      ? `Baseret på ${validSteps.length} steady-state trin op til ${peakHrPct.toFixed(0)}% af kendt maxpuls (HR–VO2 R²=${hrToVo2.r2.toFixed(2)}, Økonomi R²=${intToVo2.r2.toFixed(2)}; Billat & Daniels metode).`
+      : `Baseret på ${validSteps.length} steady-state trin op til ${peakHrPct.toFixed(0)}% af aldersestimeret maxpuls (R²=${hrToVo2.r2.toFixed(2)}). Bemærk: Teoretisk maxpuls har SD ≈ ±10 bpm (~±${isRunning ? "0,9 km/t" : "18 W"}).`
+  };
+}
+
+// Smart Maxtest / Ramp Progression & VO2-Plateau Analyzer (detects speed vs incline progression automatically!)
+export function analyzeMaxProgressionAndPlateau({
+  test,
+  enrichedSteps,
+  rawSeries,
+  weightKg,
+  vo2MaxLmin,
+  kondital,
+  maxHr,
+  theoMaxHr,
+  peakRq,
+  peakVeVo2,
+  peakLactate
+}) {
+  const isRunning = test.modality === "running";
+  const unit = isRunning ? "km/t" : "W";
+  const valid = (enrichedSteps || []).filter((s) => Number.isFinite(Number(s.intensity)) || Number.isFinite(Number(s.inclineOrWkg)));
+
+  const speeds = valid.map((s) => Number(s.intensity)).filter((v) => Number.isFinite(v) && v > 0);
+  const inclines = valid.map((s) => Number(s.inclineOrWkg) || 0);
+
+  const speedSpan = speeds.length >= 2 ? Math.max(...speeds) - Math.min(...speeds) : 0;
+  const inclineSpan = isRunning && inclines.length >= 2 ? Math.max(...inclines) - Math.min(...inclines) : 0;
+
+  // Determine what drives the workload increase!
+  let driver = "speed"; // 'incline' | 'speed' | 'combined'
+  let driverLabel = isRunning ? "Hastigheds-stigning (km/t)" : "Effekt-stigning (Watt)";
+  if (isRunning && inclineSpan >= 0.5 && speedSpan < 0.3) {
+    driver = "incline";
+    driverLabel = `Hældnings-rampe (% stigning v. fast ${speeds[0]?.toFixed(1) || ""} km/t)`;
+  } else if (isRunning && inclineSpan >= 0.5 && speedSpan >= 0.3) {
+    driver = "combined";
+    driverLabel = "Kombineret hastigheds- og hældningsstigning";
+  }
+
+  // Build stage progression descriptors with theoretical ACSM O2 demand (mL/kg/min & L/min)
+  const stages = valid.map((s, idx) => {
+    const spd = Number(s.intensity) || 0;
+    const inc = isRunning ? (Number(s.inclineOrWkg) || 0) : 0;
+    let acsmMlKgMin = null;
+    if (isRunning && spd > 0) {
+      const vMmin = (spd * 1000) / 60;
+      acsmMlKgMin = 0.2 * vMmin + 0.9 * vMmin * (inc / 100) + 3.5;
+    } else if (!isRunning && spd > 0 && weightKg > 0) {
+      acsmMlKgMin = (10.8 * spd) / weightKg + 7.0;
+    }
+    const acsmLmin = acsmMlKgMin !== null && weightKg > 0 ? (acsmMlKgMin * weightKg) / 1000 : null;
+
+    let stageAxisLabel = "";
+    if (driver === "incline") {
+      // Distinguish multiple 0% warmup/start minutes (e.g. Min 0-1 @ 0%, Min 1-2 @ 0%) cleanly!
+      stageAxisLabel = `${inc.toFixed(inc % 1 === 0 ? 0 : 1)}% (${idx + 1}')`;
+    } else if (driver === "combined") {
+      stageAxisLabel = `${spd.toFixed(1)}/${inc.toFixed(0)}%`;
+    } else {
+      stageAxisLabel = isRunning ? `${spd.toFixed(1)}` : `${Math.round(spd)}`;
+    }
+
+    return {
+      index: idx + 1,
+      isIncomplete: Boolean(s.isIncomplete),
+      name: s.name || `Trin ${idx + 1}`,
+      axisLabel: stageAxisLabel,
+      fullIntensityLabel: isRunning && (inc > 0 || driver !== "speed") ? `${spd.toFixed(1)} km/t · ${inc.toFixed(inc % 1 === 0 ? 0 : 1)}%` : `${spd} ${unit}`,
+      speed: spd,
+      incline: inc,
+      vo2Lmin: s.metrics.vo2Lmin,
+      vco2Lmin: s.metrics.vco2Lmin,
+      veLmin: s.metrics.veLmin,
+      hr: Number(s.hr) || null,
+      rq: s.metrics.rq,
+      o2Pulse: s.metrics.o2Pulse,
+      acsmLmin
+    };
+  });
+
+  // Analyze VO2 flattening / plateau at the top of the test
+  const vo2Stages = stages.filter((st) => typeof st.vo2Lmin === "number" && st.vo2Lmin > 0);
+  let plateauStatus = "insufficient"; // 'plateau' | 'flattening' | 'linear_peak' | 'insufficient'
+  let plateauTitle = "Afventer VO2-målinger";
+  let plateauDetail = "Indlæs Innocor-fil eller indtast VO2 på trinnene for at analysere VO2-udfladning.";
+  let lastDeltaMl = null;
+  let expectedLastDeltaMl = null;
+
+  if (vo2Stages.length >= 3) {
+    const last = vo2Stages[vo2Stages.length - 1];
+    const prev = vo2Stages[vo2Stages.length - 2];
+    const prev2 = vo2Stages[vo2Stages.length - 3];
+
+    lastDeltaMl = (last.vo2Lmin - prev.vo2Lmin) * 1000;
+    const prevDeltaMl = (prev.vo2Lmin - prev2.vo2Lmin) * 1000;
+    expectedLastDeltaMl =
+      last.acsmLmin !== null && prev.acsmLmin !== null && last.acsmLmin > prev.acsmLmin
+        ? (last.acsmLmin - prev.acsmLmin) * 1000
+        : (prevDeltaMl > 80 ? prevDeltaMl : 160);
+
+    // Taylor criterion (< 150 mL/min or < 2.1 mL/kg/min) OR < 50% of theoretical ACSM O2 cost increase of final grade/speed step!
+    const taylorCutoffMl = Math.min(155, 2.1 * weightKg);
+    const ratioToExpected = expectedLastDeltaMl > 40 ? lastDeltaMl / expectedLastDeltaMl : 1;
+
+    if (lastDeltaMl <= Math.min(taylorCutoffMl, expectedLastDeltaMl * 0.55) || lastDeltaMl <= 85) {
+      plateauStatus = "plateau";
+      plateauTitle = "Tydeligt VO2-plateau opnået (ægte VO2max)";
+      plateauDetail = `På sidste belastningsøgning (${prev.fullIntensityLabel} → ${last.fullIntensityLabel}) steg VO2 kun med ${lastDeltaMl >= 0 ? "+" : ""}${Math.round(lastDeltaMl)} mL/min (mod forventet mekanisk merkrav på ~+${Math.round(expectedLastDeltaMl)} mL/min og +${Math.round(prevDeltaMl)} mL/min på forrige trin). Iltoptagelsen er fladet reelt ud trods øget arbejde.`;
+    } else if (ratioToExpected < 0.78 || (prevDeltaMl > 140 && lastDeltaMl < prevDeltaMl * 0.65)) {
+      plateauStatus = "flattening";
+      plateauTitle = "Begyndende udfladning i VO2 mod udmattelse";
+      plateauDetail = `VO2-stigningen aftog på sluttrinnet (${prev.fullIntensityLabel} → ${last.fullIntensityLabel}: +${Math.round(lastDeltaMl)} mL/min mod +${Math.round(prevDeltaMl)} mL/min på trinnet før; teoretisk merkrav ~+${Math.round(expectedLastDeltaMl)} mL/min). Tæt på centralt loft.`;
+    } else {
+      plateauStatus = "linear_peak";
+      plateauTitle = "Ingen udfladning før stop (VO2peak — tjek sekundære max-kriterier)";
+      plateauDetail = `VO2 steg stadig med +${Math.round(lastDeltaMl)} mL/min på sidste trin (${prev.fullIntensityLabel} → ${last.fullIntensityLabel}, forventet krav ~+${Math.round(expectedLastDeltaMl)} mL/min). Da ~30–40% af løbere stopper uden fladt plateau, afgøres testen af sekundære max-kriterier (RER ≥ 1,10, slut-laktat ≥ 8 mM, VE/VO2 ≥ 30, puls nær max).`;
+    }
+  } else if (rawSeries.length >= 12) {
+    // Fallback: analyze raw 10-sec Innocor curve right around peak if fewer than 3 table steps exist
+    let pkIdx = 0;
+    for (let i = 1; i < rawSeries.length; i++) {
+      if ((rawSeries[i].vo2Lmin || 0) >= (rawSeries[pkIdx].vo2Lmin || 0)) pkIdx = i;
+    }
+    if (pkIdx >= 8) {
+      const top3 = rawSeries.slice(Math.max(0, pkIdx - 2), pkIdx + 1).map((x) => x.vo2Lmin || 0);
+      const prev3 = rawSeries.slice(Math.max(0, pkIdx - 5), Math.max(1, pkIdx - 2)).map((x) => x.vo2Lmin || 0);
+      const mTop = top3.reduce((a, b) => a + b, 0) / top3.length;
+      const mPrev = prev3.reduce((a, b) => a + b, 0) / prev3.length;
+      lastDeltaMl = (mTop - mPrev) * 1000;
+      plateauStatus = lastDeltaMl <= 95 ? "plateau" : "linear_peak";
+      plateauTitle = lastDeltaMl <= 95 ? "VO2 flader ud de sidste 60 sek før stop" : "VO2 stiger helt frem til afbrydelse (VO2peak)";
+      plateauDetail = `Sidste 30 sek før peak ift. 30 sek forinden: +${Math.round(lastDeltaMl)} mL/min på rå 10-sekunders målinger.`;
+    }
+  }
+
+  return {
+    driver,
+    driverLabel,
+    speedSpan,
+    inclineSpan,
+    stages,
+    plateauStatus,
+    plateauTitle,
+    plateauDetail,
+    lastDeltaMl,
+    expectedLastDeltaMl
+  };
+}
+
+function computeDeepSingleTestInsights({
+  test,
+  isMaxTest,
+  isPureMaxTest,
+  weightKg,
+  maxHr,
+  vo2MaxLmin,
+  kondital,
+  meanEconomy,
+  enrichedSteps,
+  lt1,
+  lt2,
+  hrReg,
+  vo2Reg,
+  submaxExtrapolation
+}) {
+  const isRunning = test.modality === "running";
+  const unit = isRunning ? "km/t" : "W";
+
+  const projectedVo2MaxLmin = submaxExtrapolation?.isValid ? submaxExtrapolation.extrapolatedVo2MaxLmin : null;
+  const projectedKondital = submaxExtrapolation?.isValid ? submaxExtrapolation.extrapolatedKondital : null;
+
+  const peakStepLac = enrichedSteps.reduce((m, s) => { const lv = toFiniteNum(s.lactate); return lv !== null && lv > m ? lv : m; }, 0) || null;
+  const peakStepRq = enrichedSteps.reduce((m, s) => (typeof s.metrics.rq === "number" && s.metrics.rq > m ? s.metrics.rq : m), 0) || null;
+  const submaxCutoffReachedLt2 = Boolean(
+    !isMaxTest && ((peakStepLac !== null && peakStepLac >= 3.5) || (peakStepRq !== null && peakStepRq >= 0.98) || (lt2 && lt2.intensity))
+  );
+
+  // O2-Pulse (Stroke volume proxy: mL O2 / beat)
+  const o2Steps = enrichedSteps.filter((s) => typeof s.metrics.o2Pulse === "number");
+  let o2PulseSummary = null;
+  if (o2Steps.length >= 2) {
+    const peakO2P = Math.max(...o2Steps.map((s) => s.metrics.o2Pulse));
+    const firstO2P = o2Steps[0].metrics.o2Pulse;
+    const lastO2P = o2Steps[o2Steps.length - 1].metrics.o2Pulse;
+    const prevO2P = o2Steps[o2Steps.length - 2].metrics.o2Pulse;
+    const flattenedAtTop = o2Steps.length >= 3 && (lastO2P - prevO2P <= 0.15);
+    o2PulseSummary = {
+      peakMlBeat: peakO2P,
+      firstMlBeat: firstO2P,
+      lastMlBeat: lastO2P,
+      flattenedAtTop,
+      note: flattenedAtTop
+        ? `Toppede på ${peakO2P.toFixed(1)} mL/slag og fladede ud på sluttrinnet (slagvolumen har nået sit loft).`
+        : `Steg hele vejen fra ${firstO2P.toFixed(1)} til ${peakO2P.toFixed(1)} mL/slag uden tidligt slagvolumen-loft.`
+    };
+  }
+
+  // Breathing Mechanics (Tidal Volume VT vs. Respiratory Frequency Rf)
+  const ventMechSteps = enrichedSteps.filter((s) => typeof s.metrics.vtL === "number" && typeof s.metrics.rf === "number");
+  let breathingSummary = null;
+  if (ventMechSteps.length >= 2) {
+    const peakVt = Math.max(...ventMechSteps.map((s) => s.metrics.vtL));
+    const peakRf = Math.max(...ventMechSteps.map((s) => s.metrics.rf));
+    const peakVtStep = ventMechSteps.find((s) => s.metrics.vtL === peakVt);
+    breathingSummary = {
+      peakVtL: peakVt,
+      peakRf,
+      peakVtIntensity: peakVtStep ? Number(peakVtStep.intensity) : null,
+      highTachypnea: peakRf >= 58,
+      note: `Maks. dybde (VT): ${peakVt.toFixed(2)} L/åndedrag · Maks. frekvens (Rf): ${Math.round(peakRf)} /min${peakRf >= 58 ? " (høj frekvens-kompensation i toppen)" : ""}.`
+    };
+  }
+
+  // True Caloric Running Economy (kcal/kg/km) — ONLY on flat/fixed-low-incline running steps (<= 1.5% incline)!
+  const calSteps = enrichedSteps.filter(
+    (s) => typeof s.metrics.caloricCostKcalKgKm === "number" && (Number(s.inclineOrWkg) || 0) <= 1.5
+  );
+  let caloricEconomy = null;
+  if (isRunning && !isPureMaxTest && calSteps.length > 0) {
+    const subCal = calSteps.filter((s) => (s.metrics.rq ?? 0.9) <= 0.98);
+    const useArr = subCal.length ? subCal : calSteps;
+    const meanKcalKgKm = useArr.reduce((a, b) => a + b.metrics.caloricCostKcalKgKm, 0) / useArr.length;
+    const rating = meanKcalKgKm < 0.98 ? "Meget høj / Elite" : meanKcalKgKm < 1.08 ? "God / Veltrænet" : meanKcalKgKm < 1.18 ? "Middel" : "Højt energiforbrug (teknik/styrke-potentiale)";
+    const driftPct = useArr.length >= 3
+      ? ((useArr[useArr.length - 1].metrics.caloricCostKcalKgKm - useArr[0].metrics.caloricCostKcalKgKm) / useArr[0].metrics.caloricCostKcalKgKm) * 100
+      : 0;
+    caloricEconomy = { meanKcalKgKm, rating, driftPct };
+  }
+
+  // Running Ramp Incline Analysis (ACSM flat speed equivalence when incline > 0.5%)
+  let rampInclineSummary = null;
+  const maxInclineStep = isRunning
+    ? enrichedSteps.reduce((best, s) => ((Number(s.inclineOrWkg) || 0) > (Number(best?.inclineOrWkg) || 0) ? s : best), null)
+    : null;
+  if (isRunning && maxInclineStep && Number(maxInclineStep.inclineOrWkg) > 0.5 && Number(maxInclineStep.intensity) > 0) {
+    const vMmin = (Number(maxInclineStep.intensity) * 1000) / 60;
+    const gradeFrac = Number(maxInclineStep.inclineOrWkg) / 100;
+    const eqFlatKmh = Number(maxInclineStep.intensity) * (1 + 4.5 * gradeFrac);
+    rampInclineSummary = {
+      peakSpeedKmh: Number(maxInclineStep.intensity),
+      peakInclinePct: Number(maxInclineStep.inclineOrWkg),
+      eqFlatKmh,
+      acsmPredKondital: 0.2 * vMmin + 0.9 * vMmin * gradeFrac + 3.5
+    };
+  }
+
+  // Performance / Race Predictions — SKIPPED on pure Max-Ramp tests because running economy & LT2 on flat ground were not measured!
+  let predictions = null;
+  const effKondital = kondital || projectedKondital;
+  if (!isPureMaxTest) {
+    if (isRunning) {
+      let lt2Speed = lt2?.intensity || null;
+      if (!lt2Speed && effKondital && meanEconomy) {
+        lt2Speed = ((effKondital * 0.83) / meanEconomy) * 60;
+      }
+      if (lt2Speed && lt2Speed > 6) {
+        const v5k = lt2Speed * 1.055;
+        const v10k = lt2Speed * 1.012;
+        const vHm = lt2Speed * 0.962;
+        predictions = {
+          modality: "running",
+          anchorSpeed: lt2Speed,
+          items: [
+            { label: "5 km estimat", time: formatDurationHhMmSs((5 / v5k) * 60), pace: `${speedToPaceMmSs(v5k)} /km`, speed: `${v5k.toFixed(1)} km/t` },
+            { label: "10 km estimat", time: formatDurationHhMmSs((10 / v10k) * 60), pace: `${speedToPaceMmSs(v10k)} /km`, speed: `${v10k.toFixed(1)} km/t` },
+            { label: "Halvmaraton", time: formatDurationHhMmSs((21.0975 / vHm) * 60), pace: `${speedToPaceMmSs(vHm)} /km`, speed: `${vHm.toFixed(1)} km/t` }
+          ]
+        };
+      }
+    } else {
+      const ftpEst = lt2?.intensity || (effKondital && weightKg ? ((effKondital * weightKg) / 1000 - 0.45) * 75 * 0.82 : null);
+      if (ftpEst && ftpEst > 50) {
+        const ftpWkg = weightKg > 0 ? ftpEst / weightKg : null;
+        predictions = {
+          modality: "cycling",
+          items: [
+            { label: "Est. FTP (~LT2)", time: `${Math.round(ftpEst)} W`, pace: ftpWkg ? `${ftpWkg.toFixed(2)} W/kg` : "–", speed: "60 min tærskel" },
+            { label: "Sweet Spot (88–94%)", time: `${Math.round(ftpEst * 0.88)}–${Math.round(ftpEst * 0.94)} W`, pace: ftpWkg ? `${(ftpWkg * 0.91).toFixed(2)} W/kg` : "–", speed: "Udholdenhed / Tempo" },
+            { label: "5-min MAP mål", time: `${Math.round(ftpEst * 1.22)} W`, pace: ftpWkg ? `${(ftpWkg * 1.22).toFixed(2)} W/kg` : "–", speed: "VO2max-intervaller" }
+          ]
+        };
+      }
+    }
+  }
+
+  let thresholdGapInfo = null;
+  if (!isPureMaxTest && lt1?.intensity && lt2?.intensity && lt2.intensity > lt1.intensity) {
+    const ratioPct = (lt1.intensity / lt2.intensity) * 100;
+    thresholdGapInfo = {
+      ratioPct,
+      span: lt2.intensity - lt1.intensity,
+      interpretation:
+        ratioPct >= 84
+          ? `Tæt kobling mellem LT1 og LT2 (${ratioPct.toFixed(0)}%) — stærk aerob udholdenhedsbase ("diesel-profil"). Fokus på VO2max/LT2-løft for at flytte loftet.`
+          : ratioPct <= 77
+          ? `Bredt spænd mellem LT1 og LT2 (${ratioPct.toFixed(0)}%) — stort potentiale i mere rolig Zone 2-mængde for at skubbe LT1 tættere op mod LT2.`
+          : `Harmonisk spænd mellem LT1 og LT2 (${ratioPct.toFixed(0)}%).`
+    };
+  }
+
+  return {
+    projectedVo2MaxLmin,
+    projectedKondital,
+    submaxCutoffReachedLt2,
+    o2PulseSummary,
+    breathingSummary,
+    caloricEconomy,
+    rampInclineSummary,
+    predictions,
+    thresholdGapInfo
+  };
+}
+
+// Upgraded 3–10 km Race-Time & Cycling W/kg Protocol Wizard + Standard Running Max-Ramp Protocol!
+export function calculateWizardProtocol({
+  modality = "running",
+  tplKey = "run_submax_to_max",
+  raceDistKm = 5,
+  raceMin = 22,
+  raceSec = 0,
+  knownLt2Kmh = null,
+  weightKg = 75,
+  cyclingFtpOrLevelWkg = 3.0
+}) {
+  if (modality === "running") {
+    const dist = Math.max(1.5, Math.min(21.1, Number(raceDistKm) || 5));
+    const totalMin = Math.max(4, (Number(raceMin) || 22) + (Number(raceSec) || 0) / 60);
+    const raceSpeedKmh = dist / (totalMin / 60);
+    const racePace = speedToPaceMmSs(raceSpeedKmh);
+
+    // Riegel (1981) endurance scaling T2 = T1 * (D2 / D1)^1.06 -> equivalent 5k & 3k (~vVO2max)
+    const eq5kMin = totalMin * Math.pow(5.0 / dist, 1.06);
+    const v5k = 5.0 / (eq5kMin / 60);
+    const eq3kMin = totalMin * Math.pow(3.0 / dist, 1.06);
+    const estVvo2Max = 3.0 / (eq3kMin / 60);
+
+    // Anaerobic threshold LT2 ~ v5k - 1.0 km/t (or ~93% of v5k; uses known measured LT2 if available!)
+    const estLt2 = knownLt2Kmh && knownLt2Kmh > 6 ? knownLt2Kmh : Math.max(6.5, v5k - 1.0);
+    const estLt1 = estLt2 * 0.82;
+
+    if (tplKey === "run_vo2_ramp") {
+      // Exact Standard Max-Ramp Protocol:
+      // Min 0–2: Fast startfart = LT2 (eller 5k-fart minus 1 km/t) på 0% hældning
+      // Min 2–3: +2% hældning (2%)
+      // Min 3+: +1% hældning pr. minut (3%, 4%, 5%, 6%, 7%...)
+      const rampSpeed = Math.max(7.5, Math.round(estLt2 * 2) / 2);
+      return {
+        raceDistKm: dist,
+        raceSpeedKmh,
+        racePace,
+        eq5kTime: formatDurationHhMmSs(eq5kMin),
+        v5k,
+        estLt1,
+        estLt2,
+        estVvo2Max,
+        startIntensity: rampSpeed,
+        increment: 0,
+        stepCount: 8,
+        fixedInclinePct: 0,
+        rampFlatMinutes: 2,
+        rampFirstJumpPct: 2.0,
+        rampInclineStep: 1.0,
+        summary: `Standard Max-Rampe: Fast fart ${rampSpeed.toFixed(1)} km/t (${speedToPaceMmSs(rampSpeed)} /km ≈ LT2) · Min 0–2: 0% → Min 2–3: 2% → derefter +1% hældning/min til udmattelse.`
+      };
+    }
+
+    const isSubmax = tplKey === "run_submax_cutoff";
+    const increment = 1.0;
+    // Start ~3 km/t below LT2 (~4 km/t below 5k pace) so Step 1 captures true aerobic baseline below LT1 & FatMax!
+    const rawStart = Math.max(6.0, Math.round((estLt2 - 3.0) * 2) / 2);
+    const stepCount = isSubmax ? 5 : 7;
+    const endSpeed = rawStart + (stepCount - 1) * increment;
+
+    return {
+      raceDistKm: dist,
+      raceSpeedKmh,
+      racePace,
+      eq5kTime: formatDurationHhMmSs(eq5kMin),
+      v5k,
+      estLt1,
+      estLt2,
+      estVvo2Max,
+      startIntensity: rawStart,
+      increment,
+      stepCount,
+      fixedInclinePct: 1.0,
+      summary: `Start ved ${rawStart.toFixed(1)} km/t (${speedToPaceMmSs(rawStart)} /km) · +${increment.toFixed(1)} km/t pr. trin (${stepCount} trin → ${endSpeed.toFixed(1)} km/t) fanger bundniveau før LT1 (~${estLt1.toFixed(1)} km/t).`
+    };
+  } else {
+    const wkg = Math.max(1.5, Number(cyclingFtpOrLevelWkg) || 3.0);
+    const estFtp = wkg * (Number(weightKg) || 75);
+    if (tplKey === "cycle_5min_allout") {
+      const target5m = Math.round((estFtp * 1.20) / 5) * 5;
+      return {
+        estFtp,
+        startIntensity: target5m,
+        increment: 0,
+        stepCount: 1,
+        fixedInclinePct: 0,
+        summary: `Est. FTP ~${Math.round(estFtp)} W (${wkg.toFixed(1)} W/kg) → Sigte-effekt for 5 min All-Out: ~${target5m} W.`
+      };
+    }
+    const isSubmax = tplKey === "cycle_submax_step";
+    const inc = estFtp >= 280 ? 30 : 25;
+    const startW = Math.max(75, Math.round((estFtp * 0.55) / 10) * 10);
+    const stepCount = isSubmax ? 5 : 7;
+    const endW = startW + (stepCount - 1) * inc;
+    return {
+      estFtp,
+      startIntensity: startW,
+      increment: inc,
+      stepCount,
+      fixedInclinePct: 0,
+      summary: `Est. FTP ~${Math.round(estFtp)} W → Start ved ${startW} W (+${inc} W pr. trin, ${stepCount} trin → ${endW} W).`
+    };
+  }
+}
+
+export function computeTaylorMaxCriteria({
+  isMaxTest,
+  maxRampAnalysis,
+  vo2DiffLastTwoMl,
+  weightKg,
+  peakRq,
+  maxHr,
+  theoMaxHr,
+  hasMeasuredHr,
+  peakVeVo2,
+  peakLactate,
+  borgPeak
+}) {
+  if (!isMaxTest) return null;
+
+  const items = [];
+  const taylorCutoffMl = Math.min(155, +(2.1 * (weightKg || 75)).toFixed(0));
+
+  // 1. Taylor VO2-plateau (Primært kriterium)
+  const ps = maxRampAnalysis?.plateauStatus;
+  const dMl = maxRampAnalysis?.lastDeltaMl ?? vo2DiffLastTwoMl;
+  let platState = "gray";
+  let platVal = "Mangler ≥3 VO2-trin";
+  if (ps === "plateau" || (dMl !== null && dMl <= taylorCutoffMl)) {
+    platState = "green";
+    platVal = dMl !== null ? `Δ ${dMl >= 0 ? "+" : ""}${Math.round(dMl)} mL (≤${taylorCutoffMl})` : "Plateau opnået";
+  } else if (ps === "flattening") {
+    platState = "yellow";
+    platVal = dMl !== null ? `Δ +${Math.round(dMl)} mL (flader ud)` : "Begyndende udfladning";
+  } else if (dMl !== null) {
+    platState = "red";
+    platVal = `Δ +${Math.round(dMl)} mL (stiger endnu)`;
+  }
+  items.push({
+    id: "plateau",
+    title: "Taylor VO2-plateau",
+    state: platState,
+    valueText: platVal,
+    targetText: `ΔVO2 ≤ ${taylorCutoffMl} mL/min`
+  });
+
+  // 2. RER / R-værdi (≥ 1.10 grøn, 1.05–1.09 gul, < 1.05 rød)
+  let rqState = "gray";
+  if (typeof peakRq === "number" && peakRq > 0) {
+    rqState = peakRq >= 1.10 ? "green" : peakRq >= 1.05 ? "yellow" : "red";
+  }
+  items.push({
+    id: "rer",
+    title: "Max R-værdi (RER)",
+    state: rqState,
+    valueText: peakRq ? `${peakRq.toFixed(2)} (krav ≥ 1,10)` : "Ikke målt",
+    targetText: "≥ 1,10"
+  });
+
+  // 3. Maxpuls ift. teoretisk max (≥ teor - 10 grøn, teor - 15..11 gul, < teor - 15 rød)
+  let hrState = "gray";
+  let hrValTxt = "Ingen pulsmåling";
+  if (hasMeasuredHr && maxHr > 0 && theoMaxHr > 0) {
+    const diff = maxHr - theoMaxHr;
+    hrState = diff >= -10 ? "green" : diff >= -15 ? "yellow" : "red";
+    hrValTxt = `${Math.round(maxHr)} bpm (${diff >= 0 ? "+" : ""}${Math.round(diff)} ift. teor. ${Math.round(theoMaxHr)})`;
+  }
+  items.push({
+    id: "hr",
+    title: "Maxpuls vs. teoretisk",
+    state: hrState,
+    valueText: hrValTxt,
+    targetText: "Inden for -10 bpm"
+  });
+
+  // 4. Ventilatorisk respons VE/VO2 (≥ 30 grøn, 27–29.9 gul, < 27 rød)
+  let veState = "gray";
+  if (typeof peakVeVo2 === "number" && peakVeVo2 > 0) {
+    veState = peakVeVo2 >= 30 ? "green" : peakVeVo2 >= 27 ? "yellow" : "red";
+  }
+  items.push({
+    id: "vevo2",
+    title: "Hyperventilation (VE/VO2)",
+    state: veState,
+    valueText: peakVeVo2 ? `${peakVeVo2.toFixed(1)} (krav ≥ 30)` : "Ikke målt",
+    targetText: "≥ 30"
+  });
+
+  // 5. Slut- / Max-laktat (≥ 8.0 mM grøn, 6.0–7.9 gul, < 6.0 rød, grå hvis ikke taget)
+  let lacState = "gray";
+  const cleanLac = toFiniteNum(peakLactate);
+  if (cleanLac !== null && cleanLac > 0) {
+    lacState = cleanLac >= 8.0 ? "green" : cleanLac >= 6.0 ? "yellow" : "red";
+  }
+  items.push({
+    id: "lactate",
+    title: "Max / Slut-laktat",
+    state: lacState,
+    valueText: cleanLac !== null && cleanLac > 0 ? `${cleanLac.toFixed(1)} mM (krav ≥ 8,0)` : "Ikke målt",
+    targetText: "≥ 8,0 mmol/L"
+  });
+
+  // Optional 6. Borg RPE if entered
+  const cleanBorg = toFiniteNum(borgPeak);
+  if (cleanBorg !== null && cleanBorg > 0) {
+    items.push({
+      id: "borg",
+      title: "Borg RPE",
+      state: cleanBorg >= 18 ? "green" : cleanBorg >= 17 ? "yellow" : "red",
+      valueText: `${cleanBorg} / 20 (krav ≥ 18)`,
+      targetText: "≥ 18"
+    });
+  }
+
+  const greenCount = items.filter((i) => i.state === "green").length;
+  const evaluatedCount = items.filter((i) => i.state !== "gray").length;
+  const primaryGreen = platState === "green";
+
+  let overallState = "yellow";
+  let overallLabel = "Delvist opfyldt (VO2peak)";
+  if (primaryGreen || greenCount >= 3) {
+    overallState = "green";
+    overallLabel = primaryGreen ? "Bekræftet VO2max (Taylor-plateau)" : `Bekræftet VO2max (${greenCount}/${evaluatedCount} kriterier)`;
+  } else if (evaluatedCount >= 3 && greenCount <= 1) {
+    overallState = "red";
+    overallLabel = `Submaksimal / Usikker (${greenCount}/${evaluatedCount} kriterier)`;
+  }
+
+  return {
+    overallState,
+    overallLabel,
+    greenCount,
+    evaluatedCount,
+    items
+  };
+}
+
+// ==============================================================================
+// DATA ANOMALY DETECTOR (HR vs. Protocol, Max-Test RQ Trajectory & Submax Lactate Baseline)
+// ==============================================================================
+export function detectDataAnomaliesAndBaseline({
+  test,
+  enrichedSteps,
+  rawSeries,
+  isMaxTest,
+  isPureMaxTest,
+  vo2MaxLmin,
+  kondital,
+  maxHr,
+  measMaxHr,
+  explicitSessionMaxHr,
+  maxDataHr,
+  peakStepHr,
+  theoMaxHr,
+  peakRq,
+  peakLactate
+}) {
+  const isRunning = test.modality === "running";
+  const unit = isRunning ? "km/t" : "W";
+  const steps = enrichedSteps || [];
+
+  // ----------------------------------------------------------------------------
+  // 1. HEART RATE vs. PROTOCOL & VO2 ANOMALY CHECK
+  // ----------------------------------------------------------------------------
+  const flaggedHrStepIds = new Set();
+  const hrIssues = [];
+  let dropDetected = false;
+  let lowAtHighVo2Detected = false;
+  let outOfBoundsDetected = false;
+  let runningPeakHr = 0;
+  let runningPeakStepName = "";
+
+  for (let i = 0; i < steps.length; i++) {
+    const s = steps[i];
+    const hr = toFiniteNum(s.hr);
+    if (hr === null) continue;
+
+    if (hr < 45 || hr > 235) {
+      flaggedHrStepIds.add(s.id);
+      outOfBoundsDetected = true;
+      continue;
+    }
+
+    if (i > 0) {
+      const prev = steps[i - 1];
+      const prevHr = toFiniteNum(prev.hr);
+      const curSpd = toFiniteNum(s.intensity) ?? 0;
+      const prevSpd = toFiniteNum(prev.intensity) ?? 0;
+      const curInc = isRunning ? (toFiniteNum(s.inclineOrWkg) ?? 0) : 0;
+      const prevInc = isRunning ? (toFiniteNum(prev.inclineOrWkg) ?? 0) : 0;
+      const curVo2 = s.metrics?.vo2Lmin ?? 0;
+      const prevVo2 = prev.metrics?.vo2Lmin ?? 0;
+
+      const workloadIncreased =
+        curSpd > prevSpd + (isRunning ? 0.2 : 5) ||
+        (isRunning && curSpd >= prevSpd - 0.1 && curInc > prevInc + 0.3) ||
+        curVo2 > prevVo2 + 0.12;
+
+      // Flag if HR drops >= 5 bpm wrt previous step OR >= 8 bpm wrt earlier peak while workload/VO2 rises!
+      if (workloadIncreased && prevHr !== null && hr <= prevHr - 5) {
+        flaggedHrStepIds.add(s.id);
+        dropDetected = true;
+      } else if (workloadIncreased && runningPeakHr > 0 && hr <= runningPeakHr - 8) {
+        flaggedHrStepIds.add(s.id);
+        dropDetected = true;
+      }
+    }
+
+    // Check physiologically implausible low HR at high metabolic output (>= 78% VO2max or RQ >= 1.02)
+    const stepVo2 = s.metrics?.vo2Lmin;
+    const stepRq = s.metrics?.rq;
+    const highMetabolicLoad =
+      (vo2MaxLmin && typeof stepVo2 === "number" && stepVo2 >= vo2MaxLmin * 0.78 && stepVo2 >= 2.2) ||
+      (typeof stepRq === "number" && stepRq >= 1.02 && typeof stepVo2 === "number" && stepVo2 >= 2.0);
+    if (highMetabolicLoad && theoMaxHr > 140 && hr < theoMaxHr * 0.75) {
+      flaggedHrStepIds.add(s.id);
+      lowAtHighVo2Detected = true;
+    }
+
+    if (!flaggedHrStepIds.has(s.id) && hr > runningPeakHr) {
+      runningPeakHr = hr;
+      runningPeakStepName = s.name || `Trin ${i + 1}`;
+    }
+  }
+
+  // Check if Max-row HR or overall Max HR on a max test is obviously broken
+  let flagMaxHr = false;
+  const highMaxEffortEvidence =
+    (typeof peakRq === "number" && peakRq >= 1.04) ||
+    (typeof peakLactate === "number" && peakLactate >= 6.5) ||
+    (typeof kondital === "number" && kondital >= 42);
+
+  if (isMaxTest && maxDataHr !== null && peakStepHr !== null && maxDataHr <= peakStepHr - 8) {
+    flagMaxHr = true;
+  }
+  if (isMaxTest && highMaxEffortEvidence && measMaxHr !== null && theoMaxHr > 150 && measMaxHr < theoMaxHr - 20) {
+    flagMaxHr = true;
+  }
+  // Also check if all step HRs are missing on a test that has VO2 steps and no measuredMaxHr
+  const stepsWithVo2 = steps.filter((s) => typeof s.metrics?.vo2Lmin === "number" && s.metrics.vo2Lmin > 0);
+  const stepsWithHr = steps.filter((s) => toFiniteNum(s.hr) !== null && toFiniteNum(s.hr) > 0);
+  const completelyMissingHr = stepsWithVo2.length >= 3 && stepsWithHr.length === 0;
+
+  if (dropDetected) {
+    const badNames = steps.filter((s) => flaggedHrStepIds.has(s.id)).map((s) => `${s.name} (${Math.round(Number(s.hr))} bpm)`);
+    hrIssues.push(`Pulsen falder under stigende belastning/VO2 på ${badNames.join(", ")}${runningPeakStepName ? ` efter at have været oppe på ${Math.round(runningPeakHr)} bpm (${runningPeakStepName})` : ""}.`);
+  } else if (lowAtHighVo2Detected) {
+    const badNames = steps.filter((s) => flaggedHrStepIds.has(s.id)).map((s) => `${s.name} (${Math.round(Number(s.hr))} bpm)`);
+    hrIssues.push(`Usandsynligt lav puls ved høj iltoptagelse/RER på ${badNames.join(", ")}.`);
+  }
+  if (outOfBoundsDetected) {
+    hrIssues.push("En eller flere pulsmålinger ligger uden for fysiologisk område (<45 eller >235 bpm).");
+  }
+  if (flagMaxHr) {
+    if (explicitSessionMaxHr === null) {
+      const shownBadMax = maxDataHr !== null && peakStepHr !== null && maxDataHr < peakStepHr ? `${Math.round(maxDataHr)} bpm i Max-rækken (top på trin: ${Math.round(peakStepHr)} bpm)` : `${Math.round(measMaxHr || 0)} bpm`;
+      hrIssues.push(`Registreret maxpuls (${shownBadMax}) ligger langt under forventet niveau (~${Math.round(theoMaxHr)} bpm) trods høj metabolisk belastning.`);
+    } else if (maxDataHr !== null && maxDataHr < explicitSessionMaxHr - 15) {
+      // User already entered explicitSessionMaxHr (e.g. 201), but step/maxData row still has sensor dropout
+      if (!dropDetected && !lowAtHighVo2Detected) {
+        hrIssues.push(`Innocor Max-rækken viser ${Math.round(maxDataHr)} bpm (mens Målt Maxpuls er sat til ${Math.round(explicitSessionMaxHr)} bpm).`);
+      }
+    }
+  }
+  if (completelyMissingHr) {
+    hrIssues.push("Ingen pulsmålinger er registreret på trinnene (pulsbælte ikke forbundet). Du kan indtaste aflæste pulstal fra ur nedenfor.");
+  }
+
+  // Only trigger hrAnomaly if there are unresolved step issues, missing HR, or un-overridden bad maxHr
+  const hasUnresolvedMaxHrOnly = flagMaxHr && explicitSessionMaxHr !== null && explicitSessionMaxHr >= theoMaxHr - 18 && flaggedHrStepIds.size === 0;
+  const hasHrAnomaly = !hasUnresolvedMaxHrOnly && (flaggedHrStepIds.size > 0 || flagMaxHr || completelyMissingHr);
+
+  const hrAnomaly = {
+    hasAnomaly: hasHrAnomaly,
+    severity: (dropDetected || lowAtHighVo2Detected || (flagMaxHr && !explicitSessionMaxHr)) ? "error" : "warning",
+    flaggedStepIds: Array.from(flaggedHrStepIds),
+    flagMaxHr: flagMaxHr && (!explicitSessionMaxHr || explicitSessionMaxHr < theoMaxHr - 18),
+    completelyMissingHr,
+    title: completelyMissingHr
+      ? "Ingen pulsmålinger på trinnene"
+      : "Åbenlys fejl i pulsmåling ift. protokollen (muligt udfald på pulsbælte)",
+    summary: hrIssues.join(" ")
+  };
+
+  // ----------------------------------------------------------------------------
+  // 2. MAX-TEST RQ (RER) TRAJECTORY & PEAK CHECK
+  // ----------------------------------------------------------------------------
+  let rqAnomaly = { hasAnomaly: false, severity: "warning", flaggedStepIds: [], title: "", summary: "" };
+  if (isMaxTest) {
+    const rqSteps = steps.filter((s) => typeof s.metrics?.rq === "number" && s.metrics.rq > 0.4);
+    const rqFlaggedIds = new Set();
+    const rqMsgs = [];
+    let rqSeverity = "warning";
+
+    if (rqSteps.length >= 2 || (typeof peakRq === "number" && peakRq > 0)) {
+      // A) Peak RQ check on Maxtest
+      if (typeof peakRq === "number" && peakRq > 0) {
+        if (peakRq < 1.05) {
+          rqSeverity = "error";
+          rqMsgs.push(`Højeste R-værdi (RQ) når kun ${peakRq.toFixed(2)} på en maxtest (forventet ≥ 1,10). Tyder på utæt maske, CO2-kalibreringsfejl eller stop før udtrætning.`);
+        } else if (peakRq < 1.09) {
+          rqMsgs.push(`Højeste R-værdi (${peakRq.toFixed(2)}) ligger under typisk max-niveau (≥ 1,10).`);
+        }
+      }
+
+      // B) Progression check across steps: RQ should trend upward and NOT drop at peak workload!
+      if (rqSteps.length >= 3) {
+        const firstRq = rqSteps[0].metrics.rq;
+        const lastRq = rqSteps[rqSteps.length - 1].metrics.rq;
+        const totalRise = lastRq - firstRq;
+
+        if (totalRise < 0.05) {
+          rqSeverity = "error";
+          rqMsgs.push(`RQ stiger næsten ikke gennem protokollen (${firstRq.toFixed(2)} → ${lastRq.toFixed(2)}, Δ ${totalRise >= 0 ? "+" : ""}${totalRise.toFixed(2)}).`);
+        }
+
+        // Check late-stage drops in RQ (e.g. dropping >= 0.03 on second half of test while workload rises)
+        const startCheckIdx = Math.max(1, Math.floor(rqSteps.length / 2));
+        for (let i = startCheckIdx; i < rqSteps.length; i++) {
+          const prevRq = rqSteps[i - 1].metrics.rq;
+          const curRq = rqSteps[i].metrics.rq;
+          if (curRq <= prevRq - 0.03) {
+            rqFlaggedIds.add(rqSteps[i].id);
+          }
+        }
+        if (rqFlaggedIds.size > 0) {
+          const dropNames = rqSteps.filter((s) => rqFlaggedIds.has(s.id)).map((s) => `${s.name} (RQ ${s.metrics.rq.toFixed(2)})`);
+          rqMsgs.push(`RQ falder uventet på de høje trin: ${dropNames.join(", ")}. Tjek om tidsintervallet rammer en pause eller om masken lækkede.`);
+        }
+      }
+    }
+
+    if (rqMsgs.length > 0) {
+      rqAnomaly = {
+        hasAnomaly: true,
+        severity: rqSeverity,
+        flaggedStepIds: Array.from(rqFlaggedIds),
+        title: "RQ (R-værdi) udvikler sig ikke som forventet på maxtesten",
+        summary: rqMsgs.join(" ")
+      };
+    }
+  }
+
+  // ----------------------------------------------------------------------------
+  // 3. SUBMAX / STEP-TEST LACTATE BASELINE NOTICE (when lactate curve is substantial!)
+  // ----------------------------------------------------------------------------
+  let lactateBaselineNotice = null;
+  if (!isPureMaxTest) {
+    const lacPts = steps
+      .filter((s) => toFiniteNum(s.intensity) !== null && toFiniteNum(s.lactate) !== null)
+      .map((s) => ({ id: s.id, name: s.name, x: toFiniteNum(s.intensity), lac: toFiniteNum(s.lactate) }))
+      .sort((a, b) => a.x - b.x);
+
+    if (lacPts.length >= 3) {
+      const lacs = lacPts.map((p) => p.lac);
+      const minLac = Math.min(...lacs);
+      const maxLac = Math.max(...lacs);
+      const totalSpan = maxLac - minLac;
+
+      // Only evaluate when the lactate curve itself is substantial ("når laktatkurven er betydelig")
+      const isSubstantialCurve = totalSpan >= 0.85 || maxLac >= 2.7;
+      if (isSubstantialCurve) {
+        const l0 = lacPts[0].lac;
+        const l1 = lacPts[1].lac;
+        const d01 = l1 - l0;
+
+        // Flat baseline is confirmed IF:
+        // (a) curve is flat at start (-0.15 < d01 <= 0.35 and l0 < 2.6), OR
+        // (b) lactate starts slightly higher and dips down on step 2 (d01 <= -0.15, net lactate clearance below LT1!)
+        const hasInitialDip = d01 <= -0.15 && minLac < maxLac - 0.5;
+        const hasFlatStart = d01 > -0.15 && d01 <= 0.35 && l0 < 2.6;
+
+        if (!hasFlatStart && !hasInitialDip) {
+          lactateBaselineNotice = {
+            status: "missing_flat_start",
+            severity: "warn",
+            title: "Ingen flad laktatkurve i starten af testen",
+            detail:
+              d01 > 0.35
+                ? `Laktat stiger direkte fra 1. til 2. trin (${l0.toFixed(1)} → ${l1.toFixed(1)} mmol/L, +${d01.toFixed(1)} mM ved ${lacPts[0].x}–${lacPts[1].x} ${unit}) uden et indledende fladt plateau eller fald. Da det sande bundniveau under LT1 sandsynligvis ikke er fanget, kan Bsln-beregninger (+0,5 / +1,5 mM) overestimere tærsklerne — støt dig ekstra til visuel aflæsning og ventilatoriske kurver.`
+                : `Laktat starter allerede højt på 1. trin (${l0.toFixed(1)} → ${l1.toFixed(1)} mmol/L ved ${lacPts[0].x} ${unit}) uden at falde ned på et roligt bundniveau først. Startbelastningen har sandsynligvis ligget over LT1, så Bsln-beregninger bør tolkes med forsigtighed.`
+          };
+        } else if (hasInitialDip) {
+          lactateBaselineNotice = {
+            status: "initial_dip_confirmed",
+            severity: "info",
+            title: "Fladt bundniveau bekræftet via indledende laktatfald",
+            detail: `Laktat starter lidt højere på 1. trin (${l0.toFixed(1)} mmol/L) og falder til ${minLac.toFixed(1)} mmol/L, før kurven knækker opad. Dette viser netto-udrensning af opvarmningslaktat og bekræfter, at et reelt bundniveau under LT1 er fanget (Bsln = ${minLac.toFixed(1)} mM).`
+          };
+        }
+      }
+    }
+  }
+
+  return {
+    hasAnyAlert: hrAnomaly.hasAnomaly || rqAnomaly.hasAnomaly,
+    hrAnomaly,
+    rqAnomaly,
+    lactateBaselineNotice
+  };
+}

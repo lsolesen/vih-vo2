@@ -1,0 +1,1464 @@
+// js/app.js — Main application controller (v19: Equipment & Tester tracking, Start-Speed Wizard, Deep Single-Test Physiology & Cross-Athlete Lab Analytics)
+import { loadState, saveState, ensureLabSettings, resetStorageToSeed, clearStorageCompletely, createTestOption, PROTOCOLS_BY_MODALITY, parseAthleteTags, normalizeSexValue, STATIC_DEFAULT_LOGO_CANDIDATES } from "./storage.js";
+import { analyzeTest, calcTheoreticalMaxHr, calculateWizardProtocol, speedToPaceMmSs } from "./physiology.js";
+import { renderDataPage } from "./views/data-view.js";
+import { renderAnalysisPage } from "./views/analysis-view.js";
+import { renderZonesPage } from "./views/zones-view.js";
+import { renderOverviewReportPage } from "./views/overview-report-view.js";
+import { renderComparePage } from "./views/compare-view.js";
+import { renderUsersPage } from "./views/users-view.js";
+import { renderLabAnalyticsPage } from "./views/lab-analytics-view.js";
+import { initCloudSync, getCloudState, saveCloudConfig, parseFirebaseConfigInput, onCloudStatusChange, pushFullStateToCloud, deleteAthleteFromCloud, signInWithGoogle, signOutFromGoogle, stopCloudSync } from "./cloud-sync.js";
+
+let state = ensureLabSettings(loadState());
+
+let detectedStaticLogo = null; // { src: dataUrl, rawPath: '/assets/default-logo.svg', path: ... }
+let staticLogoProbeFinished = false;
+
+function stripEmailsFromText(str) {
+  return String(str || "")
+    .replace(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g, "")
+    .replace(/\(\s*\)/g, "")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+}
+
+function getEffectiveReportLogo() {
+  const br = state.labSettings?.branding || {};
+  if (br.customLogoDataUrl && br.customLogoDataUrl.startsWith("data:image/")) {
+    return { src: br.customLogoDataUrl, fallbackUrl: detectedStaticLogo?.rawPath || "/assets/default-logo.svg", sourceLabel: "Uploadet i indstillinger" };
+  }
+  if (detectedStaticLogo?.src) {
+    return { src: detectedStaticLogo.src, fallbackUrl: detectedStaticLogo.rawPath, sourceLabel: `Standardfil (${detectedStaticLogo.path})` };
+  }
+  if (!staticLogoProbeFinished) {
+    // Immediate direct URL while async probe is still running
+    return { src: "/assets/default-logo.svg", fallbackUrl: "assets/default-logo.svg", sourceLabel: "Indlæser standardfil..." };
+  }
+  return { src: "", fallbackUrl: "", sourceLabel: "Ingen standardfil fundet i assets/" };
+}
+
+// Normalize any SVG so it ALWAYS renders with proper intrinsic width/height and XML namespaces inside <img> & <canvas>!
+function normalizeSvgForImg(rawSvgText) {
+  let svg = String(rawSvgText || "").replace(/^\uFEFF/, "").trim();
+  const svgStart = svg.search(/<svg[\s>]/i);
+  if (svgStart === -1) return svg;
+  // Strip any <!DOCTYPE svg ...> before <svg> that can block strict <img> data-URI rendering
+  svg = svg.slice(svgStart);
+
+  const openTagMatch = svg.match(/^<svg\b[^>]*>/i);
+  if (!openTagMatch) return svg;
+  let openTag = openTagMatch[0];
+
+  // 1. Ensure xmlns="http://www.w3.org/2000/svg"
+  if (!/\bxmlns\s*=/i.test(openTag)) {
+    openTag = openTag.replace(/^<svg\b/i, '<svg xmlns="http://www.w3.org/2000/svg"');
+  }
+  // 2. Ensure xmlns:xlink if xlink:href is used
+  if (/xlink:/i.test(svg) && !/\bxmlns:xlink\s*=/i.test(openTag)) {
+    openTag = openTag.replace(/^<svg\b/i, '<svg xmlns:xlink="http://www.w3.org/1999/xlink"');
+  }
+
+  // 3. Extract viewBox aspect ratio and inject explicit numeric pixel width & height if missing or %-based!
+  const vbMatch = openTag.match(/\bviewBox\s*=\s*["']\s*([-+\d.eE]+)[\s,]+([-+\d.eE]+)[\s,]+([-+\d.eE]+)[\s,]+([-+\d.eE]+)\s*["']/i);
+  const wMatch = openTag.match(/\bwidth\s*=\s*["']([^"']+)["']/i);
+  const hMatch = openTag.match(/\bheight\s*=\s*["']([^"']+)["']/i);
+
+  const hasPurePixelW = wMatch && /^\s*\d+(?:\.\d+)?(?:px)?\s*$/i.test(wMatch[1]) && parseFloat(wMatch[1]) > 1;
+  const hasPurePixelH = hMatch && /^\s*\d+(?:\.\d+)?(?:px)?\s*$/i.test(hMatch[1]) && parseFloat(hMatch[1]) > 1;
+
+  if (!hasPurePixelW || !hasPurePixelH) {
+    let targetW = 360;
+    let targetH = 120;
+    if (vbMatch) {
+      const vbW = parseFloat(vbMatch[3]);
+      const vbH = parseFloat(vbMatch[4]);
+      if (vbW > 0 && vbH > 0) {
+        targetH = 120;
+        targetW = Math.max(24, Math.round(120 * (vbW / vbH)));
+      }
+    }
+    // Remove any %-based or unit-based width/height on root <svg> and set explicit pixel dimensions
+    openTag = openTag
+      .replace(/\s+width\s*=\s*["'][^"']*["']/i, "")
+      .replace(/\s+height\s*=\s*["'][^"']*["']/i, "")
+      .replace(/^<svg\b/i, `<svg width="${targetW}" height="${targetH}"`);
+  }
+
+  return openTag + svg.slice(openTagMatch[0].length);
+}
+
+function utf8SvgToDataUrl(svgText) {
+  const normalized = normalizeSvgForImg(svgText);
+  const bytes = new TextEncoder().encode(normalized);
+  let bin = "";
+  const chunk = 8192;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    bin += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return "data:image/svg+xml;base64," + btoa(bin);
+}
+
+// Downscale oversized raster images (PNG/JPG/WebP) to max 640x220 px while keeping vector SVGs untouched!
+function downscaleImageToDataUrl(imgSourceUrl, maxW = 640, maxH = 220) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => {
+      let w = img.naturalWidth || img.width || 360;
+      let h = img.naturalHeight || img.height || 130;
+      const ratio = Math.min(1, maxW / w, maxH / h);
+      w = Math.max(1, Math.round(w * ratio));
+      h = Math.max(1, Math.round(h * ratio));
+      const canvas = document.createElement("canvas");
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext("2d");
+      ctx.clearRect(0, 0, w, h);
+      ctx.drawImage(img, 0, 0, w, h);
+      resolve(canvas.toDataURL("image/png"));
+    };
+    img.onerror = () => reject(new Error("Kunne ikke indlæse billedet"));
+    img.src = imgSourceUrl;
+  });
+}
+
+async function probeStaticDefaultLogo() {
+  // Scrub out legacy v28 placeholder SVG or invalid non-image string if it ever ended up in customLogoDataUrl
+  if (state.labSettings?.branding) {
+    const curCustom = state.labSettings.branding.customLogoDataUrl || "";
+    if (
+      curCustom.includes("PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAzNDAgMTIwIg") ||
+      (curCustom && !curCustom.startsWith("data:image/"))
+    ) {
+      state.labSettings.branding.customLogoDataUrl = "";
+      saveState(state);
+    }
+    if (state.labSettings.branding.showLogoOnReport === undefined) {
+      state.labSettings.branding.showLogoOnReport = true;
+    }
+  }
+
+  for (const candidatePath of STATIC_DEFAULT_LOGO_CANDIDATES) {
+    try {
+      const bustUrl = `${candidatePath}${candidatePath.includes("?") ? "&" : "?"}t=${Date.now()}`;
+      const res = await fetch(bustUrl, { method: "GET", cache: "no-store" });
+      if (!res.ok) continue;
+
+      const ct = (res.headers.get("content-type") || "").toLowerCase();
+      if (ct.includes("text/html")) continue;
+
+      const blob = await res.blob();
+      if (blob.size < 30) continue;
+
+      // Read first 512 bytes as text to distinguish HTML SPA fallback vs true SVG XML vs raster PNG/JPG
+      const headText = await blob.slice(0, 512).text();
+      if (/<!doctype\s+html/i.test(headText) || /<html[\s>]/i.test(headText)) continue;
+
+      const fullTextIfSvg = (candidatePath.toLowerCase().endsWith(".svg") || ct.includes("svg") || /<svg[\s>]/i.test(headText))
+        ? await blob.text()
+        : "";
+
+      if (fullTextIfSvg && /<svg[\s>]/i.test(fullTextIfSvg)) {
+        detectedStaticLogo = {
+          src: utf8SvgToDataUrl(fullTextIfSvg),
+          rawPath: candidatePath,
+          path: candidatePath
+        };
+        break;
+      }
+
+      // Raster image (or a PNG/JPG that was saved with .svg extension!)
+      const objUrl = URL.createObjectURL(blob);
+      try {
+        const scaled = await downscaleImageToDataUrl(objUrl, 640, 220);
+        detectedStaticLogo = {
+          src: scaled,
+          rawPath: candidatePath,
+          path: candidatePath
+        };
+        break;
+      } catch {
+        // Not a decodable raster image either, try next candidate
+      } finally {
+        URL.revokeObjectURL(objUrl);
+      }
+    } catch {
+      // Try next candidate
+    }
+  }
+
+  staticLogoProbeFinished = true;
+  refreshBrandingSettingsPreview();
+  if (activeSubTab === "overview" && !usersPageOpen && !labPageOpen) {
+    renderActivePanel();
+  }
+}
+
+const LAST_SUBTAB_KEY = "vo2_lab_last_subtab";
+let activeSubTab = (() => {
+  try {
+    const saved = localStorage.getItem(LAST_SUBTAB_KEY);
+    return ["data", "analysis", "zones", "overview"].includes(saved) ? saved : "data";
+  } catch {
+    return "data";
+  }
+})(); // 'data' | 'analysis' | 'zones' | 'overview' | 'compare'
+let usersPageOpen = false;
+let labPageOpen = false;
+let labFilters = { modality: "running", sex: "all", gasAnalyzer: "all", lactateMeter: "all", tester: "all" };
+let usersSearchFilter = "";
+let usersCategoryFilter = "all";
+let usersGroupFilter = "all";
+let usersTesterFilter = "all";
+let editingUserId = null;
+
+// Wizard state inside #newTestModal (supports 3-10 km race distance + Standard Max-Ramp Protocol!)
+let modalModality = "running";
+let modalSelectedTplKey = "run_submax_to_max";
+let wizardState = {
+  raceDistKm: 5,
+  raceMin: 22,
+  raceSec: 0,
+  knownLt2Kmh: null,
+  cyclingWkg: 3.0,
+  startIntensity: 10.0,
+  increment: 1.0,
+  stepCount: 7,
+  fixedInclinePct: 1.0,
+  rampFlatMinutes: 2,
+  rampFirstJumpPct: 2.0,
+  rampInclineStep: 1.0,
+  telemetry: null
+};
+
+const getActiveAthlete = () => state.athletes.find((a) => a.id === state.activeAthleteId) || state.athletes[0];
+const getActiveTest = () => {
+  const ath = getActiveAthlete();
+  if (!ath || !Array.isArray(ath.tests) || ath.tests.length === 0) return null;
+  return ath.tests.find((t) => t.id === state.activeTestId) || ath.tests[0];
+};
+
+function persist(skipCloudPush = false) {
+  ensureLabSettings(state);
+  saveState(state);
+  refreshAutocompleteDatalists();
+  if (!skipCloudPush) {
+    pushFullStateToCloud(state);
+  }
+}
+
+function refreshAutocompleteDatalists() {
+  const lab = state.labSettings || {};
+  const fillList = (id, items) => {
+    const el = document.getElementById(id);
+    if (el) el.innerHTML = (items || []).map((v) => `<option value="${esc(v)}"></option>`).join("");
+  };
+  fillList("knownTestersList", lab.knownTesters);
+  fillList("knownMachinesList", lab.knownGasAnalyzers);
+  fillList("knownMetersList", lab.knownLactateMeters);
+  fillList("knownGroupsList", lab.knownGroups);
+}
+
+function updateLabEquipmentFromTest(updates = {}, pinAsDefault = false) {
+  if (!state.labSettings) ensureLabSettings(state);
+  const lab = state.labSettings;
+  if (updates.tester !== undefined) {
+    const tName = updates.tester.trim();
+    lab.lastTester = tName;
+    if (tName && !lab.knownTesters.includes(tName)) lab.knownTesters.push(tName);
+  }
+  if (updates.gasAnalyzer) {
+    const ga = updates.gasAnalyzer.trim();
+    if (ga && !lab.knownGasAnalyzers.includes(ga)) lab.knownGasAnalyzers.push(ga);
+    if (pinAsDefault) lab.defaultGasAnalyzer = ga;
+  }
+  if (updates.lactateMeter) {
+    const lm = updates.lactateMeter.trim();
+    if (lm && !lab.knownLactateMeters.includes(lm)) lab.knownLactateMeters.push(lm);
+    if (pinAsDefault) lab.defaultLactateMeter = lm;
+  }
+  persist();
+}
+
+function selectAthleteById(athId) {
+  const chosen = state.athletes.find((a) => a.id === athId);
+  if (!chosen) return;
+  state.activeAthleteId = chosen.id;
+  state.activeTestId = chosen.tests?.[0]?.id || "";
+  persist();
+  renderHeaderAndTabs();
+  renderActivePanel();
+}
+
+function quickCreateAthleteAndOpenModal(rawName) {
+  const name = rawName.trim();
+  if (!name) return;
+  const id = `ath_${Date.now()}`;
+  state.athletes.push({ id, profile: { name, sex: "Mand", dob: "" }, tests: [] });
+  state.activeAthleteId = id;
+  state.activeTestId = "";
+  persist();
+  setSubTab("data");
+  renderHeaderAndTabs();
+  openNewTestModal();
+}
+
+function renderAthleteDropdownMenu(filterText = "") {
+  const menu = document.getElementById("athleteDropdownMenu");
+  if (!menu) return;
+  const raw = filterText.trim();
+  const q = raw.toLowerCase();
+  const matches = (state.athletes || []).filter((a) => {
+    if (!q) return true;
+    const p = a.profile || {};
+    return `${p.name || ""} ${p.category || ""} ${p.groupTag || ""}`.toLowerCase().includes(q);
+  });
+  const exactExists = (state.athletes || []).some((a) => (a.profile?.name || "").toLowerCase() === q);
+
+  let html = matches.map((a) => {
+    const isAct = a.id === state.activeAthleteId;
+    return `<button type="button" class="athlete-dd-option ${isAct ? "active" : ""}" data-uid="${a.id}">
+      <span>${esc(stripEmailsFromText(a.profile?.name) || "Udøver")}</span>
+      <span class="badge badge-neutral">${(a.tests || []).length} test</span>
+    </button>`;
+  }).join("");
+
+  if (raw.length >= 2 && !exactExists) {
+    html += `<button type="button" class="athlete-dd-option athlete-dd-create" data-create-name="${esc(raw)}">
+      <span>+ Opret ny udøver "${esc(raw)}"</span>
+    </button>`;
+  }
+
+  if (!html) {
+    html = `<div class="help-text" style="padding:8px 10px;">Skriv et navn for at oprette udøver</div>`;
+  }
+
+  menu.innerHTML = html;
+
+  menu.querySelectorAll(".athlete-dd-option[data-uid]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      selectAthleteById(btn.dataset.uid);
+      menu.classList.add("hidden");
+    });
+  });
+
+  menu.querySelector(".athlete-dd-create")?.addEventListener("click", (e) => {
+    const n = e.currentTarget.dataset.createName;
+    menu.classList.add("hidden");
+    quickCreateAthleteAndOpenModal(n);
+  });
+}
+
+function syncNavigationVisibility() {
+  const hidePersonNav = usersPageOpen || labPageOpen;
+  document.getElementById("usersPageSection")?.classList.toggle("hidden", !usersPageOpen);
+  document.getElementById("labPageSection")?.classList.toggle("hidden", !labPageOpen);
+  document.getElementById("workspaceMain")?.classList.toggle("hidden", hidePersonNav);
+  document.getElementById("testTabBar")?.classList.toggle("hidden", hidePersonNav);
+  document.getElementById("subNavBar")?.classList.toggle("hidden", hidePersonNav || !getActiveTest());
+  document.getElementById("athleteSearchBox")?.classList.toggle("hidden", hidePersonNav);
+  document.getElementById("editActiveAthleteBtn")?.classList.toggle("hidden", hidePersonNav);
+  document.getElementById("athleteHeaderMeta")?.classList.toggle("hidden", hidePersonNav);
+
+  const uBtn = document.getElementById("openUsersPageBtn");
+  if (uBtn) {
+    uBtn.classList.toggle("btn-primary", usersPageOpen);
+    uBtn.classList.toggle("btn-secondary", !usersPageOpen);
+  }
+  const lBtn = document.getElementById("openLabPageBtn");
+  if (lBtn) {
+    lBtn.classList.toggle("btn-primary", labPageOpen);
+    lBtn.classList.toggle("btn-secondary", !labPageOpen);
+  }
+}
+
+function setSubTab(subName) {
+  usersPageOpen = false;
+  labPageOpen = false;
+  activeSubTab = subName;
+  if (["data", "analysis", "zones", "overview"].includes(subName)) {
+    try { localStorage.setItem(LAST_SUBTAB_KEY, subName); } catch {}
+  }
+  syncNavigationVisibility();
+
+  document.querySelectorAll(".sub-nav-btn").forEach((b) => b.classList.toggle("active", b.dataset.subtab === subName));
+  document.getElementById("compareModeTabBtn")?.classList.toggle("active", subName === "compare");
+  document.querySelectorAll(".sub-panel").forEach((p) => p.classList.toggle("active", p.id === `subtab-${subName}`));
+
+  renderActivePanel();
+}
+
+function openUserFormModal(targetUserId = null) {
+  editingUserId = targetUserId;
+  const modal = document.getElementById("userFormModal");
+  const titleEl = document.getElementById("userFormModalTitle");
+  const nameInp = document.getElementById("ufNameInput");
+  const sexInp = document.getElementById("ufSexInput");
+  const dobInp = document.getElementById("ufDobInput");
+  const catSel = document.getElementById("ufCategorySelect");
+  const grpInp = document.getElementById("ufGroupTagInput");
+  if (!modal || !nameInp) return;
+
+  // Ensure any custom categories are present in the dropdown
+  if (catSel) {
+    const cats = state.labSettings?.knownCategories || ["Højskoleelev", "Efterskoleelev", "Ekstern", "Gymnasie"];
+    catSel.innerHTML = `<option value="">Ingen kategori</option>` + cats.map((c) => `<option value="${esc(c)}">${esc(c)}</option>`).join("");
+  }
+
+  if (targetUserId) {
+    const ath = state.athletes.find((a) => a.id === targetUserId);
+    const p = ath?.profile || {};
+    const cleanTags = parseAthleteTags(p).join(", ");
+    if (titleEl) titleEl.textContent = `Ret udøver — ${p.name || ""}`;
+    nameInp.value = p.name || "";
+    if (sexInp) sexInp.value = p.sex || "Mand";
+    if (dobInp) dobInp.value = p.dob || "";
+    if (catSel) catSel.value = p.category || "";
+    if (grpInp) grpInp.value = cleanTags;
+  } else {
+    if (titleEl) titleEl.textContent = "Opret ny udøver";
+    nameInp.value = "";
+    if (sexInp) sexInp.value = "Mand";
+    if (dobInp) dobInp.value = "";
+    if (catSel) catSel.value = "";
+    if (grpInp) grpInp.value = "";
+  }
+
+  modal.classList.remove("hidden");
+  setTimeout(() => nameInp.focus(), 40);
+}
+
+function renderUsersViewNow(caretPos = null) {
+  renderUsersPage({
+    state,
+    activeAthlete: getActiveAthlete(),
+    searchQuery: usersSearchFilter,
+    categoryFilter: usersCategoryFilter,
+    groupFilter: usersGroupFilter,
+    testerFilter: usersTesterFilter,
+    onSearchChange: (q, pos) => {
+      usersSearchFilter = q;
+      renderUsersViewNow(pos);
+    },
+    onFilterBarChange: ({ category, group, tester }) => {
+      usersCategoryFilter = category;
+      usersGroupFilter = group;
+      if (tester !== undefined) usersTesterFilter = tester;
+      renderUsersViewNow();
+    },
+    onInlineProfileUpdate: (uid, partialProfile) => {
+      const target = state.athletes.find((a) => a.id === uid);
+      if (!target) return;
+      if (partialProfile.groupTag !== undefined) {
+        const cleanArr = parseAthleteTags(partialProfile.groupTag);
+        partialProfile.groupTag = cleanArr.join(", ");
+        partialProfile.tags = cleanArr;
+      }
+      target.profile = { ...(target.profile || {}), ...partialProfile };
+      persist();
+      renderHeaderAndTabs();
+      renderUsersViewNow();
+    },
+    onSelectUser: (uid) => {
+      selectAthleteById(uid);
+      toggleUsersPage(false);
+    },
+    onOpenCreateModal: () => openUserFormModal(null),
+    onOpenEditModal: (uid) => openUserFormModal(uid),
+    onDeleteUser: (uid) => {
+      if (state.athletes.length <= 1) return;
+      state.athletes = state.athletes.filter((a) => a.id !== uid);
+      deleteAthleteFromCloud(uid);
+      if (state.activeAthleteId === uid) {
+        state.activeAthleteId = state.athletes[0].id;
+        state.activeTestId = state.athletes[0].tests?.[0]?.id || "";
+      }
+      persist();
+      renderHeaderAndTabs();
+      renderUsersViewNow();
+    },
+    onCloseUsersPage: () => toggleUsersPage(false)
+  });
+
+  if (caretPos !== null) {
+    const inp = document.getElementById("usersPageSearchInput");
+    if (inp) {
+      inp.focus();
+      try { inp.setSelectionRange(caretPos, caretPos); } catch {}
+    }
+  }
+}
+
+function toggleUsersPage(forceOpen = null) {
+  usersPageOpen = forceOpen !== null ? forceOpen : !usersPageOpen;
+  if (usersPageOpen) labPageOpen = false;
+  syncNavigationVisibility();
+  if (usersPageOpen) renderUsersViewNow();
+  else {
+    renderHeaderAndTabs();
+    renderActivePanel();
+  }
+}
+
+function renderLabPageNow() {
+  renderLabAnalyticsPage({
+    state,
+    filters: labFilters,
+    onFilterChange: (nextF) => {
+      labFilters = nextF;
+      renderLabPageNow();
+    },
+    onOpenAthleteTest: (athId, testId) => {
+      state.activeAthleteId = athId;
+      state.activeTestId = testId;
+      labPageOpen = false;
+      usersPageOpen = false;
+      persist();
+      setSubTab("analysis");
+      renderHeaderAndTabs();
+    },
+    onCloseLabPage: () => toggleLabPage(false)
+  });
+}
+
+function toggleLabPage(forceOpen = null) {
+  labPageOpen = forceOpen !== null ? forceOpen : !labPageOpen;
+  if (labPageOpen) usersPageOpen = false;
+  syncNavigationVisibility();
+  if (labPageOpen) renderLabPageNow();
+  else {
+    renderHeaderAndTabs();
+    renderActivePanel();
+  }
+}
+
+function renderHeaderAndTabs() {
+  const ath = getActiveAthlete();
+  if (!ath) return;
+  const test = getActiveTest();
+
+  const searchInp = document.getElementById("athleteSearchInput");
+  if (searchInp && document.activeElement !== searchInp) {
+    searchInp.value = stripEmailsFromText(ath.profile?.name) || "Udøver";
+  }
+
+  const metaEl = document.getElementById("athleteHeaderMeta");
+  if (metaEl) {
+    const dob = ath.profile?.dob;
+    const thHr = dob ? calcTheoreticalMaxHr(dob, test?.date) : null;
+    const cat = ath.profile?.category && !String(ath.profile.category).includes("@") ? ath.profile.category : "";
+    const tagList = parseAthleteTags(ath.profile);
+
+    // Render Category pill + individual Tag pills (explicitly NEVER render e-mail in a pill!)
+    metaEl.innerHTML = `
+      ${cat ? `<span class="badge badge-cat-pill header-quick-edit-pill" title="Kategori (klik for at redigere)">${esc(cat)}</span>` : ""}
+      ${tagList.map((tg) => `<span class="badge badge-tag-pill header-quick-edit-pill" title="Tag (klik for at redigere)">🏷️ ${esc(tg)}</span>`).join("")}
+      ${normalizeSexValue(ath.profile?.sex) ? `<span class="badge badge-neutral">${esc(normalizeSexValue(ath.profile.sex))}</span>` : ""}
+      ${dob ? `<span class="badge badge-neutral">Født ${esc(dob)}</span>` : ""}
+      ${thHr ? `<span class="badge badge-neutral">Teor. HRmax ${thHr}</span>` : ""}
+    `;
+
+    metaEl.querySelectorAll(".header-quick-edit-pill").forEach((pill) => {
+      pill.addEventListener("click", () => openUserFormModal(ath.id));
+    });
+  }
+
+  const tests = ath.tests || [];
+  const tabsEl = document.getElementById("testTabsList");
+  if (tabsEl) {
+    tabsEl.innerHTML = tests.length
+      ? tests.map((t, idx) => {
+          const isSel = t.id === test?.id && activeSubTab !== "compare";
+          const icon = t.modality === "cycling" ? "🚴" : "🏃";
+          return `
+            <div class="tab-pill ${isSel ? "active" : ""}" data-tid="${t.id}">
+              <span class="pill-select">${icon} ${esc(t.label || `Test #${idx + 1}`)}</span>
+              <button type="button" class="pill-del" data-del="${t.id}" title="Slet denne test">×</button>
+            </div>`;
+        }).join("")
+      : `<span class="help-text" style="padding:2px 6px;">Ingen tests endnu — klik <strong>+</strong> for at oprette</span>`;
+
+    tabsEl.querySelectorAll(".pill-select").forEach((el) => {
+      el.addEventListener("click", () => {
+        state.activeTestId = el.parentElement.dataset.tid;
+        persist();
+        setSubTab(activeSubTab === "compare" ? "data" : activeSubTab);
+        renderHeaderAndTabs();
+      });
+    });
+
+    tabsEl.querySelectorAll(".pill-del").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const delId = btn.dataset.del;
+        const delTest = ath.tests.find((x) => x.id === delId);
+        if (!confirm(`Vil du slette "${delTest?.label || "denne test"}"?`)) return;
+        ath.tests = ath.tests.filter((x) => x.id !== delId);
+        if (state.activeTestId === delId) {
+          state.activeTestId = ath.tests[0]?.id || "";
+        }
+        persist();
+        if (!ath.tests.length && activeSubTab !== "data") {
+          activeSubTab = "data";
+        }
+        syncNavigationVisibility();
+        renderHeaderAndTabs();
+        renderActivePanel();
+      });
+    });
+  }
+
+  const cmpBtn = document.getElementById("compareModeTabBtn");
+  if (cmpBtn) cmpBtn.classList.toggle("hidden", tests.length < 2);
+  syncNavigationVisibility();
+}
+
+function openRawInnocorModal() {
+  const test = getActiveTest();
+  const inn = test?.innocor;
+  const modal = document.getElementById("rawInnocorModal");
+  const body = document.getElementById("rawInnocorModalBody");
+  if (!inn || !modal || !body) return;
+
+  const series = inn.series || [];
+  body.innerHTML = `
+    <p class="help-text">Fil: <code>${esc(inn.fileName)}</code> · Viser ${series.length} rækker (10-sek målinger).</p>
+    <div class="table-responsive" style="max-height:62vh;">
+      <table class="data-table">
+        <thead>
+          <tr><th>#</th><th>Tid</th><th>VO2 (L/min)</th><th>VCO2 (L/min)</th><th>VE (L/min)</th><th>RQ</th><th>Puls</th><th>VE/VO2</th><th>VE/VCO2</th><th>Rf</th></tr>
+        </thead>
+        <tbody>
+          ${series.map((r) => `
+            <tr>
+              <td class="mono"><strong>${r.seqRow}</strong></td>
+              <td class="mono">${esc(r.time)}</td>
+              <td class="mono">${typeof r.vo2Lmin === "number" ? r.vo2Lmin.toFixed(3) : "–"}</td>
+              <td class="mono">${typeof r.vco2Lmin === "number" ? r.vco2Lmin.toFixed(3) : "–"}</td>
+              <td class="mono">${typeof r.veLmin === "number" ? r.veLmin.toFixed(1) : "–"}</td>
+              <td class="mono">${typeof r.rq === "number" ? r.rq.toFixed(2) : "–"}</td>
+              <td class="mono">${r.hr ?? "–"}</td>
+              <td class="mono">${typeof r.veVo2 === "number" ? r.veVo2.toFixed(1) : "–"}</td>
+              <td class="mono">${typeof r.veVco2 === "number" ? r.veVco2.toFixed(1) : "–"}</td>
+              <td class="mono">${typeof r.rf === "number" ? r.rf.toFixed(1) : "–"}</td>
+            </tr>`).join("")}
+        </tbody>
+      </table>
+    </div>
+  `;
+  modal.classList.remove("hidden");
+}
+
+function renderActivePanel() {
+  if (usersPageOpen || labPageOpen) return;
+  const ath = getActiveAthlete();
+  const test = getActiveTest();
+
+  if (activeSubTab === "data") {
+    renderDataPage({
+      athlete: ath,
+      test,
+      labSettings: state.labSettings,
+      onUpdateLabEquipment: updateLabEquipmentFromTest,
+      onSave: persist,
+      onRefreshHeader: renderHeaderAndTabs,
+      onOpenRawInnocor: openRawInnocorModal,
+      onOpenNewTestModal: () => openNewTestModal()
+    });
+  } else if (activeSubTab === "analysis") {
+    renderAnalysisPage({ athlete: ath, test, onSave: () => { persist(); renderHeaderAndTabs(); } });
+  } else if (activeSubTab === "zones") {
+    renderZonesPage({ athlete: ath, test });
+  } else if (activeSubTab === "overview") {
+    const effLogo = getEffectiveReportLogo();
+    const showLogo = state.labSettings?.branding?.showLogoOnReport !== false;
+    renderOverviewReportPage({ athlete: ath, test, logoSrc: effLogo.src, logoFallbackUrl: effLogo.fallbackUrl, showLogo, onSave: persist });
+  } else if (activeSubTab === "compare") {
+    renderComparePage({ athlete: ath, activeTestId: test?.id });
+  }
+}
+
+// ==============================================================================
+// NEW TEST MODAL + SLEEK 3–10 KM START-SPEED & PROTOCOL TELEMETRY WIDGET
+// ==============================================================================
+function openNewTestModal() {
+  const ath = getActiveAthlete();
+  const currTest = getActiveTest();
+  modalModality = currTest?.modality || "running";
+  const choices = PROTOCOLS_BY_MODALITY[modalModality] || [];
+  modalSelectedTplKey = choices[0]?.key || "run_submax_to_max";
+
+  wizardState.knownLt2Kmh = null;
+  const prevRun = [...(ath?.tests || [])].reverse().find((t) => t.modality === "running");
+  if (prevRun) {
+    const an = analyzeTest(prevRun, ath?.profile);
+    if (an.lt2?.intensity && an.lt2.intensity > 6) {
+      wizardState.knownLt2Kmh = +an.lt2.intensity.toFixed(1);
+      const est5kMin = (5 / (an.lt2.intensity * 1.055)) * 60;
+      wizardState.raceDistKm = 5;
+      wizardState.raceMin = Math.floor(est5kMin);
+      wizardState.raceSec = Math.round((est5kMin % 1) * 60);
+    }
+  }
+
+  recalcWizardDefaultsFromFitness();
+  renderNewTestModalContent();
+  document.getElementById("newTestModal")?.classList.remove("hidden");
+}
+
+function scaleRaceTimeWhenDistanceChanges(oldDist, newDist) {
+  if (!oldDist || !newDist || oldDist === newDist) return;
+  const oldMin = Math.max(4, (Number(wizardState.raceMin) || 20) + (Number(wizardState.raceSec) || 0) / 60);
+  const scaledMin = oldMin * Math.pow(newDist / oldDist, 1.06);
+  wizardState.raceDistKm = newDist;
+  wizardState.raceMin = Math.floor(scaledMin);
+  wizardState.raceSec = Math.round(((scaledMin % 1) * 60) / 5) * 5;
+  if (wizardState.raceSec >= 60) {
+    wizardState.raceMin += 1;
+    wizardState.raceSec = 0;
+  }
+}
+
+function recalcWizardDefaultsFromFitness(ignoreKnownLt2 = false) {
+  const ath = getActiveAthlete();
+  const lastW = ath?.tests?.[ath.tests.length - 1]?.sessionMetrics?.weightKg || 75;
+  const rec = calculateWizardProtocol({
+    modality: modalModality,
+    tplKey: modalSelectedTplKey,
+    raceDistKm: wizardState.raceDistKm,
+    raceMin: wizardState.raceMin,
+    raceSec: wizardState.raceSec,
+    knownLt2Kmh: ignoreKnownLt2 ? null : wizardState.knownLt2Kmh,
+    weightKg: lastW,
+    cyclingFtpOrLevelWkg: wizardState.cyclingWkg
+  });
+  wizardState.startIntensity = rec.startIntensity;
+  wizardState.increment = rec.increment;
+  wizardState.stepCount = rec.stepCount;
+  if (rec.fixedInclinePct !== undefined) wizardState.fixedInclinePct = rec.fixedInclinePct;
+  if (rec.rampFlatMinutes !== undefined) wizardState.rampFlatMinutes = rec.rampFlatMinutes;
+  if (rec.rampFirstJumpPct !== undefined) wizardState.rampFirstJumpPct = rec.rampFirstJumpPct;
+  if (rec.rampInclineStep !== undefined) wizardState.rampInclineStep = rec.rampInclineStep;
+  wizardState.telemetry = rec;
+}
+
+function renderNewTestModalContent() {
+  document.getElementById("modalModRunningBtn")?.classList.toggle("active", modalModality === "running");
+  document.getElementById("modalModCyclingBtn")?.classList.toggle("active", modalModality === "cycling");
+
+  const choices = PROTOCOLS_BY_MODALITY[modalModality] || [];
+  if (!choices.some((c) => c.key === modalSelectedTplKey)) {
+    modalSelectedTplKey = choices[0]?.key;
+    recalcWizardDefaultsFromFitness();
+  }
+
+  const box = document.getElementById("modalProtocolChoices");
+  if (!box) return;
+  box.innerHTML = choices.map((p) => {
+    const isSel = p.key === modalSelectedTplKey;
+    return `
+      <button type="button" class="protocol-choice-btn" data-tpl="${p.key}" style="${isSel ? "border-color:#0f5c8a;background:#e6f2fa;box-shadow:0 0 0 2px rgba(15,92,138,0.18);" : ""}">
+        <div class="flex-between" style="width:100%;">
+          <strong>${esc(p.label)}</strong>
+          <span class="badge ${p.isMaxTest ? "badge-success" : "badge-warning"}">${p.isMaxTest ? "Maxtest" : "Submax"}</span>
+        </div>
+        <span class="help-text">${esc(p.desc)}</span>
+      </button>`;
+  }).join("");
+
+  box.querySelectorAll(".protocol-choice-btn").forEach((b) => {
+    b.addEventListener("click", () => {
+      modalSelectedTplKey = b.dataset.tpl;
+      recalcWizardDefaultsFromFitness();
+      renderNewTestModalContent();
+    });
+  });
+
+  renderWizardInputs();
+}
+
+function renderWizardInputs() {
+  const area = document.getElementById("wizardInputsArea");
+  const sumEl = document.getElementById("wizardSummaryText");
+  if (!area) return;
+
+  const isRunning = modalModality === "running";
+  const isRamp = modalSelectedTplKey === "run_vo2_ramp";
+  const is5MinAllOut = modalSelectedTplKey === "cycle_5min_allout";
+  const unit = isRunning ? "km/t" : "W";
+  const d = Number(wizardState.raceDistKm) || 5;
+
+  area.innerHTML = `
+    <div class="sw-top-row">
+      <div class="sw-title">
+        <span>⚡ 3. Intelligent Hastigheds- &amp; Protokol-Wizard</span>
+      </div>
+      ${isRunning ? `
+        <div class="sw-dist-pills" role="group" aria-label="Vælg konkurrencedistance">
+          ${[3, 5, 10].map((km) => `<button type="button" class="sw-dist-pill ${d === km ? "active" : ""}" data-km="${km}">${km} km</button>`).join("")}
+        </div>
+      ` : ""}
+    </div>
+
+    <div class="sw-controls-grid">
+      ${isRunning ? `
+        <div class="sw-field">
+          <label for="wizDistKm">Distance (km)</label>
+          <input id="wizDistKm" type="number" min="3" max="10" step="0.5" class="sw-input" style="width:62px;" value="${wizardState.raceDistKm}" title="Valgfri distance mellem 3 og 10 km" />
+        </div>
+        <div class="sw-field">
+          <label>Tid på ${wizardState.raceDistKm} km (min : sek)</label>
+          <div style="display:flex;gap:4px;align-items:center;">
+            <input id="wizRaceMin" type="number" min="7" max="75" step="1" class="sw-input" style="width:58px;" value="${wizardState.raceMin}" />
+            <span style="font-weight:800;color:#94a3b8;">:</span>
+            <input id="wizRaceSec" type="number" min="0" max="59" step="5" class="sw-input" style="width:58px;" value="${String(wizardState.raceSec).padStart(2, "0")}" />
+          </div>
+        </div>
+      ` : `
+        <div class="sw-field">
+          <label for="wizWkg">Skønnet niveau (FTP W/kg)</label>
+          <input id="wizWkg" type="number" min="1.5" max="6.5" step="0.1" class="sw-input" style="width:76px;" value="${wizardState.cyclingWkg}" />
+        </div>
+      `}
+
+      <div class="sw-field">
+        <label for="wizStartInt">${isRamp ? `Fast startfart (${unit})` : is5MinAllOut ? `Sigte-watt (${unit})` : `Start-trin (${unit})`}</label>
+        <input id="wizStartInt" type="number" step="0.5" class="sw-input sw-input-accent" style="width:78px;" value="${wizardState.startIntensity}" />
+      </div>
+
+      ${!isRamp && !is5MinAllOut ? `
+        <div class="sw-field">
+          <label for="wizInc">+ Pr. trin (${unit})</label>
+          <input id="wizInc" type="number" step="0.5" class="sw-input" style="width:68px;" value="${wizardState.increment}" />
+        </div>
+      ` : ""}
+
+      ${isRamp ? `
+        <div class="sw-field">
+          <label for="wizRampFlatMins">Fladt 0% (min)</label>
+          <input id="wizRampFlatMins" type="number" min="1" max="5" step="1" class="sw-input" style="width:64px;" value="${wizardState.rampFlatMinutes}" title="Min 0–2 på 0% hældning" />
+        </div>
+        <div class="sw-field">
+          <label for="wizRampFirstJump">1. hop (%)</label>
+          <input id="wizRampFirstJump" type="number" step="0.5" class="sw-input" style="width:62px;" value="${wizardState.rampFirstJumpPct}" title="Første hældningsstigning ved Min 2–3 (standard: 2%)" />
+        </div>
+        <div class="sw-field">
+          <label for="wizRampStepInc">+ Hæld/min (%)</label>
+          <input id="wizRampStepInc" type="number" step="0.5" class="sw-input" style="width:68px;" value="${wizardState.rampInclineStep}" title="Kontinuerlig rampe fra Min 3+ (standard: +1%/min)" />
+        </div>
+      ` : (isRunning ? `
+        <div class="sw-field">
+          <label for="wizFixedInc">Hældning (%)</label>
+          <input id="wizFixedInc" type="number" step="0.5" class="sw-input" style="width:66px;" value="${wizardState.fixedInclinePct}" />
+        </div>
+      ` : "")}
+
+      ${!is5MinAllOut ? `
+        <div class="sw-field">
+          <label for="wizStepsCount">Trin / Min</label>
+          <input id="wizStepsCount" type="number" min="1" max="12" step="1" class="sw-input" style="width:58px;" value="${wizardState.stepCount}" />
+        </div>
+      ` : ""}
+    </div>
+  `;
+
+  const updateSummaryPreview = () => {
+    if (!sumEl) return;
+    const tel = wizardState.telemetry || {};
+    const telemetryChips = isRunning && tel.raceSpeedKmh
+      ? `
+        <div class="sw-telemetry-strip">
+          <span class="sw-metric-chip">${tel.raceDistKm}k tempo: <strong>${tel.racePace} /km</strong> (${tel.raceSpeedKmh.toFixed(1)} km/t)</span>
+          ${tel.raceDistKm !== 5 ? `<span class="sw-metric-chip">Ækv. 5k: <strong>${tel.eq5kTime}</strong> (${tel.v5k.toFixed(1)} km/t)</span>` : ""}
+          <span class="sw-metric-chip">Est. LT1: <strong>~${tel.estLt1.toFixed(1)} km/t</strong></span>
+          <span class="sw-metric-chip">Est. LT2: <strong>~${tel.estLt2.toFixed(1)} km/t</strong> (${speedToPaceMmSs(tel.estLt2)})</span>
+          <span class="sw-metric-chip">Est. vVO2max: <strong>~${tel.estVvo2Max.toFixed(1)} km/t</strong></span>
+        </div>`
+      : (!isRunning && tel.estFtp ? `
+        <div class="sw-telemetry-strip">
+          <span class="sw-metric-chip">Est. FTP: <strong>~${Math.round(tel.estFtp)} W</strong> (${wizardState.cyclingWkg.toFixed(1)} W/kg)</span>
+        </div>` : "");
+
+    const stagePills = [];
+    const cnt = is5MinAllOut ? 1 : Math.max(1, Math.min(12, Number(wizardState.stepCount) || 7));
+    const flatM = Math.max(1, Math.round(Number(wizardState.rampFlatMinutes) || 2));
+    for (let i = 0; i < cnt; i++) {
+      if (isRamp) {
+        const incPct = i < flatM ? 0 : +(Number(wizardState.rampFirstJumpPct) + (i - flatM) * Number(wizardState.rampInclineStep)).toFixed(1);
+        stagePills.push(`<span class="sw-stage-pill">${i}–${i + 1}' <span>${wizardState.startIntensity} · ${incPct}%</span></span>`);
+      } else if (is5MinAllOut) {
+        stagePills.push(`<span class="sw-stage-pill">5 min All-Out: <span>~${wizardState.startIntensity} W</span></span>`);
+      } else {
+        const val = +(Number(wizardState.startIntensity) + i * Number(wizardState.increment)).toFixed(1);
+        const paceHint = isRunning && val > 0 ? ` (${speedToPaceMmSs(val)})` : "";
+        stagePills.push(`<span class="sw-stage-pill">T${i + 1}: <span>${val} ${unit}</span>${paceHint}</span>`);
+      }
+    }
+
+    sumEl.innerHTML = `
+      ${telemetryChips}
+      <div class="sw-stage-track">${stagePills.join("")}</div>
+    `;
+  };
+
+  updateSummaryPreview();
+
+  area.querySelectorAll(".sw-dist-pill").forEach((pill) => {
+    pill.addEventListener("click", () => {
+      const nextKm = Number(pill.dataset.km) || 5;
+      scaleRaceTimeWhenDistanceChanges(wizardState.raceDistKm, nextKm);
+      recalcWizardDefaultsFromFitness(true);
+      renderWizardInputs();
+    });
+  });
+
+  document.getElementById("wizDistKm")?.addEventListener("change", (e) => {
+    const nextKm = Math.max(3, Math.min(10, Number(e.target.value) || 5));
+    scaleRaceTimeWhenDistanceChanges(wizardState.raceDistKm, nextKm);
+    recalcWizardDefaultsFromFitness(true);
+    renderWizardInputs();
+  });
+
+  document.getElementById("wizRaceMin")?.addEventListener("change", (e) => {
+    wizardState.raceMin = Number(e.target.value) || 20;
+    recalcWizardDefaultsFromFitness(true);
+    renderWizardInputs();
+  });
+  document.getElementById("wizRaceSec")?.addEventListener("change", (e) => {
+    wizardState.raceSec = Number(e.target.value) || 0;
+    recalcWizardDefaultsFromFitness(true);
+    renderWizardInputs();
+  });
+  document.getElementById("wizWkg")?.addEventListener("change", (e) => {
+    wizardState.cyclingWkg = Number(e.target.value) || 3.0;
+    recalcWizardDefaultsFromFitness(true);
+    renderWizardInputs();
+  });
+
+  document.getElementById("wizStartInt")?.addEventListener("input", (e) => { wizardState.startIntensity = Number(e.target.value) || 10; updateSummaryPreview(); });
+  document.getElementById("wizInc")?.addEventListener("input", (e) => { wizardState.increment = Number(e.target.value) || 1; updateSummaryPreview(); });
+  document.getElementById("wizFixedInc")?.addEventListener("input", (e) => { wizardState.fixedInclinePct = Number(e.target.value) || 0; updateSummaryPreview(); });
+  document.getElementById("wizRampFlatMins")?.addEventListener("input", (e) => { wizardState.rampFlatMinutes = Number(e.target.value) || 2; updateSummaryPreview(); });
+  document.getElementById("wizRampFirstJump")?.addEventListener("input", (e) => { wizardState.rampFirstJumpPct = Number(e.target.value) || 2; updateSummaryPreview(); });
+  document.getElementById("wizRampStepInc")?.addEventListener("input", (e) => { wizardState.rampInclineStep = Number(e.target.value) || 1; updateSummaryPreview(); });
+  document.getElementById("wizStepsCount")?.addEventListener("input", (e) => { wizardState.stepCount = Number(e.target.value) || 7; updateSummaryPreview(); });
+}
+
+function confirmCreateTestFromModal() {
+  const ath = getActiveAthlete();
+  if (!ath) return;
+  const lastT = ath.tests?.[ath.tests.length - 1];
+  const prevMetrics = lastT?.sessionMetrics || { weightKg: 75, heightCm: 178, estMaxHr: 193 };
+  const nextNum = (ath.tests || []).length + 1;
+  const nt = createTestOption(modalModality, modalSelectedTplKey, nextNum, prevMetrics, wizardState, state.labSettings);
+  const prevSameMod = [...(ath.tests || [])].reverse().find((t) => t.modality === modalModality);
+  if (prevSameMod) {
+    nt.compareWithTestId = prevSameMod.id;
+    nt.reportCompareEnabled = true;
+  }
+  if (!Array.isArray(ath.tests)) ath.tests = [];
+  ath.tests.push(nt);
+  state.activeTestId = nt.id;
+  persist();
+  document.getElementById("newTestModal")?.classList.add("hidden");
+  setSubTab("data");
+  renderHeaderAndTabs();
+}
+
+
+// ==============================================================================
+// CLOUD SYNC UI & REALTIME MERGE
+// ==============================================================================
+function updateCloudUiIndicator(cloudSnap) {
+  const dot = document.getElementById("cloudStatusDot");
+  const btn = document.getElementById("openCloudModalBtn");
+  const banner = document.getElementById("cloudModalStatusBanner");
+  const signedInTxt = document.getElementById("cloudSignedInUserText");
+  const loginBtn = document.getElementById("cloudGoogleLoginBtn");
+  const logoutBtn = document.getElementById("cloudGoogleLogoutBtn");
+
+  if (dot) {
+    dot.className = "cloud-status-dot";
+    if (cloudSnap.status === "online") dot.classList.add("online");
+    else if (cloudSnap.status === "syncing" || cloudSnap.status === "auth_required") dot.classList.add("syncing");
+    else if (cloudSnap.status === "error") dot.classList.add("error");
+  }
+  if (btn) {
+    const cleanMsg = stripEmailsFromText(cloudSnap.message);
+    btn.title = `${cleanMsg} — Klik for Generelle indstillinger (Cloud & Logo)`;
+    btn.classList.toggle("is-online", cloudSnap.status === "online");
+    btn.classList.toggle("is-error", cloudSnap.status === "error");
+  }
+  if (banner) {
+    const isErr = cloudSnap.status === "error";
+    const isOn = cloudSnap.status === "online";
+    const icon = isOn ? "🟢" : isErr ? "🔴" : cloudSnap.status === "local" ? "⚪" : "🟠";
+    banner.className = `cloud-status-pill ${isOn ? "st-online" : isErr ? "st-error" : "st-local"}`;
+    banner.textContent = `${icon} ${stripEmailsFromText(cloudSnap.message)}`;
+  }
+  if (signedInTxt) {
+    signedInTxt.textContent = cloudSnap.user?.email
+      ? `Logget ind som: ${cloudSnap.user.email}`
+      : "Ikke logget ind med Google endnu";
+  }
+  if (loginBtn && logoutBtn) {
+    loginBtn.classList.toggle("hidden", Boolean(cloudSnap.user));
+    logoutBtn.classList.toggle("hidden", !cloudSnap.user);
+  }
+}
+
+function updateFirestoreRulesPreview() {
+  const pre = document.getElementById("cloudRulesPreview");
+  if (!pre) return;
+  const reqAuth = document.getElementById("cloudRequireAuthToggle")?.checked;
+  const emailsRaw = document.getElementById("cloudAllowedEmailsInput")?.value || "";
+  const emails = emailsRaw.split(/[,;\n]+/).map((e) => e.trim().toLowerCase()).filter(Boolean);
+  const wsId = (document.getElementById("cloudWorkspaceInput")?.value || "vo2-testcenter-default").trim().replace(/[^a-zA-Z0-9_-]/g, "_");
+
+  if (reqAuth && emails.length > 0) {
+    pre.textContent = `rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /vo2_workspaces/${wsId}/{document=**} {
+      allow read, write: if request.auth != null
+        && request.auth.token.email in [${emails.map((e) => `"${e}"`).join(", ")}];
+    }
+  }
+}`;
+  } else if (reqAuth) {
+    pre.textContent = `rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /vo2_workspaces/${wsId}/{document=**} {
+      allow read, write: if request.auth != null;
+    }
+  }
+}`;
+  } else {
+    pre.textContent = `rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /vo2_workspaces/${wsId}/{document=**} {
+      allow read, write: if true;
+    }
+  }
+}`;
+  }
+}
+
+function switchGeneralSettingsTab(tabName = "branding") {
+  document.querySelectorAll(".settings-tab-btn").forEach((b) => {
+    b.classList.toggle("active", b.dataset.settab === tabName);
+  });
+  document.getElementById("settingsTabBranding")?.classList.toggle("hidden", tabName !== "branding");
+  document.getElementById("settingsTabCloud")?.classList.toggle("hidden", tabName !== "cloud");
+}
+
+function refreshBrandingSettingsPreview() {
+  const br = state.labSettings?.branding || {};
+  const eff = getEffectiveReportLogo();
+  const prevImg = document.getElementById("brandLogoPreviewImg");
+  const emptyHint = document.getElementById("brandLogoEmptyHint");
+  const badge = document.getElementById("brandLogoSourceBadge");
+  const showToggle = document.getElementById("brandShowLogoToggle");
+  if (prevImg) {
+    if (eff.src) {
+      prevImg.src = eff.src;
+      prevImg.classList.remove("hidden");
+      prevImg.style.opacity = br.showLogoOnReport === false ? "0.35" : "1";
+    } else {
+      prevImg.removeAttribute("src");
+      prevImg.classList.add("hidden");
+    }
+  }
+  if (emptyHint) {
+    emptyHint.classList.toggle("hidden", Boolean(eff.src));
+  }
+  if (badge) badge.textContent = eff.sourceLabel;
+  if (showToggle) showToggle.checked = br.showLogoOnReport !== false;
+}
+
+function openCloudSettingsModal(defaultTab = "branding") {
+  const snap = getCloudState();
+  const cfg = snap.config;
+  const modal = document.getElementById("cloudSettingsModal");
+  if (!modal) return;
+
+  refreshBrandingSettingsPreview();
+  switchGeneralSettingsTab(defaultTab);
+
+  const enToggle = document.getElementById("cloudEnableToggle");
+  const reqToggle = document.getElementById("cloudRequireAuthToggle");
+  const wsInp = document.getElementById("cloudWorkspaceInput");
+  const emailsInp = document.getElementById("cloudAllowedEmailsInput");
+  const fbInp = document.getElementById("cloudFirebaseConfigInput");
+  const authBox = document.getElementById("cloudAuthBox");
+
+  if (enToggle) enToggle.checked = Boolean(cfg.enabled);
+  if (reqToggle) reqToggle.checked = Boolean(cfg.requireGoogleAuth);
+  if (wsInp) wsInp.value = cfg.workspaceId || "vo2-testcenter-default";
+  if (emailsInp) emailsInp.value = cfg.allowedEmails || "";
+  if (fbInp) fbInp.value = cfg.firebaseConfigRaw || (cfg.firebaseConfig ? JSON.stringify(cfg.firebaseConfig, null, 2) : "");
+  if (authBox) authBox.classList.toggle("hidden", !cfg.requireGoogleAuth);
+
+  updateCloudUiIndicator(snap);
+  updateFirestoreRulesPreview();
+  modal.classList.remove("hidden");
+}
+
+function mergeRemoteAthletesIntoState(remoteAthletes) {
+  let changed = false;
+  for (const rAth of remoteAthletes) {
+    const localIdx = state.athletes.findIndex((a) => a.id === rAth.id);
+    if (localIdx === -1) {
+      state.athletes.push(rAth);
+      changed = true;
+    } else {
+      const localAth = state.athletes[localIdx];
+      const rTime = Number(rAth.updatedAt) || 0;
+      const lTime = Number(localAth.updatedAt) || 0;
+      if (rTime >= lTime || JSON.stringify(localAth.tests) !== JSON.stringify(rAth.tests) || JSON.stringify(localAth.profile) !== JSON.stringify(rAth.profile)) {
+        state.athletes[localIdx] = rAth;
+        changed = true;
+      }
+    }
+  }
+  if (changed) {
+    const activeAth = getActiveAthlete();
+    if (activeAth && !activeAth.tests?.some((t) => t.id === state.activeTestId)) {
+      state.activeTestId = activeAth.tests?.[0]?.id || "";
+    }
+    persist(true); // save locally without echoing right back to cloud
+    renderHeaderAndTabs();
+    if (usersPageOpen) renderUsersViewNow();
+    else if (labPageOpen) renderLabPageNow();
+    else renderActivePanel();
+  }
+}
+
+function bindEvents() {
+  const searchInp = document.getElementById("athleteSearchInput");
+  const ddMenu = document.getElementById("athleteDropdownMenu");
+  const ddBtn = document.getElementById("athleteDropdownToggleBtn");
+
+  searchInp?.addEventListener("focus", () => {
+    searchInp.select();
+    renderAthleteDropdownMenu("");
+    ddMenu?.classList.remove("hidden");
+  });
+
+  searchInp?.addEventListener("input", (e) => {
+    renderAthleteDropdownMenu(e.target.value);
+    ddMenu?.classList.remove("hidden");
+  });
+
+  searchInp?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      const val = searchInp.value.trim();
+      if (!val) return;
+      const existing = state.athletes.find((a) => (a.profile?.name || "").toLowerCase() === val.toLowerCase());
+      ddMenu?.classList.add("hidden");
+      searchInp.blur();
+      if (existing) selectAthleteById(existing.id);
+      else quickCreateAthleteAndOpenModal(val);
+    }
+  });
+
+  ddBtn?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const isHidden = ddMenu?.classList.contains("hidden");
+    if (isHidden) {
+      renderAthleteDropdownMenu("");
+      ddMenu?.classList.remove("hidden");
+    } else {
+      ddMenu?.classList.add("hidden");
+    }
+  });
+
+  document.addEventListener("click", (e) => {
+    if (!document.getElementById("athleteSearchBox")?.contains(e.target)) {
+      ddMenu?.classList.add("hidden");
+      const ath = getActiveAthlete();
+      if (searchInp && ath && document.activeElement !== searchInp) {
+        searchInp.value = stripEmailsFromText(ath.profile?.name) || "Udøver";
+      }
+    }
+  });
+
+  document.getElementById("editActiveAthleteBtn")?.addEventListener("click", () => {
+    const ath = getActiveAthlete();
+    if (ath) openUserFormModal(ath.id);
+  });
+  document.getElementById("openUsersPageBtn")?.addEventListener("click", () => toggleUsersPage());
+  // Cloud Sync circular icon & settings modal
+  document.getElementById("openCloudModalBtn")?.addEventListener("click", () => openCloudSettingsModal("cloud"));
+
+  document.querySelectorAll(".settings-tab-btn").forEach((btn) => {
+    btn.addEventListener("click", () => switchGeneralSettingsTab(btn.dataset.settab));
+  });
+
+  document.getElementById("brandShowLogoToggle")?.addEventListener("change", (e) => {
+    if (!state.labSettings.branding) state.labSettings.branding = {};
+    state.labSettings.branding.showLogoOnReport = e.target.checked;
+    persist();
+    refreshBrandingSettingsPreview();
+    if (activeSubTab === "overview") renderActivePanel();
+  });
+
+  document.getElementById("brandLogoFileInput")?.addEventListener("change", async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      let finalDataUrl = "";
+      if (file.type.includes("svg") || file.name.toLowerCase().endsWith(".svg")) {
+        const svgText = await file.text();
+        if (!/<svg[\s>]/i.test(svgText)) throw new Error("Ugyldig SVG-fil");
+        finalDataUrl = utf8SvgToDataUrl(svgText);
+      } else {
+        const objUrl = URL.createObjectURL(file);
+        try {
+          finalDataUrl = await downscaleImageToDataUrl(objUrl, 640, 220);
+        } finally {
+          URL.revokeObjectURL(objUrl);
+        }
+      }
+      if (!state.labSettings.branding) state.labSettings.branding = {};
+      state.labSettings.branding.customLogoDataUrl = finalDataUrl;
+      state.labSettings.branding.showLogoOnReport = true;
+      persist();
+      refreshBrandingSettingsPreview();
+      if (activeSubTab === "overview") renderActivePanel();
+    } catch (err) {
+      alert("Kunne ikke indlæse logo-filen: " + (err.message || err));
+    } finally {
+      e.target.value = "";
+    }
+  });
+
+  document.getElementById("brandResetDefaultLogoBtn")?.addEventListener("click", async () => {
+    await probeStaticDefaultLogo();
+    if (!state.labSettings.branding) state.labSettings.branding = {};
+    state.labSettings.branding.customLogoDataUrl = "";
+    state.labSettings.branding.showLogoOnReport = true;
+    persist();
+    refreshBrandingSettingsPreview();
+    if (activeSubTab === "overview") renderActivePanel();
+  });
+
+  document.getElementById("closeBrandingTabBtn")?.addEventListener("click", () => {
+    document.getElementById("cloudSettingsModal")?.classList.add("hidden");
+  });
+  const closeCloudM = () => document.getElementById("cloudSettingsModal")?.classList.add("hidden");
+  document.getElementById("closeCloudModalBtn")?.addEventListener("click", closeCloudM);
+  document.getElementById("cancelCloudModalBtn")?.addEventListener("click", closeCloudM);
+
+  document.getElementById("cloudRequireAuthToggle")?.addEventListener("change", (e) => {
+    document.getElementById("cloudAuthBox")?.classList.toggle("hidden", !e.target.checked);
+    updateFirestoreRulesPreview();
+  });
+  document.getElementById("cloudAllowedEmailsInput")?.addEventListener("input", updateFirestoreRulesPreview);
+  document.getElementById("cloudWorkspaceInput")?.addEventListener("input", updateFirestoreRulesPreview);
+
+  document.getElementById("cloudGoogleLoginBtn")?.addEventListener("click", async () => {
+    // Save current typed config before triggering Google login popup
+    const rawFb = document.getElementById("cloudFirebaseConfigInput")?.value || "";
+    const parsedFb = parseFirebaseConfigInput(rawFb);
+    if (!parsedFb) return alert("Indsæt først din Firebase Konfiguration (apiKey, projectId osv.) nedenfor.");
+    saveCloudConfig({
+      enabled: document.getElementById("cloudEnableToggle")?.checked ?? true,
+      requireGoogleAuth: document.getElementById("cloudRequireAuthToggle")?.checked ?? true,
+      workspaceId: document.getElementById("cloudWorkspaceInput")?.value.trim() || "vo2-testcenter-default",
+      allowedEmails: document.getElementById("cloudAllowedEmailsInput")?.value.trim() || "",
+      firebaseConfigRaw: rawFb,
+      firebaseConfig: parsedFb
+    });
+    await signInWithGoogle();
+  });
+
+  document.getElementById("cloudGoogleLogoutBtn")?.addEventListener("click", () => signOutFromGoogle());
+
+  document.getElementById("saveCloudConfigBtn")?.addEventListener("click", async () => {
+    const enabled = Boolean(document.getElementById("cloudEnableToggle")?.checked);
+    const requireGoogleAuth = Boolean(document.getElementById("cloudRequireAuthToggle")?.checked);
+    const workspaceId = document.getElementById("cloudWorkspaceInput")?.value.trim() || "vo2-testcenter-default";
+    const allowedEmails = document.getElementById("cloudAllowedEmailsInput")?.value.trim() || "";
+    const rawFb = document.getElementById("cloudFirebaseConfigInput")?.value || "";
+    const parsedFb = parseFirebaseConfigInput(rawFb);
+
+    if (enabled && !parsedFb) {
+      updateCloudUiIndicator({
+        ...getCloudState(),
+        status: "error",
+        message: "Kunne ikke læse Firebase Konfigurationen — tjek at apiKey og projectId er med."
+      });
+      document.getElementById("cloudFirebaseConfigInput")?.focus();
+      return; // Keep modal open so user sees the error and can fix it
+    }
+
+    saveCloudConfig({
+      enabled,
+      requireGoogleAuth,
+      workspaceId,
+      allowedEmails,
+      firebaseConfigRaw: rawFb,
+      firebaseConfig: parsedFb
+    });
+
+    if (enabled) {
+      const connRes = await initCloudSync({
+        onRemoteStateMerge: mergeRemoteAthletesIntoState,
+        getCurrentLocalState: () => state,
+        testConnection: true
+      });
+      const latest = getCloudState();
+      if (!connRes?.ok || latest.status === "error") {
+        // Keep modal open on error so the user clearly sees the error status pill and can fix Rules/config/login!
+        updateCloudUiIndicator({
+          ...latest,
+          status: "error",
+          message: latest.message || connRes?.message || "Kunne ikke oprette forbindelse til Firebase Cloud"
+        });
+        return;
+      }
+    } else {
+      stopCloudSync();
+    }
+    closeCloudM();
+  });
+
+  document.getElementById("cloudForcePushBtn")?.addEventListener("click", async () => {
+    const ok = await pushFullStateToCloud(state);
+    if (ok) alert("Alle lokale udøvere og tests er nu skubbet til Firebase Cloud!");
+    else alert("Kunne ikke skubbe data endnu — tjek at Cloud er slået til og forbundet (og evt. logget ind med Google).");
+  });
+
+  document.getElementById("openLabPageBtn")?.addEventListener("click", () => toggleLabPage());
+  document.getElementById("closeRawInnocorModalBtn")?.addEventListener("click", () => document.getElementById("rawInnocorModal")?.classList.add("hidden"));
+
+  // User Create/Edit Modal events
+  const closeUfModal = () => document.getElementById("userFormModal")?.classList.add("hidden");
+  document.getElementById("closeUserFormModalBtn")?.addEventListener("click", closeUfModal);
+  document.getElementById("cancelUserFormBtn")?.addEventListener("click", closeUfModal);
+  document.getElementById("saveUserFormBtn")?.addEventListener("click", () => {
+    const name = document.getElementById("ufNameInput")?.value.trim();
+    const sex = document.getElementById("ufSexInput")?.value || "Mand";
+    const dob = document.getElementById("ufDobInput")?.value || "";
+    const category = document.getElementById("ufCategorySelect")?.value || "";
+    const rawGroupTag = document.getElementById("ufGroupTagInput")?.value.trim() || "";
+    const cleanTagsArr = parseAthleteTags(rawGroupTag);
+    const groupTag = cleanTagsArr.join(", ");
+    if (!name) return alert("Indtast udøverens navn.");
+
+    if (editingUserId) {
+      const ath = state.athletes.find((a) => a.id === editingUserId);
+      if (ath) {
+        ath.profile = { ...(ath.profile || {}), name: stripEmailsFromText(name) || name, sex, dob, category, groupTag, tags: cleanTagsArr };
+        // Update theoretical max HR on tests if DOB was updated
+        if (dob) {
+          for (const t of ath.tests || []) {
+            const th = calcTheoreticalMaxHr(dob, t.date);
+            if (th && t.sessionMetrics) t.sessionMetrics.estMaxHr = th;
+          }
+        }
+      }
+      persist();
+      closeUfModal();
+      renderHeaderAndTabs();
+      if (usersPageOpen) renderUsersViewNow();
+      else if (labPageOpen) renderLabPageNow();
+      else renderActivePanel();
+    } else {
+      const id = `ath_${Date.now()}`;
+      state.athletes.push({ id, profile: { name: stripEmailsFromText(name) || name, sex, dob, category, groupTag, tags: cleanTagsArr }, tests: [] });
+      state.activeAthleteId = id;
+      state.activeTestId = "";
+      persist();
+      closeUfModal();
+      toggleUsersPage(false);
+      openNewTestModal();
+    }
+  });
+
+  document.querySelectorAll(".sub-nav-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      setSubTab(btn.dataset.subtab);
+      renderHeaderAndTabs();
+    });
+  });
+
+  document.getElementById("compareModeTabBtn")?.addEventListener("click", () => {
+    setSubTab("compare");
+    renderHeaderAndTabs();
+  });
+
+  document.getElementById("openNewTestModalBtn")?.addEventListener("click", () => openNewTestModal());
+  document.getElementById("closeNewTestModalBtn")?.addEventListener("click", () => document.getElementById("newTestModal")?.classList.add("hidden"));
+  document.getElementById("cancelNewTestWizardBtn")?.addEventListener("click", () => document.getElementById("newTestModal")?.classList.add("hidden"));
+  document.getElementById("confirmCreateTestBtn")?.addEventListener("click", confirmCreateTestFromModal);
+
+  document.getElementById("modalModRunningBtn")?.addEventListener("click", () => {
+    modalModality = "running";
+    modalSelectedTplKey = PROTOCOLS_BY_MODALITY.running[0].key;
+    recalcWizardDefaultsFromFitness();
+    renderNewTestModalContent();
+  });
+  document.getElementById("modalModCyclingBtn")?.addEventListener("click", () => {
+    modalModality = "cycling";
+    modalSelectedTplKey = PROTOCOLS_BY_MODALITY.cycling[0].key;
+    recalcWizardDefaultsFromFitness();
+    renderNewTestModalContent();
+  });
+
+  // Backup modal
+  const bModal = document.getElementById("backupModal");
+  const jsonArea = document.getElementById("jsonTransferArea");
+  document.getElementById("openBackupModalBtn")?.addEventListener("click", () => { if (jsonArea) jsonArea.value = JSON.stringify(state, null, 2); bModal?.classList.remove("hidden"); });
+  document.getElementById("closeBackupModalBtn")?.addEventListener("click", () => bModal?.classList.add("hidden"));
+  document.getElementById("exportJsonBtn")?.addEventListener("click", () => {
+    const s = JSON.stringify(state, null, 2); if (jsonArea) jsonArea.value = s;
+    const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([s], { type: "application/json" })); a.download = `vo2-lab-backup-${new Date().toISOString().slice(0, 10)}.json`; a.click();
+  });
+  document.getElementById("copyJsonBtn")?.addEventListener("click", () => { if (!jsonArea) return; jsonArea.value = JSON.stringify(state, null, 2); jsonArea.select(); document.execCommand("copy"); alert("JSON kopieret."); });
+  const importJson = (raw) => {
+    try {
+      const inc = JSON.parse(raw);
+      if (!Array.isArray(inc.athletes)) return alert("Ugyldig JSON.");
+      if (document.getElementById("mergeImportCheckbox")?.checked) {
+        for (const ia of inc.athletes) {
+          const ex = state.athletes.find((a) => a.id === ia.id || a.profile?.name === ia.profile?.name);
+          if (ex) ex.tests = [...(ex.tests || []), ...(ia.tests || [])];
+          else state.athletes.push(ia);
+        }
+      } else {
+        state = ensureLabSettings({ activeAthleteId: inc.activeAthleteId || inc.athletes[0]?.id || "", activeTestId: inc.activeTestId || inc.athletes[0]?.tests?.[0]?.id || "", labSettings: inc.labSettings, athletes: inc.athletes });
+      }
+      persist(); if (jsonArea) jsonArea.value = JSON.stringify(state, null, 2); renderHeaderAndTabs(); renderActivePanel(); alert("Data indlæst.");
+    } catch (err) { alert("JSON-fejl: " + err.message); }
+  };
+  document.getElementById("importJsonFileInput")?.addEventListener("change", (e) => {
+    const f = e.target.files?.[0]; if (!f) return;
+    const r = new FileReader(); r.onload = () => importJson(String(r.result || "")); r.readAsText(f, "utf-8"); e.target.value = "";
+  });
+  document.getElementById("applyPastedJsonBtn")?.addEventListener("click", () => { if (jsonArea) importJson(jsonArea.value); });
+  document.getElementById("loadSampleDataBtn")?.addEventListener("click", () => { state = resetStorageToSeed(); if (jsonArea) jsonArea.value = JSON.stringify(state, null, 2); renderHeaderAndTabs(); renderActivePanel(); });
+  document.getElementById("resetAllStorageBtn")?.addEventListener("click", () => {
+    if (confirm("Nulstil al lokal data?")) { state = clearStorageCompletely(); if (jsonArea) jsonArea.value = JSON.stringify(state, null, 2); renderHeaderAndTabs(); renderActivePanel(); }
+  });
+}
+
+function esc(s) { return String(s || "").replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;"); }
+
+document.addEventListener("DOMContentLoaded", () => {
+  onCloudStatusChange(updateCloudUiIndicator);
+  updateCloudUiIndicator(getCloudState());
+  probeStaticDefaultLogo();
+  refreshAutocompleteDatalists();
+  bindEvents();
+  renderHeaderAndTabs();
+  renderActivePanel();
+  initCloudSync({
+    onRemoteStateMerge: mergeRemoteAthletesIntoState,
+    getCurrentLocalState: () => state
+  });
+});

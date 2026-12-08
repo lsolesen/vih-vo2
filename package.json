@@ -1,0 +1,15 @@
+{
+  "name": "vih-powerlifting-live",
+  "private": true,
+  "version": "2.0.0",
+  "description": "Moderne styrkeløft-stævnesystem til Vejle Idrætshøjskole (Vanilla HTML, CSS, JS)",
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host",
+    "build": "vite build",
+    "preview": "vite preview --host"
+  },
+  "devDependencies": {
+    "vite": "^5.4.11"
+  }
+}

@@ -1,0 +1,673 @@
+// js/views/analysis-view.js — Tab 2: Visual curves, quick calculation table (NO 2/4 mM), manual LT1/LT2, supporting threshold graphs & protocol-aware diagnostics
+import { analyzeTest, analyzeFatigueAndRecovery, toFiniteNum } from "../physiology.js";
+import { svgLactateAndHrChart, svgHrAndVo2Chart, svgWassermanChart, svgFatChoAreaChart, svgVentilationRfChart, svgMaxTestMultiDevelopmentChart, svgHighResMaxGasChart, buildTaylorTrafficLightsHtml } from "../charts-svg.js";
+import { buildAnomalyAlertsHtml, bindAnomalyAlertEvents } from "../anomaly-banner.js";
+
+export function renderAnalysisPage({ athlete, test, onSave }) {
+  const container = document.getElementById("analysisContent");
+  if (!container) return;
+  if (!test) { container.innerHTML = `<div class="card"><div class="card-body"><p class="help-text">Opret en test først for at se kurver og tærskelanalyse.</p></div></div>`; return; }
+
+  const analysis = analyzeTest(test, athlete?.profile);
+  const unit = test.modality === "cycling" ? "Watt" : "km/t";
+  const steps = analysis.enrichedSteps || [];
+
+  // Build intelligent graph & data analysis helper text
+  const baselineTest = (athlete?.tests || []).find((t) => t.id === test.compareWithTestId) || [...(athlete?.tests || [])].reverse().find((t) => t.id !== test.id && t.modality === test.modality) || null;
+  const fatigueReport = analyzeFatigueAndRecovery(test, analysis, baselineTest, athlete?.profile);
+  const insights = buildGraphAndProtocolInsights(test, analysis, unit);
+
+  const rerender = () => {
+    onSave();
+    renderAnalysisPage({ athlete, test, onSave });
+  };
+
+  if (analysis.isPureMaxTest) {
+    renderPureMaxAnalysisPage(container, test, analysis, insights, fatigueReport, unit, rerender);
+    return;
+  }
+
+  const calcRowsHtml = analysis.calcTable.map((r) => `
+    <tr style="${!r.available ? "opacity:0.55;" : ""}">
+      <td><strong>${esc(r.label)}</strong></td>
+      <td class="mono"><strong>${r.available && r.intensity !== null ? `${r.intensity.toFixed(1)} ${unit}` : (r.note || "–")}</strong></td>
+      <td class="mono">${r.available && r.hr !== null ? `${Math.round(r.hr)} bpm` : "–"}</td>
+      <td class="mono">${r.available && r.lactate !== null ? `${r.lactate.toFixed(1)} mM` : "–"}</td>
+      <td>
+        ${r.available ? `
+          <div class="btn-group">
+            <button type="button" class="btn btn-secondary btn-xs pick-lt1" data-int="${r.intensity.toFixed(1)}" data-lbl="${esc(r.label)}">→ LT1</button>
+            <button type="button" class="btn btn-secondary btn-xs pick-lt2" data-int="${r.intensity.toFixed(1)}" data-lbl="${esc(r.label)}">→ LT2</button>
+          </div>
+        ` : ""}
+      </td>
+    </tr>
+  `).join("");
+
+  const lacNotice = analysis.dataDiagnostics?.lactateBaselineNotice;
+  const lacNoticeHtml = lacNotice
+    ? `<div class="lac-baseline-notice ${lacNotice.severity === "warn" ? "warn" : "info"}">
+         <strong>${lacNotice.severity === "warn" ? "⚠️ " : "ℹ️ "}${esc(lacNotice.title)}:</strong> ${esc(lacNotice.detail)}
+       </div>`
+    : "";
+
+  container.innerHTML = `
+    ${buildAnomalyAlertsHtml(test, analysis)}
+    <div class="analysis-top-grid mb-16">
+      <!-- Left: Main Lactate & HR Curve with shaded LT1 & LT2 bars -->
+      <div class="chart-card">
+        <div class="chart-header">
+          <div>
+            <h2 class="chart-title">Puls og laktat i løbet af testen</h2>
+            <span class="help-text">Grå søjler markerer dine valgte LT1 og LT2. Alle målinger er markeret med punkt og værdi.</span>
+          </div>
+          <div class="chart-legend">
+            <span class="legend-item"><span class="legend-swatch" style="background:#2563eb"></span>Laktat (mmol/L)</span>
+            <span class="legend-item"><span class="legend-swatch" style="background:#b91c1c"></span>Puls (bpm)</span>
+          </div>
+        </div>
+        ${svgLactateAndHrChart(steps, unit, analysis.lt1, analysis.lt2, { width: 620, height: 295 })}
+
+        <div class="coach-insight-box mt-12">
+          <strong>Hjælp til tolkning af graferne:</strong>
+          <ul style="margin:5px 0 0;padding-left:18px;">
+            ${insights.graphBullets.map((b) => `<li>${b}</li>`).join("")}
+          </ul>
+        </div>
+      </div>
+
+      <!-- Right: Visual guidance + Quick Calculation Table + Intensity-driven LT1 & LT2 -->
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h2>Fastlæggelse af LT1 &amp; LT2</h2>
+          </div>
+          <span class="badge ${analysis.isMaxStepTest ? "badge-success" : "badge-neutral"}">
+            ${analysis.isMaxStepTest ? "Trappetest til Max" : (analysis.isMaxTest ? "Max Rampetest" : "Submax trappetest")}
+          </span>
+        </div>
+        <div class="card-body">
+          <div style="background:#f0f7fc;border-left:4px solid #0f5c8a;border-radius:6px;padding:9px 12px;margin-bottom:12px;font-size:12.3px;color:#0f1d2d;line-height:1.45;">
+            Lav først en visuel vurdering af laktatkurven. <strong>LT1</strong> er første gang, der observeres en stigning på laktatkurven. <strong>LT2</strong> er et markant knæk på kurven. Støt dig derefter til beregningerne.
+          </div>
+          ${lacNoticeHtml}
+
+          <table class="data-table mb-12">
+            <thead>
+              <tr>
+                <th>Metode</th>
+                <th>Intensitet (${unit})</th>
+                <th>Puls</th>
+                <th>Laktat</th>
+                <th>Vælg</th>
+              </tr>
+            </thead>
+            <tbody>${calcRowsHtml}</tbody>
+          </table>
+
+          <div class="divider"></div>
+          <div class="flex-between mb-8">
+            <h3 style="font-size:13px;margin:0;">Valgt LT1 &amp; LT2 (vælg ${unit} — puls og laktat udregnes automatisk)</h3>
+            <button type="button" id="clearManualThresholdsBtn" class="btn btn-ghost btn-xs">Nulstil valg</button>
+          </div>
+
+          <div class="grid-2col">
+            <div style="background:#f8fafc;border:1px solid #cbd5e1;border-radius:8px;padding:10px 12px;">
+              <div class="flex-between mb-8">
+                <strong>LT1 (Aerob tærskel)</strong>
+                <span class="badge badge-neutral">${esc(analysis.lt1?.source || "Ikke sat")}</span>
+              </div>
+              <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+                <div class="compact-field" style="flex:0 0 92px;">
+                  <label>Intensitet (${unit})</label>
+                  <input id="manLt1Int" type="number" step="0.1" class="compact-input" style="width:100%;font-size:14px;" placeholder="${unit}" value="${analysis.lt1?.intensity !== null && analysis.lt1?.intensity !== undefined ? Number(analysis.lt1.intensity).toFixed(1) : ""}" />
+                </div>
+                <div style="display:flex;gap:12px;font-size:12px;padding-top:12px;">
+                  <div><span class="help-text">Puls:</span><br/><strong>${analysis.lt1?.hr ? `${Math.round(analysis.lt1.hr)} bpm` : "–"}</strong></div>
+                  <div><span class="help-text">Laktat:</span><br/><strong>${analysis.lt1?.lactate !== null && analysis.lt1?.lactate !== undefined ? `${Number(analysis.lt1.lactate).toFixed(1)} mM` : "–"}</strong></div>
+                  <div><span class="help-text">VO2:</span><br/><strong>${analysis.lt1?.vo2 ? `${analysis.lt1.vo2.toFixed(2)} L` : "–"}</strong></div>
+                </div>
+              </div>
+            </div>
+
+            <div style="background:#f8fafc;border:1px solid #cbd5e1;border-radius:8px;padding:10px 12px;">
+              <div class="flex-between mb-8">
+                <strong>LT2 (Anaerob tærskel)</strong>
+                <span class="badge badge-neutral">${esc(analysis.lt2?.source || "Ikke sat")}</span>
+              </div>
+              <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+                <div class="compact-field" style="flex:0 0 92px;">
+                  <label>Intensitet (${unit})</label>
+                  <input id="manLt2Int" type="number" step="0.1" class="compact-input" style="width:100%;font-size:14px;" placeholder="${unit}" value="${analysis.lt2?.intensity !== null && analysis.lt2?.intensity !== undefined ? Number(analysis.lt2.intensity).toFixed(1) : ""}" />
+                </div>
+                <div style="display:flex;gap:12px;font-size:12px;padding-top:12px;">
+                  <div><span class="help-text">Puls:</span><br/><strong>${analysis.lt2?.hr ? `${Math.round(analysis.lt2.hr)} bpm` : "–"}</strong></div>
+                  <div><span class="help-text">Laktat:</span><br/><strong>${analysis.lt2?.lactate !== null && analysis.lt2?.lactate !== undefined ? `${Number(analysis.lt2.lactate).toFixed(1)} mM` : "–"}</strong></div>
+                  <div><span class="help-text">VO2:</span><br/><strong>${analysis.lt2?.vo2 ? `${analysis.lt2.vo2.toFixed(2)} L` : "–"}</strong></div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Supporting Physiological Graphs to Confirm LT1 & LT2 (Wasserman, Fat/CHO, HR & VO2, Ventilation/Rf) -->
+    <div class="grid-2col mb-16">
+      <div class="chart-card">
+        <div class="chart-header">
+          <h3 class="chart-title">VT1 &amp; VT2 — Wasserman (VE/VO2, VE/VCO2 &amp; RQ)</h3>
+          <div class="chart-legend">
+            <span class="legend-item"><span class="legend-swatch" style="background:#2563eb"></span>VE/VO2</span>
+            <span class="legend-item"><span class="legend-swatch" style="background:#dc2626"></span>VE/VCO2</span>
+            <span class="legend-item"><span class="legend-swatch" style="background:#16a34a"></span>RQ</span>
+          </div>
+        </div>
+        ${svgWassermanChart(steps, unit)}
+      </div>
+
+      <div class="chart-card">
+        <div class="chart-header">
+          <h3 class="chart-title">Distribution af fedt og kulhydrat (kcal/min)</h3>
+          <div class="chart-legend">
+            <span class="legend-item"><span class="legend-swatch" style="background:#b91c1c"></span>CHO (kcal/min)</span>
+            <span class="legend-item"><span class="legend-swatch" style="background:#2563eb"></span>Fedt (kcal/min)</span>
+          </div>
+        </div>
+        ${svgFatChoAreaChart(steps, unit)}
+      </div>
+
+      <div class="chart-card">
+        <div class="chart-header">
+          <h3 class="chart-title">Heart Rate &amp; VO2 uptake</h3>
+          <div class="chart-legend">
+            <span class="legend-item"><span class="legend-swatch" style="background:#b91c1c"></span>Puls (bpm)</span>
+            <span class="legend-item"><span class="legend-swatch" style="background:#2563eb"></span>VO2 (L/min)</span>
+          </div>
+        </div>
+        ${svgHrAndVo2Chart(steps, unit, analysis.hrReg, analysis.vo2Reg)}
+        <div class="coach-insight-box mt-8" style="font-size:11.8px;padding:8px 11px;">
+          <strong>Lineær regression (forventet lineær sammenhæng):</strong>
+          <ul style="margin:4px 0 0;padding-left:16px;">
+            <li><strong>VO2:</strong> ${analysis.vo2Reg ? `R² = <strong>${analysis.vo2Reg.r2.toFixed(3)}</strong> · hældning <strong>${analysis.vo2Reg.slope.toFixed(2)} L/min pr. ${unit}</strong> (${analysis.vo2Reg.r2 >= 0.95 ? "flot lineær stigning som forventet" : (analysis.vo2Reg.r2 >= 0.90 ? "acceptabel lineær sammenhæng" : "afviger fra ren linje — tjek plateau eller trin-tider")})` : "ikke nok målepunkter"}</li>
+            <li><strong>Puls:</strong> ${analysis.hrReg ? `R² = <strong>${analysis.hrReg.r2.toFixed(3)}</strong> · hældning <strong>${analysis.hrReg.slope.toFixed(1)} bpm pr. ${unit}</strong> (${analysis.hrReg.r2 >= 0.94 ? "flot lineær pulsrespons som forventet" : (analysis.hrReg.r2 >= 0.88 ? "moderat linearitet" : "afviger fra lineær stigning — tjek evt. pulsudfald eller drift")})` : "ikke nok målepunkter"}</li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="chart-card">
+        <div class="chart-header">
+          <h3 class="chart-title">Ventilation (VE) &amp; Respirationsfrekvens (Rf)</h3>
+          <div class="chart-legend">
+            <span class="legend-item"><span class="legend-swatch" style="background:#b91c1c"></span>VE (L/min)</span>
+            <span class="legend-item"><span class="legend-swatch" style="background:#2563eb"></span>Rf (1/min)</span>
+          </div>
+        </div>
+        ${svgVentilationRfChart(steps, unit)}
+      </div>
+    </div>
+
+    <!-- Deep Single-Test Physiology & Race/Performance Profile -->
+    ${buildDeepPhysiologyCardHtml(test, analysis, unit)}
+
+    ${fatigueReport.hasSignals ? `
+    <div class="card mb-16" style="border-color:#f4b178;">
+      <div class="card-header" style="background:#fff9f2;">
+        <div>
+          <h2>Restitutions- &amp; Træthedsmarkører i tallene ${fatigueReport.baselineLabel ? `(sml. med ${esc(fatigueReport.baselineLabel)})` : ""}</h2>
+          <p class="card-sub">Automatisk screening for skjult muskulær træthed, efter-konkurrence respons, økonomitab og vægt-/væskeforskydning.</p>
+        </div>
+        <span class="badge badge-warning">${fatigueReport.findings.length} markør${fatigueReport.findings.length > 1 ? "er" : ""} fundet</span>
+      </div>
+      <div class="card-body grid-2col">
+        ${fatigueReport.findings.map((f) => `
+          <div style="background:#fffdf9;border:1px solid #f3d5b5;border-left:4px solid #d97706;border-radius:8px;padding:10px 12px;">
+            <strong>${esc(f.title)}</strong>
+            <div class="help-text mt-4">${esc(f.detail)}</div>
+          </div>
+        `).join("")}
+      </div>
+    </div>
+    ` : ""}
+
+    ${analysis.isMaxStepTest && analysis.taylorCriteria ? `
+      <div class="mb-16">
+        ${buildTaylorTrafficLightsHtml(analysis.taylorCriteria, { compact: false, title: "Taylors & ACSM VO2max-kriterier (opnået max på trappetesten)" })}
+      </div>
+    ` : ""}
+
+    <!-- Protocol-aware Data Quality & Steady-State / VO2max Criteria Checks right on this page -->
+    <div class="card">
+      <div class="card-header">
+        <div>
+          <h2>Data-analyse &amp; Kvalitetstjek (${analysis.isMaxTest ? (test.protocolType === "vo2_max" ? "Maksimal Rampetest / All-Out" : "Trappetest til Max") : "Submax Trappetest"})</h2>
+          <p class="card-sub">Automatisk kontrol af steady-state (CV% VO2), linearitet, dataplauibilitet og VO2max-kriterier.</p>
+        </div>
+      </div>
+      <div class="card-body grid-2col">
+        ${insights.checks.map((c) => `
+          <div style="border:1px solid var(--border-color);border-radius:8px;padding:10px 12px;display:flex;justify-content:space-between;align-items:flex-start;gap:10px;">
+            <div>
+              <strong>${esc(c.title)}</strong>
+              <div class="help-text mt-4">${esc(c.detail)}</div>
+            </div>
+            <span class="badge ${c.severity === "ok" ? "badge-success" : c.severity === "error" ? "badge-error" : "badge-warning"}">${c.badge}</span>
+          </div>
+        `).join("")}
+      </div>
+    </div>
+  `;
+
+  bindAnomalyAlertEvents(container, { test, analysis, onSaveAndRerender: rerender });
+
+  container.querySelectorAll(".pick-lt1").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      test.manualLt1 = {
+        enabled: true,
+        intensity: numOrNull(btn.dataset.int),
+        methodLabel: btn.dataset.lbl || "Valgt",
+        hr: null,
+        lactate: null
+      };
+      rerender();
+    });
+  });
+
+  container.querySelectorAll(".pick-lt2").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      test.manualLt2 = {
+        enabled: true,
+        intensity: numOrNull(btn.dataset.int),
+        methodLabel: btn.dataset.lbl || "Valgt",
+        hr: null,
+        lactate: null
+      };
+      rerender();
+    });
+  });
+
+  document.getElementById("manLt1Int")?.addEventListener("change", (e) => {
+    const i = numOrNull(e.target.value);
+    test.manualLt1 = { enabled: i !== null, intensity: i, methodLabel: "Manuelt sat", hr: null, lactate: null };
+    rerender();
+  });
+
+  document.getElementById("manLt2Int")?.addEventListener("change", (e) => {
+    const i = numOrNull(e.target.value);
+    test.manualLt2 = { enabled: i !== null, intensity: i, methodLabel: "Manuelt sat", hr: null, lactate: null };
+    rerender();
+  });
+
+  document.getElementById("clearManualThresholdsBtn")?.addEventListener("click", () => {
+    test.manualLt1 = { enabled: false, intensity: null, lactate: null, hr: null };
+    test.manualLt2 = { enabled: false, intensity: null, lactate: null, hr: null };
+    rerender();
+  });
+}
+
+function buildGraphAndProtocolInsights(test, analysis, unit) {
+  const graphBullets = [];
+  const checks = [];
+  const steps = analysis.enrichedSteps || [];
+
+  // Smart Graph reading guidance (handles high starting intensity honestly & uses piecewise knee for VT2!)
+  if (analysis.vt1Hint) {
+    if (analysis.vt1Hint.startedAboveVt1) {
+      const hrTxt = analysis.vt1Hint.startHr ? ` · puls ${Math.round(analysis.vt1Hint.startHr)} (${Math.round(analysis.vt1Hint.startHrPct)}% af max)` : "";
+      const rqTxt = analysis.vt1Hint.startRq ? ` · RQ ${analysis.vt1Hint.startRq.toFixed(2)}` : "";
+      graphBullets.push(`<strong>Wasserman VT1:</strong> Starthastigheden (<strong>${analysis.vt1Hint.startIntensity.toFixed(1)} ${unit}</strong>${hrTxt}${rqTxt}) ligger sandsynligvis allerede på eller over VT1, da <code>VE/VO2</code> stiger direkte fra første trin uden fladt bundplateau.`);
+    } else {
+      graphBullets.push(`<strong>Wasserman VT1:</strong> <code>VE/VO2</code> har lavpunkt/knæk omkring <strong>${analysis.vt1Hint.intensity.toFixed(1)} ${unit}</strong> (${analysis.vt1Hint.veVo2.toFixed(1)}), før VE/VCO2 for alvor stiger — støtter placering af LT1.`);
+    }
+  }
+  if (analysis.vt2Hint) {
+    const jumpTxt = analysis.vt2Hint.nextVeVco2 ? ` (hopper fra ${analysis.vt2Hint.veVco2.toFixed(1)} → ${analysis.vt2Hint.nextVeVco2.toFixed(1)})` : "";
+    const hr2Txt = analysis.vt2Hint.hr ? ` ved ~${Math.round(analysis.vt2Hint.hr)} bpm` : "";
+    graphBullets.push(`<strong>Wasserman VT2 (RCP):</strong> Tydeligt opadgående knæk i <code>VE/VCO2</code> ved <strong>${analysis.vt2Hint.intensity.toFixed(1)} ${unit}</strong>${hr2Txt}${jumpTxt}, hvor respiratorisk kompensation sætter ind omkring LT2.`);
+  } else if ((analysis.enrichedSteps || []).some((s) => typeof s.metrics.veVco2 === "number")) {
+    graphBullets.push(`<strong>Wasserman VT2 (RCP):</strong> <code>VE/VCO2</code> stiger jævnt uden et skarpt eksponentielt knækpunkt — brug laktatkurven og <code>VE/VO2</code>-krydsningen (hvor RQ ≈ 1,00) til at fastlægge LT2.`);
+  }
+  if (analysis.fatMaxStep) {
+    if (analysis.fatMaxStep.alreadyAboveAtStart) {
+      graphBullets.push(`<strong>Substrat &amp; FatMax:</strong> Højeste målte fedtforbrænding ses på første trin (<strong>${analysis.fatMaxStep.intensity.toFixed(1)} ${unit}</strong>: ${analysis.fatMaxStep.fatGMin.toFixed(2)} g/min) og falder herfra — udøverens sande FatMax ligger sandsynligvis <em>under</em> starthastigheden.`);
+    } else {
+      graphBullets.push(`<strong>Substrat &amp; FatMax:</strong> Højeste målte fedtforbrænding ligger ved <strong>${analysis.fatMaxStep.intensity.toFixed(1)} ${unit}</strong> (${analysis.fatMaxStep.fatGMin.toFixed(2)} g/min). Fedtforbrændingen går mod 0, når RQ krydser 1,00.`);
+    }
+  }
+  if (analysis.lt1?.intensity && analysis.lt2?.intensity && analysis.peakIntensity) {
+    const lt1PctVo2 = analysis.lt1.vo2 && analysis.vo2MaxLmin ? Math.round((analysis.lt1.vo2 / analysis.vo2MaxLmin) * 100) : null;
+    const lt2PctVo2 = analysis.lt2.vo2 && analysis.vo2MaxLmin ? Math.round((analysis.lt2.vo2 / analysis.vo2MaxLmin) * 100) : null;
+    if (lt1PctVo2 && lt2PctVo2) {
+      graphBullets.push(`<strong>Fraktionel udnyttelse:</strong> LT1 ligger på <strong>${lt1PctVo2}%</strong> af VO2max (Couzens anbefaler ≥60% for stærk aerob base) og LT2 på <strong>${lt2PctVo2}%</strong> af VO2max.`);
+    }
+  }
+  if (!graphBullets.length) {
+    graphBullets.push("Indtast intensitet, laktat og/eller Innocor-data på trinnene for at få automatisk graf-fortolkning til LT1 og LT2.");
+  }
+
+  // 1. Steady-state check for step tests vs Ramp checks
+  if (test.protocolType !== "vo2_max") {
+    const cvSteps = steps.filter((s) => typeof s.metrics.cvVo2Pct === "number");
+    if (cvSteps.length > 0) {
+      const unstable = cvSteps.filter((s) => s.metrics.cvVo2Pct > 5.0);
+      checks.push({
+        severity: unstable.length === 0 ? "ok" : "warning",
+        badge: unstable.length === 0 ? "Steady State OK" : `${unstable.length} trin > 5% CV`,
+        title: "Steady-state tjek på trin (CV% VO2 < 5%)",
+        detail: unstable.length === 0
+          ? `Alle ${cvSteps.length} Innocor-trin har CV% ≤ 5% i sidste minut — god steady-state kvalitet.`
+          : `Trin med høj variation: ${unstable.map((u) => `${u.name} (${u.metrics.cvVo2Pct.toFixed(1)}%)`).join(", ")}. Tjek om tidsintervallet rammer opstart eller pause.`
+      });
+    } else {
+      checks.push({
+        severity: "warning",
+        badge: "Mangler rækker",
+        title: "Steady-state CV% ikke beregnet",
+        detail: "Upload Innocor CSV på Data-fanen for at tjekke om hvert trin opnår steady state (<5% variation i sidste minut)."
+      });
+    }
+  }
+
+  // 2. Linearity of VO2 & HR (only check against speed/watt when speed/watt actually varies across steps!)
+  const hasVaryingSpeedOrWatt = !analysis.isPureMaxTest || (analysis.maxRampAnalysis?.driver !== "incline");
+  if (hasVaryingSpeedOrWatt && analysis.vo2Reg) {
+    checks.push({
+      severity: analysis.vo2Reg.r2 >= 0.93 ? "ok" : "warning",
+      badge: `R² = ${analysis.vo2Reg.r2.toFixed(3)}`,
+      title: "VO2 vs. intensitet linearitet",
+      detail: analysis.vo2Reg.r2 >= 0.93
+        ? `Flot lineær sammenhæng (hældning ${analysis.vo2Reg.slope.toFixed(2)} L/min pr. ${unit}). Afvigelse i toppen kan skyldes VO2-plateau.`
+        : `Lavere R² (${analysis.vo2Reg.r2.toFixed(3)}). Tjek om trinnene var lange nok til steady-state eller om masken lækkede.`
+    });
+  }
+  if (hasVaryingSpeedOrWatt && analysis.hrReg) {
+    checks.push({
+      severity: analysis.hrReg.r2 >= 0.92 ? "ok" : "warning",
+      badge: `R² = ${analysis.hrReg.r2.toFixed(3)}`,
+      title: "Puls vs. intensitet linearitet",
+      detail: `Lineær stigning på ${analysis.hrReg.slope.toFixed(1)} bpm pr. ${unit}.`
+    });
+  }
+
+  // 3. Lactate curve monotonicity — NEVER shown on pure Max-Ramp tests, and strictly ignores empty/null lactate cells!
+  if (!analysis.isPureMaxTest) {
+    const lacSteps = steps.filter((s) => toFiniteNum(s.lactate) !== null);
+    if (lacSteps.length >= 2) {
+      const drop = lacSteps.slice(1).some((s, i) => toFiniteNum(s.lactate) - toFiniteNum(lacSteps[i].lactate) < -0.6);
+      checks.push({
+        severity: drop ? "warning" : "ok",
+        badge: drop ? "Tjek måling" : "Kurve OK",
+        title: "Laktatmålingernes konsistens",
+        detail: drop
+          ? "Laktat falder med >0,6 mmol/L på et højere trin — tjek for sved i dråben eller fejlnotering."
+          : `${lacSteps.length} laktatmålinger stiger konsistent fra ${toFiniteNum(lacSteps[0].lactate).toFixed(1)} til ${analysis.peakLactate?.toFixed(1)} mmol/L.`
+      });
+    }
+  }
+
+  const diag = analysis.dataDiagnostics;
+  if (diag?.lactateBaselineNotice?.status === "missing_flat_start") {
+    checks.unshift({
+      severity: "warning",
+      badge: "Mangler flad start",
+      title: diag.lactateBaselineNotice.title,
+      detail: diag.lactateBaselineNotice.detail
+    });
+  } else if (diag?.lactateBaselineNotice?.status === "initial_dip_confirmed") {
+    checks.push({
+      severity: "ok",
+      badge: "Bundniveau OK",
+      title: diag.lactateBaselineNotice.title,
+      detail: diag.lactateBaselineNotice.detail
+    });
+  }
+  if (diag?.hrAnomaly?.hasAnomaly) {
+    checks.unshift({
+      severity: "error",
+      badge: "Puls-fejl",
+      title: diag.hrAnomaly.title,
+      detail: diag.hrAnomaly.summary
+    });
+  }
+  if (diag?.rqAnomaly?.hasAnomaly) {
+    checks.unshift({
+      severity: diag.rqAnomaly.severity === "error" ? "error" : "warning",
+      badge: "Tjek RQ",
+      title: diag.rqAnomaly.title,
+      detail: diag.rqAnomaly.summary
+    });
+  }
+
+  return { graphBullets, checks };
+}
+
+function numOrNull(v) { if (v === "" || v === null || v === undefined) return null; const n = Number(String(v).replace(",", ".")); return Number.isFinite(n) ? n : null; }
+function esc(s) { return String(s || "").replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;"); }
+
+function buildDeepPhysiologyCardHtml(test, analysis, unit) {
+  const dp = analysis.deepPhysiology;
+  if (!dp) return "";
+
+  const cards = [];
+
+  // 1) Submax cutoff status & scientifically gated vVO2max / Kondital extrapolation
+  if (!analysis.isMaxTest) {
+    const ext = analysis.submaxExtrapolation;
+    if (ext?.isValid) {
+      cards.push({
+        title: `Ekstrapoleret vVO2max & Kondital (${ext.confidenceLabel})`,
+        val: `${ext.extrapolatedVvo2Max.toFixed(1)} ${unit} · ~${ext.extrapolatedKondital.toFixed(1)} ml/kg/min`,
+        detail: `${ext.note} ${dp.submaxCutoffReachedLt2 ? "✅ LT2 blev nået før cutoff." : ""}`
+      });
+    } else {
+      cards.push({
+        title: "vVO2max ekstrapoleres ikke (videnskabeligt kvalitetstjek)",
+        val: "Kun målte zoner vises",
+        detail: `${ext?.reason || "Opfylder ikke krav til lineær submax-ekstrapolation."} Oversigtsarket viser derfor kun de valide tærskler og zoner.`
+      });
+    }
+  } else if (dp.rampInclineSummary) {
+    // Running Ramp Incline Equivalence
+    const ri = dp.rampInclineSummary;
+    cards.push({
+      title: "Rampetest — Ækvivalent Flad Fart (ACSM)",
+      val: `${ri.eqFlatKmh.toFixed(1)} km/t fladt`,
+      detail: `Slutbelastning ${ri.peakSpeedKmh.toFixed(1)} km/t @ ${ri.peakInclinePct.toFixed(1)}% hældning svarer metabolisk til ~${ri.eqFlatKmh.toFixed(1)} km/t på flad vej (ACSM-krav ~${ri.acsmPredKondital.toFixed(1)} ml/kg/min).`
+    });
+  }
+
+  // 2) True Caloric Running Economy (kcal/kg/km)
+  if (dp.caloricEconomy) {
+    const ce = dp.caloricEconomy;
+    cards.push({
+      title: "Kalorisk Løbeøkonomi (uafhængig af RQ)",
+      val: `${ce.meanKcalKgKm.toFixed(2)} kcal/kg/km`,
+      detail: `Vurdering: ${ce.rating}. Modsat ml O2/kg/km påvirkes kcal/kg/km ikke kunstigt, når kroppen skifter fra fedt til kulhydrat${Math.abs(ce.driftPct) >= 2 ? ` (drift undervejs: ${ce.driftPct > 0 ? "+" : ""}${ce.driftPct.toFixed(1)}%)` : ""}.`
+    });
+  }
+
+  // 3) O2-Pulse (Stroke Volume response)
+  if (dp.o2PulseSummary) {
+    cards.push({
+      title: "O2-puls & Slagvolumen-respons",
+      val: `${dp.o2PulseSummary.peakMlBeat.toFixed(1)} mL O2/slag`,
+      detail: dp.o2PulseSummary.note
+    });
+  }
+
+  // 4) Breathing Mechanics (Tidal Volume vs. Frequency)
+  if (dp.breathingSummary) {
+    cards.push({
+      title: "Åndedrætsmønster (Dybde VT vs. Frekvens Rf)",
+      val: `${dp.breathingSummary.peakVtL.toFixed(2)} L · ${Math.round(dp.breathingSummary.peakRf)} /min`,
+      detail: dp.breathingSummary.note
+    });
+  }
+
+  // 5) Threshold Gap (LT1 / LT2 ratio)
+  if (dp.thresholdGapInfo) {
+    cards.push({
+      title: "Tærskelprofil (LT1 ift. LT2)",
+      val: `LT1 = ${dp.thresholdGapInfo.ratioPct.toFixed(0)}% af LT2`,
+      detail: dp.thresholdGapInfo.interpretation
+    });
+  }
+
+  if (!cards.length && !dp.predictions) return "";
+
+  const predHtml = dp.predictions
+    ? `
+      <div class="mt-12" style="background:#f0f7fc;border:1px solid #bcd8ec;border-radius:8px;padding:10px 12px;">
+        <div class="flex-between mb-8">
+          <strong style="color:#0f5c8a;">🏁 Estimeret Præstationsprofil (ud fra LT2, økonomi &amp; kapacitet)</strong>
+          <span class="help-text">Forudsætter specifik distancetræning og friskhed på dagen</span>
+        </div>
+        <div class="grid-3col">
+          ${dp.predictions.items.map((it) => `
+            <div style="background:#fff;border:1px solid #d8e6f2;border-radius:6px;padding:8px 10px;">
+              <div class="help-text" style="font-weight:700;">${esc(it.label)}</div>
+              <div style="font-size:16px;font-weight:800;color:#0f1d2d;">${esc(it.time)}</div>
+              <div class="help-text">${esc(it.pace)} · ${esc(it.speed)}</div>
+            </div>`).join("")}
+        </div>
+      </div>`
+    : "";
+
+  return `
+    <div class="card mb-16">
+      <div class="card-header">
+        <div>
+          <h2>Udvidet Fysiologisk Profil &amp; Præstationsestimater</h2>
+          <p class="card-sub">Dybdeanalyse af slagvolumen (O2-puls), åndedrætsmekanik, substrat-korrigeret økonomi, tærskelspænd og forventede tider/watt.</p>
+        </div>
+        ${test.equipment?.gasAnalyzer || test.equipment?.lactateMeter ? `
+          <span class="badge badge-neutral">${esc(test.equipment?.gasAnalyzer || "Innocor")} · ${esc(test.equipment?.lactateMeter || "Lactate Pro 2")}${test.equipment?.tester ? ` · 👤 ${esc(test.equipment.tester)}` : ""}</span>
+        ` : ""}
+      </div>
+      <div class="card-body">
+        <div class="grid-2col">
+          ${cards.map((c) => `
+            <div style="border:1px solid var(--border-color);border-radius:8px;padding:10px 12px;background:#fafbfd;">
+              <div class="flex-between">
+                <strong style="font-size:12.5px;color:#334155;">${esc(c.title)}</strong>
+                <span class="mono" style="font-weight:800;color:#0f5c8a;font-size:13.5px;">${esc(c.val)}</span>
+              </div>
+              <div class="help-text mt-4">${esc(c.detail)}</div>
+            </div>
+          `).join("")}
+        </div>
+        ${predHtml}
+      </div>
+    </div>
+  `;
+}
+
+function renderPureMaxAnalysisPage(container, test, analysis, insights, fatigueReport, unit, rerender) {
+  const mr = analysis.maxRampAnalysis || {};
+  const rawCount = Array.isArray(test?.innocor?.series) ? test.innocor.series.length : 0;
+
+  const stageRowsHtml = (mr.stages || []).map((st, i) => {
+    const prev = i > 0 ? mr.stages[i - 1] : null;
+    const dVo2 = prev && typeof st.vo2Lmin === "number" && typeof prev.vo2Lmin === "number"
+      ? Math.round((st.vo2Lmin - prev.vo2Lmin) * 1000)
+      : null;
+    return `
+      <tr>
+        <td><strong>${esc(st.name)}</strong></td>
+        <td class="mono">${esc(st.fullIntensityLabel)}</td>
+        <td class="mono"><strong>${typeof st.vo2Lmin === "number" ? st.vo2Lmin.toFixed(2) + " L" : "–"}</strong></td>
+        <td class="mono">${dVo2 !== null ? `${dVo2 >= 0 ? "+" : ""}${dVo2} mL` : "–"}</td>
+        <td class="mono">${st.hr ? Math.round(st.hr) + " bpm" : "–"}</td>
+        <td class="mono">${typeof st.rq === "number" ? st.rq.toFixed(2) : "–"}</td>
+      </tr>`;
+  }).join("");
+
+  container.innerHTML = `
+    ${buildAnomalyAlertsHtml(test, analysis)}
+    <!-- TOP ROW ON PURE MAXTEST: High-Res VO2/VCO2/R continuous curve + Taylor Traffic-Light Lyskryds -->
+    <div class="analysis-top-grid mb-16">
+      <div class="chart-card">
+        <div class="chart-header">
+          <div>
+            <h2 class="chart-title">Detaljeret VO2, VCO2 &amp; R-værdi forløb${rawCount ? ` (${rawCount} målepunkter)` : ""}</h2>
+            <span class="help-text">Viser hele kurveforløbet, RER = 1,00 krydsning (VCO2 overhaler VO2) samt 30s MAX-vinduet.</span>
+          </div>
+          <div class="chart-legend">
+            <span class="legend-item"><span class="legend-swatch" style="background:#0f5c8a"></span>VO2 (L/min)</span>
+            <span class="legend-item"><span class="legend-swatch" style="background:#0d9488"></span>VCO2 (L/min)</span>
+            <span class="legend-item"><span class="legend-swatch" style="background:#d97706"></span>R-værdi (RER)</span>
+          </div>
+        </div>
+        ${svgHighResMaxGasChart(test, mr, { width: 640, height: 300 })}
+
+        <div style="background:${mr.plateauStatus === "plateau" ? "#ecfdf5" : "#f8fafc"};border-left:4px solid ${mr.plateauStatus === "plateau" ? "#16a34a" : "#0f5c8a"};border-radius:6px;padding:9px 12px;margin-top:10px;font-size:12px;line-height:1.45;">
+          <strong>${esc(mr.plateauTitle || "")}:</strong> ${esc(mr.plateauDetail || "")}
+        </div>
+      </div>
+
+      <div>
+        ${buildTaylorTrafficLightsHtml(analysis.taylorCriteria, { compact: false, title: "Taylors & ACSM Max-kriterier" })}
+
+        <div class="card mt-12">
+          <div class="card-header" style="padding:10px 14px;">
+            <h3 style="font-size:13px;margin:0;">Trin-udvikling (${esc(mr.driverLabel || "")})</h3>
+          </div>
+          <div class="card-body" style="padding:10px 14px;">
+            <div class="table-responsive" style="max-height:190px;">
+              <table class="data-table">
+                <thead>
+                  <tr><th>Trin</th><th>Belastning</th><th>VO2</th><th>Δ VO2</th><th>Puls</th><th>RQ</th></tr>
+                </thead>
+                <tbody>${stageRowsHtml || `<tr><td colspan="6" class="help-text">Ingen trin registreret endnu.</td></tr>`}</tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    ${buildDeepPhysiologyCardHtml(test, analysis, unit)}
+
+    <!-- Supporting Ramp Graphs (Stage progression + Smart-Axis Ventilatory Equivalents & VE/Rf) -->
+    <div class="grid-3col mb-16">
+      <div class="chart-card">
+        <div class="chart-header">
+          <h3 class="chart-title">Trin-gennemsnit vs. ACSM O2-krav</h3>
+          <div class="chart-legend">
+            <span class="legend-item"><span class="legend-swatch" style="background:#0f5c8a"></span>VO2</span>
+            <span class="legend-item"><span class="legend-swatch" style="background:#94a3b8"></span>Teor. krav</span>
+            <span class="legend-item"><span class="legend-swatch" style="background:#b91c1c"></span>Puls</span>
+          </div>
+        </div>
+        ${svgMaxTestMultiDevelopmentChart(mr, { width: 520, height: 245 })}
+      </div>
+
+      <div class="chart-card">
+        <div class="chart-header">
+          <h3 class="chart-title">Ventilatoriske ækvivalenter (VE/VO2 &amp; VE/VCO2)</h3>
+          <div class="chart-legend">
+            <span class="legend-item"><span class="legend-swatch" style="background:#2563eb"></span>VE/VO2</span>
+            <span class="legend-item"><span class="legend-swatch" style="background:#dc2626"></span>VE/VCO2</span>
+            <span class="legend-item"><span class="legend-swatch" style="background:#16a34a"></span>RQ</span>
+          </div>
+        </div>
+        ${svgWassermanChart(analysis.enrichedSteps || [], unit, { width: 520, height: 245 })}
+      </div>
+
+      <div class="chart-card">
+        <div class="chart-header">
+          <h3 class="chart-title">Ventilation (VE) &amp; Frekvens (Rf)</h3>
+          <div class="chart-legend">
+            <span class="legend-item"><span class="legend-swatch" style="background:#b91c1c"></span>VE (L/min)</span>
+            <span class="legend-item"><span class="legend-swatch" style="background:#2563eb"></span>Rf (1/min)</span>
+          </div>
+        </div>
+        ${svgVentilationRfChart(analysis.enrichedSteps || [], unit, { width: 520, height: 245 })}
+      </div>
+    </div>
+  `;
+
+  if (rerender) {
+    bindAnomalyAlertEvents(container, { test, analysis, onSaveAndRerender: rerender });
+  }
+}

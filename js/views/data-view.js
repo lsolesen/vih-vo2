@@ -1,0 +1,1509 @@
+// js/views/data-view.js — Tab 1: Compact session strip, Innocor upload (updates athlete profile & theoretical HRmax), interactive timeline + step & max table
+import { parseInnocorCsv, parseInnocorFile, parsePastedStepsFromOldSheet, autoDetectStepIntervals, autoSliceContinuousRampIntervals, extractStepAveragesFromInnocor, findRowRangeByEndTime, findPeakVo2Window } from "../innocor-parser.js";
+import { analyzeTest, calcTheoreticalMaxHr } from "../physiology.js";
+import { svgInnocorTimeline } from "../charts-svg.js";
+import { buildAnomalyAlertsHtml, bindAnomalyAlertEvents } from "../anomaly-banner.js";
+
+export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipment, onSave, onRefreshHeader, onOpenRawInnocor, onOpenNewTestModal }) {
+  const container = document.getElementById("dataContent");
+  if (!container) return;
+
+  // Empty state if user deleted all tests on this athlete
+  if (!test) {
+    container.innerHTML = `
+      <div class="card" style="max-width:560px;margin:24px auto;text-align:center;">
+        <div class="card-body" style="padding:28px 24px;">
+          <h2 style="margin-bottom:6px;">Ingen tests oprettet på ${esc(athlete?.profile?.name || "udøveren")}</h2>
+          <p class="help-text mb-16">Klik nedenfor for at oprette en ny løbe- eller cykeltest.</p>
+          <button type="button" id="emptyCreateTestBtn" class="btn btn-primary">+ Opret ny test</button>
+        </div>
+      </div>`;
+    document.getElementById("emptyCreateTestBtn")?.addEventListener("click", () => onOpenNewTestModal && onOpenNewTestModal());
+    return;
+  }
+
+  const isCycling = test.modality === "cycling";
+  const unit = isCycling ? "Watt" : "km/t";
+  const sm = test.sessionMetrics || {};
+  const prof = athlete?.profile || {};
+  const theoHr = calcTheoreticalMaxHr(prof.dob, test.date) || sm.estMaxHr || 193;
+  const analysis = analyzeTest(test, prof);
+  const inn = test.innocor;
+  const mx = test.maxData || {};
+  const hasInnocorSeries = Boolean(inn?.series?.length);
+
+  // Per-row incline column is ONLY shown on Cycling (W/kg) or Running Ramp tests (protocolType === "vo2_max").
+  // On running submax & step tests, incline is set ONCE in Testindstillinger (`fixedInclinePct`)!
+  const isPureMax = Boolean(analysis.isPureMaxTest);
+  const showPerRowInclineCol = true;
+  const showPerStepLactateCol = !isPureMax;
+
+  // Top upload dropzone ONLY shown BEFORE importing Innocor! Once imported, import/change & raw-data buttons live neatly inside the graph header!
+  const uploadBannerHtml = !hasInnocorSeries
+    ? `
+      <div id="innocorDropZone" class="innocor-upload-bar mb-12" title="Træk en Innocor .xls, .xlsx eller .csv fil herind, eller brug knapperne">
+        <div>
+          <strong>Importér Innocor-data (.xls, .xlsx, .csv eller Google Sheets) til denne ${isCycling ? "cykeltest 🚴" : "løbetest 🏃"}</strong>
+          <div class="help-text">
+            Upload rå Innocor <code>.xls</code> / <code>.xlsx</code> / <code>.csv</code> (træk-og-slip virker også), eller indsæt Data-fanen fra Google Sheets med Ctrl+C → Ctrl+V.
+          </div>
+        </div>
+        <div class="btn-group">
+          <label class="btn btn-primary btn-sm" style="cursor:pointer;">
+            Upload fil (Innocor / BBBtable)
+            <input id="dataTabInnocorInput" type="file" accept="*/*" hidden />
+          </label>
+          <button type="button" id="openPasteSheetBtn" class="btn btn-secondary btn-sm">
+            Indsæt rådata / BBBtable (Ctrl+V)
+          </button>
+        </div>
+      </div>`
+    : "";
+
+  const timelineHtml = hasInnocorSeries
+    ? `
+      <div id="innocorDropZone" class="card mb-12">
+        <div class="card-header">
+          <div>
+            <h2>Innocor-tidslinje (${inn.series.length} målinger · <code>${esc(inn.fileName)}</code>)</h2>
+            <p class="card-sub">
+              Træk i <strong>T1, T2…</strong> eller <strong style="color:#b91c1c;">MAX</strong> for at skubbe vinduet (tabellen følger automatisk med). Træk i kanterne for at ændre bredden, eller klik på et tomt sted for nyt trin.
+            </p>
+          </div>
+          <div class="btn-group">
+            <button type="button" id="autoDetectStepsBtn" class="btn btn-accent btn-xs">${isPureMax ? "Auto-opdel 1-min rampe" : "Auto-find trin"}</button>
+            <button type="button" id="autoPeakVo2Btn" class="btn btn-secondary btn-xs">Auto-find 30s Max</button>
+            <label class="btn btn-ghost btn-xs" style="cursor:pointer;" title="Skift Innocor-fil (.xls / .xlsx / .csv)">
+              Skift fil
+              <input id="dataTabInnocorInput" type="file" accept="*/*" hidden />
+            </label>
+            <button type="button" id="openPasteSheetBtn" class="btn btn-ghost btn-xs" title="Indsæt fra Google Sheets">Google Sheets</button>
+            <button type="button" id="viewRawInnocorBtn" class="btn btn-ghost btn-xs">Rådata (${inn.series.length})</button>
+          </div>
+        </div>
+        <div class="card-body">
+          <div id="tlLiveGuideBar" style="background:#f1f5f9;border:1px solid #cbd5e1;border-radius:6px;padding:6px 10px;margin-bottom:8px;font-size:12px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+            <span id="tlGuideText">💡 <strong>Guide:</strong> Peg på kurven for at aflæse tid, VO2 og puls. Træk i et trin eller <strong>MAX</strong> for at finjustere.</span>
+            <span id="tlGuideReadout" class="mono" style="font-weight:700;color:#0f5c8a;"></span>
+          </div>
+          <div id="tlSvgContainer">
+            ${svgInnocorTimeline(inn, analysis.enrichedSteps, test.maxData, { isPureMaxTest: isPureMax, modality: test.modality })}
+          </div>
+        </div>
+      </div>`
+    : "";
+
+  // Compact Max-detection KPI strip on Max tests (includes entered Målt maxpuls & Borg RPE!)
+  const maxDetectCardsHtml = analysis.isMaxTest
+    ? `
+      <div class="max-detect-strip mb-12">
+        <div class="max-kpi-mini">
+          <span class="mk-lbl">Detekteret VO2max</span>
+          <span class="mk-val">${analysis.vo2MaxLmin ? `${analysis.vo2MaxLmin.toFixed(2)} L/min` : "–"}</span>
+          <span class="mk-sub">${test.maxData?.fromRow ? `Række #${test.maxData.fromRow}–${test.maxData.toRow}` : "Højeste trin/30s"}</span>
+        </div>
+        <div class="max-kpi-mini">
+          <span class="mk-lbl">Kondital</span>
+          <span class="mk-val" style="color:#0f5c8a;">${analysis.kondital ? `${analysis.kondital.toFixed(1)} ml/kg/min` : "–"}</span>
+          <span class="mk-sub">Vægt: ${sm.weightKg ?? "–"} kg</span>
+        </div>
+        <div class="max-kpi-mini">
+          <span class="mk-lbl">Højeste målte puls</span>
+          <span class="mk-val">${Math.round(analysis.maxHr)} bpm</span>
+          <span class="mk-sub">${esc(analysis.maxHrSource)} (Teor: ${theoHr})</span>
+        </div>
+        <div class="max-kpi-mini">
+          <span class="mk-lbl">Max R-værdi / Laktat</span>
+          <span class="mk-val">${analysis.peakRq ? analysis.peakRq.toFixed(2) : "–"} ${analysis.peakLactate ? `· ${analysis.peakLactate.toFixed(1)} mM` : ""}</span>
+          <span class="mk-sub">VE: ${analysis.peakVe ? `${Math.round(analysis.peakVe)} L/min` : "–"}</span>
+        </div>
+        <div class="compact-field">
+          <label for="cmpMeasHr">Målt Maxpuls (bpm)</label>
+          <input id="cmpMeasHr" type="number" step="1" class="compact-input" style="width:90px;" placeholder="bpm" value="${sm.measuredMaxHr ?? ""}" />
+        </div>
+        ${isPureMax ? `
+        <div class="compact-field">
+          <label for="mxLacTop">Slut-laktat (mM)</label>
+          <input id="mxLacTop" type="number" step="0.1" class="compact-input" style="width:84px;" placeholder="mmol/L" value="${mx.lactate ?? ""}" title="Afsluttende kapillær laktatprøve straks ved stop" />
+        </div>
+        ` : ""}
+        <div class="compact-field">
+          <label for="cmpBorg">Borg RPE (6–20)</label>
+          <input id="cmpBorg" type="number" min="6" max="20" step="1" class="compact-input" style="width:74px;" placeholder="6-20" value="${sm.borgPeak ?? ""}" />
+        </div>
+      </div>`
+    : "";
+
+  const flaggedHrIds = new Set(analysis.dataDiagnostics?.hrAnomaly?.flaggedStepIds || []);
+  const flaggedRqIds = new Set(analysis.dataDiagnostics?.rqAnomaly?.flaggedStepIds || []);
+  const stepRowsHtml = (analysis.enrichedSteps || []).map((s, idx) => {
+    const isHrBad = flaggedHrIds.has(s.id);
+    const isRqBad = flaggedRqIds.has(s.id);
+    const m = s.metrics;
+    const cvBadge = typeof m.cvVo2Pct === "number"
+      ? `${m.isSteadyPlateau ? `<span class="plateau-pill" title="Reelt steady-state VO2-plateau over mindst 1 minut (CV ${m.cvVo2Pct.toFixed(1)}%)">✓ Plateau (${m.cvVo2Pct.toFixed(1)}%)</span>` : `<span class="badge ${m.cvVo2Pct <= 5 ? "badge-success" : "badge-warning"}" title="Variation i VO2">${m.cvVo2Pct.toFixed(1)}%</span>`}`
+      : "–";
+    return `
+      <tr data-sid="${s.id}">
+        <td>
+          <div style="display:flex;align-items:center;gap:5px;">
+            <input type="text" class="cell-input cell-input-wide s-name ${s.isIncomplete ? "cell-input-incomplete" : ""}" value="${esc(s.name || `Interval ${idx + 1}`)}" />
+            ${s.isIncomplete ? `<span class="incomplete-step-badge" title="Trin ikke gennemført / VO2 ikke medregnet">⚠ Ufuldstændig</span>` : ""}
+          </div>
+        </td>
+        <td><input type="text" class="cell-input s-end" placeholder="03:00" title="Skriv sluttid fra dit papir (mm:ss) — henter automatisk 60s fra Innocor!" value="${esc(s.endTime || "")}" /></td>
+        <td><input type="number" step="0.5" class="cell-input s-int" placeholder="${unit}" value="${s.intensity ?? ""}" /></td>
+        ${showPerStepLactateCol ? `<td><input type="number" step="0.1" class="cell-input s-lac" placeholder="mmol/L" value="${s.lactate ?? ""}" /></td>` : ""}
+        <td><input type="number" step="1" class="cell-input s-hr ${isHrBad ? "cell-input-anomaly" : ""}" title="${isHrBad ? "⚠️ Pulsen afviger fra protokollen/VO2 (muligt udfald)" : ""}" placeholder="bpm" value="${s.hr ?? ""}" /></td>
+        ${showPerRowInclineCol ? `<td><input type="number" step="0.1" class="cell-input cell-input-xs s-inc" value="${s.inclineOrWkg ?? 0}" /></td>` : ""}
+        <td><input type="number" min="1" step="1" class="cell-input cell-input-xs s-r1" value="${s.fromRow ?? ""}" /></td>
+        <td><input type="number" min="1" step="1" class="cell-input cell-input-xs s-r2" value="${s.toRow ?? ""}" /></td>
+        <td><input type="number" step="0.01" class="cell-input s-vo2" value="${typeof s.vo2Lmin === "number" ? s.vo2Lmin.toFixed(2) : ""}" /></td>
+        <td class="mono s-vco2-cell">${typeof m.vco2Lmin === "number" ? m.vco2Lmin.toFixed(2) : "–"}</td>
+        <td><input type="number" step="0.1" class="cell-input cell-input-xs s-ve" value="${typeof s.veLmin === "number" ? s.veLmin.toFixed(1) : ""}" /></td>
+        <td class="mono s-rq-cell">${typeof m.rq === "number" ? (isRqBad ? `<span class="rq-cell-anomaly" title="⚠️ Uventet fald i RQ">${m.rq.toFixed(2)}</span>` : m.rq.toFixed(2)) : "–"}</td>
+        <td class="s-cv-cell">${cvBadge}</td>
+        <td class="mono s-econ-cell">${typeof m.economyValue === "number" ? m.economyValue.toFixed(0) : "–"}</td>
+        <td>
+          <div class="btn-group">
+            <button type="button" class="btn btn-ghost btn-xs s-fetch" title="Genberegn fra Innocor rækker">↻</button>
+            <button type="button" class="btn btn-ghost btn-xs s-inc-btn" title="${s.isIncomplete ? "Fjern markering som ufuldstændig" : "Markér som ufuldstændigt trin (udelader VO2)"}">${s.isIncomplete ? "✓" : "⚠"}</button>
+            <button type="button" class="btn btn-ghost btn-xs s-del" title="Slet trin">✕</button>
+          </div>
+        </td>
+      </tr>`;
+  }).join("");
+
+
+  const peakWattHtml = isCycling
+    ? `
+      <div class="card mt-12">
+        <div class="card-header">
+          <div>
+            <h2>Peak Watt tests uden maske 🚴</h2>
+            <p class="card-sub">Registrér op til 2 peak watt sprints uden maske.</p>
+          </div>
+        </div>
+        <div class="card-body grid-2col">
+          ${[0, 1].map((i) => {
+            const att = test.peakPowerAttempts?.[i] || { label: `Peak Watt #${i + 1}`, maxWatt: null, avgWatt: null };
+            return `
+              <div class="compact-meta-strip" style="box-shadow:none;background:#fafbfd;">
+                <strong style="min-width:120px;">Forsøg #${i + 1}</strong>
+                <div class="compact-field">
+                  <label>Peak Watt (W)</label>
+                  <input type="number" step="1" class="compact-input pw-max" data-pwi="${i}" value="${att.maxWatt ?? ""}" />
+                </div>
+                <div class="compact-field">
+                  <label>Gns. Watt (W)</label>
+                  <input type="number" step="1" class="compact-input pw-avg" data-pwi="${i}" value="${att.avgWatt ?? ""}" />
+                </div>
+                <div class="compact-field">
+                  <label>W/kg (Peak)</label>
+                  <span class="mono" style="padding:5px 0;font-weight:700;">${att.maxWatt && sm.weightKg ? (att.maxWatt / sm.weightKg).toFixed(2) : "–"}</span>
+                </div>
+              </div>`;
+          }).join("")}
+        </div>
+      </div>`
+    : "";
+
+  container.innerHTML = `
+    <!-- Three clean, compact field-group columns (max 2 rows each): 1. Testindstillinger | 2. Testperson | 3. Udstyr & Tester -->
+    <div class="data-meta-groups mb-12">
+      <!-- Column 1: Testindstillinger -->
+      <div class="field-group-box">
+        <div class="field-group-title">⚙️ Testindstillinger</div>
+        <div class="field-group-row mb-8">
+          <div class="compact-field" style="flex:1;min-width:140px;">
+            <label for="cmpLabel">Testnavn</label>
+            <input id="cmpLabel" type="text" class="compact-input" style="width:100%;" value="${esc(test.label || "")}" />
+          </div>
+          <div class="compact-field">
+            <label for="cmpDate">Dato</label>
+            <input id="cmpDate" type="date" class="compact-input compact-input-med" value="${esc(test.date || "")}" />
+          </div>
+        </div>
+        <div class="field-group-row">
+          <div class="compact-field">
+            <label for="cmpModality">Modalitet</label>
+            <select id="cmpModality" class="compact-input" style="width:124px;">
+              <option value="running" ${!isCycling ? "selected" : ""}>🏃 Løb (km/t)</option>
+              <option value="cycling" ${isCycling ? "selected" : ""}>🚴 Cykel (Watt)</option>
+            </select>
+          </div>
+          <div class="compact-field" style="flex:1;min-width:145px;">
+            <label for="cmpIsMax">Testtype</label>
+            <select id="cmpIsMax" class="compact-input" style="width:100%;">
+              <option value="max_step" ${test.isMaxTest && test.protocolType !== "vo2_max" ? "selected" : ""}>Trappetest til Max</option>
+              <option value="submax_cutoff" ${!test.isMaxTest ? "selected" : ""}>Submax med cutoff</option>
+              <option value="max_ramp" ${test.isMaxTest && test.protocolType === "vo2_max" ? "selected" : ""}>Max Rampe / 5-min All-Out</option>
+            </select>
+          </div>
+          ${!isCycling && test.protocolType !== "vo2_max" ? `
+            <div class="compact-field">
+              <label for="cmpFixedIncline">Hældning (%)</label>
+              <input id="cmpFixedIncline" type="number" step="0.5" class="compact-input" style="width:68px;" value="${test.fixedInclinePct ?? 0}" title="Fast båndhældning under testen (%)" />
+            </div>
+          ` : ""}
+        </div>
+      </div>
+
+      <!-- Column 2: Testperson (only test-day variables: Vægt & Højde, no DOB or Theoretical MaxHR!) -->
+      <div class="field-group-box">
+        <div class="field-group-title">👤 Testperson</div>
+        <div class="field-group-row ${!analysis.isMaxTest ? "mb-8" : ""}">
+          <div class="compact-field" style="flex:1;min-width:82px;">
+            <label for="cmpWeight">Vægt (kg)</label>
+            <input id="cmpWeight" type="number" step="0.1" class="compact-input" style="width:100%;" value="${sm.weightKg ?? ""}" />
+          </div>
+          <div class="compact-field" style="flex:1;min-width:82px;">
+            <label for="cmpHeight">Højde (cm)</label>
+            <input id="cmpHeight" type="number" step="0.5" class="compact-input" style="width:100%;" value="${sm.heightCm ?? ""}" />
+          </div>
+        </div>
+        ${!analysis.isMaxTest ? `
+          <div class="field-group-row">
+            <div class="compact-field" style="flex:1;">
+              <label for="cmpMeasHr">Kendt Maxpuls (bpm)</label>
+              <input id="cmpMeasHr" type="number" step="1" class="compact-input" style="width:100%;" placeholder="Valgfri (bpm)" value="${sm.measuredMaxHr ?? ""}" />
+            </div>
+          </div>
+        ` : ""}
+      </div>
+
+      <!-- Column 3: Udstyr & Tester -->
+      <div class="field-group-box">
+        <div class="field-group-title" style="justify-content:space-between;">
+          <span>🔬 Udstyr &amp; Tester</span>
+          <button type="button" id="pinDefaultEquipBtn" class="btn btn-ghost btn-xs" style="padding:1px 6px;font-size:10.5px;text-transform:none;" title="Gem iltmaskine og laktatmåler som standard for nye tests">★ Sæt som standard</button>
+        </div>
+        <div class="field-group-row mb-8">
+          <div class="compact-field" style="flex:1;min-width:105px;">
+            <label for="cmpGasAnalyzer">Iltmaskine</label>
+            <input id="cmpGasAnalyzer" type="text" list="knownMachinesList" class="compact-input" style="width:100%;" placeholder="f.eks. Innocor" value="${esc(test.equipment?.gasAnalyzer ?? labSettings?.defaultGasAnalyzer ?? "Innocor")}" />
+          </div>
+          <div class="compact-field" style="flex:1;min-width:110px;">
+            <label for="cmpLactateMeter">Laktatmåler</label>
+            <input id="cmpLactateMeter" type="text" list="knownMetersList" class="compact-input" style="width:100%;" placeholder="f.eks. Lactate Pro 2" value="${esc(test.equipment?.lactateMeter ?? labSettings?.defaultLactateMeter ?? "Lactate Pro 2")}" />
+          </div>
+        </div>
+        <div class="field-group-row">
+          <div class="compact-field" style="flex:1;width:100%;">
+            <label for="cmpTester">Tester</label>
+            <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
+              ${(labSettings?.knownTesters || []).slice(0, 4).map((tName) => {
+                const isActTester = (test.equipment?.tester || "") === tName;
+                return `<button type="button" class="tester-chip ${isActTester ? "active" : ""}" data-tester="${esc(tName)}" title="Klik for at vælge ${esc(tName)}">${esc(tName)}</button>`;
+              }).join("")}
+              <input id="cmpTester" type="text" list="knownTestersList" class="compact-input" style="flex:1;min-width:105px;" placeholder="${(labSettings?.knownTesters || []).length ? "+ Ny / vælg..." : "Skriv tester..."}" value="${esc(test.equipment?.tester ?? labSettings?.lastTester ?? "")}" />
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    ${uploadBannerHtml}
+    ${timelineHtml}
+    ${maxDetectCardsHtml}
+
+    ${buildAnomalyAlertsHtml(test, analysis)}
+
+    <!-- Step & Paper Lactate Entry Table -->
+    <div class="card">
+      <div class="card-header">
+        <div>
+          <h2>Trin &amp; Papirnotater (${unit} &amp; Laktat${!isCycling && test.protocolType !== "vo2_max" && test.fixedInclinePct ? ` · ${test.fixedInclinePct}% hældning` : ""})</h2>
+          <p class="card-sub">Tast hastighed/watt og dine laktatmålinger fra papiret. Skriver du sluttid (<code>mm:ss</code>) eller rækker, udtrækkes sidste minuts VO2, VCO2, VE, RQ, puls og steady-state CV% automatisk.</p>
+        </div>
+        <div class="btn-group">
+          <button type="button" id="pasteOldStepsBtn" class="btn btn-accent btn-sm" title="Indsæt laktat eller trindata fra Excel">Indsæt laktat / trin fra Excel</button>
+          <button type="button" id="markLastIncompleteBtn" class="btn btn-ghost btn-xs" title="Markér sidste trin som ufuldstændigt (nulstiller VO2 på trinnet, hvis VO2 ikke nåede at komme med)">⚠ Sidste trin ufuldst.</button>
+          <button type="button" id="addStepBtn" class="btn btn-primary btn-sm">+ Tilføj trin</button>
+          <button type="button" id="recalcInnocorStepsBtn" class="btn btn-secondary btn-sm">Opdater fra Innocor</button>
+        </div>
+      </div>
+      <div class="card-body table-responsive">
+        <table class="data-table data-table-dark">
+          <thead>
+            <tr>
+              <th>Trin</th>
+              <th>Sluttid (mm:ss)</th>
+              <th>Intensitet (${unit})</th>
+              ${showPerStepLactateCol ? `<th>Laktat (mM)</th>` : ""}
+              <th>Puls (bpm)</th>
+              ${showPerRowInclineCol ? `<th>${isCycling ? "W/kg" : "Hæld %"}</th>` : ""}
+              <th>Fra #</th>
+              <th>Til #</th>
+              <th>VO2 (L)</th>
+              <th>VCO2 (L)</th>
+              <th>VE (L)</th>
+              <th>RQ</th>
+              <th>CV% VO2</th>
+              <th>${isCycling ? "GE %" : "Økon."}</th>
+              <th></th>
+            </tr>
+          </thead>
+          <tbody id="dataStepsBody">${stepRowsHtml}</tbody>
+          ${analysis.isMaxTest ? `
+          <tfoot>
+            <tr style="background:#f8fafc;border-top:2px solid #0f1d2d;">
+              <td><strong>${isPureMax ? "Maksimal / Slutnotering" : "Maksimal (30s peak)"}</strong></td>
+              <td class="help-text">${isPureMax ? "Ved afbrydelse" : "Højeste 3 målinger"}</td>
+              <td><input id="mxInt" type="number" step="0.5" class="cell-input" placeholder="${unit}" value="${mx.intensity ?? ""}" /></td>
+              ${showPerStepLactateCol ? `<td><input id="mxLac" type="number" step="0.1" class="cell-input" placeholder="mM" value="${mx.lactate ?? ""}" /></td>` : ""}
+              <td><input id="mxHr" type="number" step="1" class="cell-input ${analysis.dataDiagnostics?.hrAnomaly?.flagMaxHr ? "cell-input-anomaly" : ""}" placeholder="bpm" value="${mx.hr ?? ""}" /></td>
+              ${showPerRowInclineCol ? `<td>${isPureMax ? `<span class="help-text">Slut</span>` : "–"}</td>` : ""}
+              <td><input id="mxR1" type="number" step="1" class="cell-input cell-input-xs" value="${mx.fromRow ?? ""}" /></td>
+              <td><input id="mxR2" type="number" step="1" class="cell-input cell-input-xs" value="${mx.toRow ?? ""}" /></td>
+              <td><input id="mxVo2" type="number" step="0.01" class="cell-input" value="${typeof mx.vo2Lmin === "number" ? mx.vo2Lmin.toFixed(2) : ""}" /></td>
+              <td id="mxVco2Cell" class="mono">${typeof mx.vco2Lmin === "number" ? mx.vco2Lmin.toFixed(2) : "–"}</td>
+              <td><input id="mxVe" type="number" step="0.1" class="cell-input cell-input-xs" value="${typeof mx.veLmin === "number" ? mx.veLmin.toFixed(1) : ""}" /></td>
+              <td id="mxRqCell" class="mono">${typeof mx.rq === "number" ? mx.rq.toFixed(2) : "–"}</td>
+              <td colspan="3">
+                <button type="button" id="fetchMaxRowBtn" class="btn btn-ghost btn-xs">Hent max fra #</button>
+              </td>
+            </tr>
+          </tfoot>
+          ` : ""}
+        </table>
+
+        <div class="flex-between mt-12" style="gap:12px;">
+          <div style="flex:1;">
+            <label class="help-text"><strong>Testnoter / Kommentar</strong></label>
+            <input id="cmpNotes" type="text" class="text-input mt-4" placeholder="Noter om opvarmning, ufuldstændige trin, dagsform..." value="${esc(test.notes || "")}" />
+          </div>
+          ${!analysis.isMaxTest ? `
+            <div class="compact-field">
+              <label for="cmpBorg">Slut Borg RPE (6–20)</label>
+              <input id="cmpBorg" type="number" min="6" max="20" step="1" class="compact-input" style="width:86px;" placeholder="6-20" value="${sm.borgPeak ?? ""}" />
+            </div>
+          ` : ""}
+        </div>
+      </div>
+    </div>
+
+    ${peakWattHtml}
+  `;
+
+  const saveAndRender = () => {
+    onSave();
+    onRefreshHeader();
+    renderDataPage({ athlete, test, labSettings, onUpdateLabEquipment, onSave, onRefreshHeader, onOpenRawInnocor, onOpenNewTestModal });
+  };
+
+  bindAnomalyAlertEvents(container, { test, analysis, onSaveAndRerender: saveAndRender });
+
+  document.getElementById("cmpLabel")?.addEventListener("change", (e) => { test.label = e.target.value; saveAndRender(); });
+  document.getElementById("cmpDate")?.addEventListener("change", (e) => {
+    test.date = e.target.value;
+    if (prof.dob) test.sessionMetrics.estMaxHr = calcTheoreticalMaxHr(prof.dob, test.date);
+    saveAndRender();
+  });
+  document.getElementById("cmpModality")?.addEventListener("change", (e) => { test.modality = e.target.value; saveAndRender(); });
+  document.getElementById("cmpIsMax")?.addEventListener("change", (e) => {
+    const v = e.target.value;
+    if (v === "submax_cutoff") { test.isMaxTest = false; test.protocolType = "submax_vo2"; }
+    else if (v === "max_ramp") { test.isMaxTest = true; test.protocolType = "vo2_max"; }
+    else { test.isMaxTest = true; test.protocolType = "vo2_submax_to_max"; }
+    saveAndRender();
+  });
+  document.getElementById("cmpFixedIncline")?.addEventListener("change", (e) => {
+    const incVal = numOrNull(e.target.value) ?? 0;
+    test.fixedInclinePct = incVal;
+    for (const st of test.steps || []) st.inclineOrWkg = incVal;
+    saveAndRender();
+  });
+  document.getElementById("cmpWeight")?.addEventListener("change", (e) => { test.sessionMetrics.weightKg = numOrNull(e.target.value); saveAndRender(); });
+  document.getElementById("cmpHeight")?.addEventListener("change", (e) => { test.sessionMetrics.heightCm = numOrNull(e.target.value); saveAndRender(); });
+  document.getElementById("cmpDob")?.addEventListener("change", (e) => {
+    if (athlete) {
+      athlete.profile.dob = e.target.value;
+      const th = calcTheoreticalMaxHr(e.target.value, test.date);
+      if (th) test.sessionMetrics.estMaxHr = th;
+    }
+    saveAndRender();
+  });
+  document.getElementById("cmpEstHr")?.addEventListener("change", (e) => { test.sessionMetrics.estMaxHr = numOrNull(e.target.value); saveAndRender(); });
+  document.getElementById("cmpMeasHr")?.addEventListener("change", (e) => { test.sessionMetrics.measuredMaxHr = numOrNull(e.target.value); saveAndRender(); });
+  document.getElementById("cmpBorg")?.addEventListener("change", (e) => { test.sessionMetrics.borgPeak = numOrNull(e.target.value); saveAndRender(); });
+  document.getElementById("cmpNotes")?.addEventListener("change", (e) => { test.notes = e.target.value; onSave(); });
+  if (!test.equipment) {
+    test.equipment = {
+      gasAnalyzer: labSettings?.defaultGasAnalyzer || "Innocor",
+      lactateMeter: labSettings?.defaultLactateMeter || "Lactate Pro 2",
+      tester: labSettings?.lastTester || ""
+    };
+  }
+  document.getElementById("cmpGasAnalyzer")?.addEventListener("change", (e) => {
+    test.equipment.gasAnalyzer = e.target.value.trim();
+    if (onUpdateLabEquipment) onUpdateLabEquipment({ gasAnalyzer: test.equipment.gasAnalyzer }, false);
+    saveAndRender();
+  });
+  document.getElementById("cmpLactateMeter")?.addEventListener("change", (e) => {
+    test.equipment.lactateMeter = e.target.value.trim();
+    if (onUpdateLabEquipment) onUpdateLabEquipment({ lactateMeter: test.equipment.lactateMeter }, false);
+    saveAndRender();
+  });
+  container.querySelectorAll(".tester-chip").forEach((chip) => {
+    chip.addEventListener("click", () => {
+      const chosen = chip.dataset.tester || "";
+      test.equipment.tester = chosen;
+      if (onUpdateLabEquipment) onUpdateLabEquipment({ tester: chosen }, false);
+      saveAndRender();
+    });
+  });
+  document.getElementById("cmpTester")?.addEventListener("change", (e) => {
+    test.equipment.tester = e.target.value.trim();
+    // Always remember most recent tester as default for new tests!
+    if (onUpdateLabEquipment) onUpdateLabEquipment({ tester: test.equipment.tester }, false);
+    saveAndRender();
+  });
+  document.getElementById("pinDefaultEquipBtn")?.addEventListener("click", () => {
+    const ga = document.getElementById("cmpGasAnalyzer")?.value.trim() || "Innocor";
+    const lm = document.getElementById("cmpLactateMeter")?.value.trim() || "Lactate Pro 2";
+    test.equipment.gasAnalyzer = ga;
+    test.equipment.lactateMeter = lm;
+    if (onUpdateLabEquipment) onUpdateLabEquipment({ gasAnalyzer: ga, lactateMeter: lm }, true);
+    onSave();
+    alert(`Standardudstyr for nye tests er nu sat til: ${ga} + ${lm}`);
+  });
+
+
+  // Shared helper applying parsed Innocor data (from .xls, .xlsx, .csv, or Google Sheets paste)
+  const applyParsedInnocor = (parsed) => {
+    if (!parsed || !parsed.seriesLength) {
+      alert("Ingen tidsserierækker (t/s, VO2/mL/min) blev fundet. Tjek at du har valgt en Innocor-fil eller kopieret selve 'Data'-fanen fra Google Sheets.");
+      return;
+    }
+    test.innocor = parsed;
+    const m = parsed.meta || {};
+    if (m.testDato) test.date = m.testDato;
+    if (m.vaegtKg) test.sessionMetrics.weightKg = m.vaegtKg;
+    if (m.hojdeCm) test.sessionMetrics.heightCm = m.hojdeCm;
+    if (athlete) {
+      if (m.fodt) athlete.profile.dob = m.fodt;
+      if (m.kon) athlete.profile.sex = m.kon;
+      if (m.groupTag && !athlete.profile.groupTag) {
+        athlete.profile.groupTag = m.groupTag;
+        athlete.profile.tags = [m.groupTag];
+      }
+    }
+    if (parsed.isLegacyBbbFormat) {
+      if (!test.equipment) test.equipment = {};
+      if (!test.equipment.gasAnalyzer || test.equipment.gasAnalyzer === "Innocor") {
+        test.equipment.gasAnalyzer = "Oxigraf / BBB (gammel maskine)";
+      }
+    }
+    const dobToUse = m.fodt || athlete?.profile?.dob;
+    if (dobToUse) {
+      const th = calcTheoreticalMaxHr(dobToUse, test.date);
+      if (th) test.sessionMetrics.estMaxHr = th;
+    }
+    test.environment = {
+      barometricPressureMmHg: m.barometriskTryk ?? test.environment?.barometricPressureMmHg,
+      ambientTempC: m.omgivelsesTemp ?? test.environment?.ambientTempC,
+      ambientHumidityPct: m.omgivelsesFugt ?? test.environment?.ambientHumidityPct,
+      stpd: m.stpd ?? test.environment?.stpd,
+      btpsEksp: m.btpsEksp ?? test.environment?.btpsEksp,
+      hrSource: m.hrKilde || test.environment?.hrSource || ""
+    };
+
+    if (test.protocolType === "vo2_max") {
+      const rampSlices = autoSliceContinuousRampIntervals(parsed);
+      if (rampSlices.length >= 2) {
+        const baseSpd = test.steps?.[0]?.intensity ?? (test.modality === "cycling" ? 300 : 13.5);
+        test.steps = rampSlices.map((rs, idx) => {
+          const prev = test.steps?.[idx];
+          const inten = prev?.intensity ?? baseSpd;
+          const incOrWkg = test.modality === "cycling"
+            ? (test.sessionMetrics.weightKg && inten ? +(inten / test.sessionMetrics.weightKg).toFixed(2) : 0)
+            : (prev?.inclineOrWkg !== undefined && prev?.inclineOrWkg !== null ? prev.inclineOrWkg : rs.defaultIncline);
+          return {
+            id: prev?.id || `s_${Date.now()}_${idx}`,
+            name: rs.name,
+            startTime: rs.fromMmSs,
+            endTime: rs.toMmSs,
+            intensity: inten,
+            lactate: null,
+            hr: rs.hrAvg ?? prev?.hr ?? null,
+            inclineOrWkg: incOrWkg,
+            fromRow: rs.fromRow,
+            toRow: rs.toRow,
+            vo2Lmin: rs.vo2Lmin,
+            vco2Lmin: rs.vco2Lmin,
+            veLmin: rs.veLmin,
+            rf: rs.rf,
+            rq: rs.rq,
+            cvVo2Pct: rs.cvVo2Pct
+          };
+        });
+      }
+    } else {
+      const autoSteps = autoDetectStepIntervals(parsed);
+      if (autoSteps.length >= 2) {
+        test.steps = autoSteps.map((as, idx) => {
+          const prev = test.steps?.[idx];
+          const inten = prev?.intensity ?? null;
+          return {
+            id: prev?.id || `s_${Date.now()}_${idx}`,
+            name: prev?.name || `Interval ${idx + 1}`,
+            startTime: as.fromMmSs,
+            endTime: as.toMmSs,
+            intensity: inten,
+            lactate: prev?.lactate ?? null,
+            hr: as.hrAvg ?? prev?.hr ?? null,
+            inclineOrWkg: test.modality === "cycling" && test.sessionMetrics.weightKg && inten ? +(inten / test.sessionMetrics.weightKg).toFixed(2) : (prev?.inclineOrWkg ?? test.fixedInclinePct ?? 0),
+            fromRow: as.fromRow,
+            toRow: as.toRow,
+            vo2Lmin: as.vo2Lmin,
+            vco2Lmin: as.vco2Lmin,
+            veLmin: as.veLmin,
+            rf: as.rf,
+            rq: as.rq,
+            cvVo2Pct: as.cvVo2Pct
+          };
+        });
+      }
+    }
+
+    const pk = findPeakVo2Window(parsed, 3);
+    if (pk) {
+      test.maxData = {
+        ...test.maxData,
+        fromRow: pk.fromRow,
+        toRow: pk.toRow,
+        vo2Lmin: pk.vo2Lmin,
+        vco2Lmin: pk.vco2Lmin,
+        veLmin: pk.veLmin,
+        rq: pk.peakSeriesRq || pk.rq,
+        hr: pk.peakSeriesHr || pk.hrAvg || test.maxData?.hr || null
+      };
+      if (pk.peakSeriesHr && !test.sessionMetrics.measuredMaxHr && test.isMaxTest) {
+        test.sessionMetrics.measuredMaxHr = pk.peakSeriesHr;
+      }
+    }
+
+    saveAndRender();
+  };
+
+  const handleUploadedFile = async (file) => {
+    if (!file) return;
+    try {
+      const parsed = await parseInnocorFile(file);
+      applyParsedInnocor(parsed);
+    } catch (err) {
+      alert(err.message || "Kunne ikke læse filen.");
+    }
+  };
+
+  document.getElementById("dataTabInnocorInput")?.addEventListener("change", (e) => {
+    const f = e.target.files?.[0];
+    if (f) handleUploadedFile(f);
+    e.target.value = "";
+  });
+
+  // Drag & Drop support on the upload bar
+  const dropZone = document.getElementById("innocorDropZone");
+  dropZone?.addEventListener("dragover", (e) => {
+    e.preventDefault();
+    dropZone.style.borderColor = "#0f5c8a";
+  });
+  dropZone?.addEventListener("dragleave", () => {
+    dropZone.style.borderColor = "";
+  });
+  dropZone?.addEventListener("drop", (e) => {
+    e.preventDefault();
+    dropZone.style.borderColor = "";
+    const f = e.dataTransfer?.files?.[0];
+    if (f) handleUploadedFile(f);
+  });
+
+  // Google Sheets Ctrl+V modal trigger (always opens explicit paste box so user knows exactly what is pasted!)
+  document.getElementById("openPasteSheetBtn")?.addEventListener("click", () => {
+    const modal = document.getElementById("pasteSheetModal");
+    const ta = document.getElementById("pasteSheetTextarea");
+    if (ta) ta.value = "";
+    modal?.classList.remove("hidden");
+    setTimeout(() => ta?.focus(), 40);
+
+    const applyBtn = document.getElementById("applyPasteSheetBtn");
+    const closeBtn = document.getElementById("closePasteSheetModalBtn");
+    if (closeBtn) closeBtn.onclick = () => modal?.classList.add("hidden");
+    if (applyBtn) {
+      applyBtn.onclick = () => {
+        const raw = ta?.value || "";
+        if (!raw.trim()) return alert("Feltet er tomt — tryk Ctrl+V efter at have kopieret Data-fanen fra Google Sheets.");
+        const parsed = parseInnocorCsv(raw, "Google Sheet (udklipsholder)");
+        if (parsed.seriesLength > 0) modal?.classList.add("hidden");
+        applyParsedInnocor(parsed);
+      };
+    }
+    if (ta) {
+      ta.onpaste = (ev) => {
+        // Prefer plain TSV text, or HTML table fallback if plain text is empty
+        const htmlClip = ev.clipboardData?.getData("text/html") || "";
+        setTimeout(() => {
+          const raw = ta.value || htmlClip || "";
+          if (raw.trim().length > 20) {
+            const parsed = parseInnocorCsv(raw, "Google Sheet (udklipsholder)");
+            if (parsed.seriesLength > 0) {
+              modal?.classList.add("hidden");
+              applyParsedInnocor(parsed);
+            }
+          }
+        }, 50);
+      };
+    }
+  });
+
+  // Auto-detect steps button (uses contiguous 1-minute ramp slicer on Max-Ramp tests, and pause-detector on step tests!)
+  document.getElementById("autoDetectStepsBtn")?.addEventListener("click", () => {
+    if (!test.innocor) return;
+    if (test.protocolType === "vo2_max") {
+      const rampSlices = autoSliceContinuousRampIntervals(test.innocor);
+      if (!rampSlices.length) return alert("For få målinger i Innocor-serien til automatisk minut-opdeling.");
+      const baseSpd = test.steps?.[0]?.intensity ?? (test.modality === "cycling" ? 300 : 13.5);
+      test.steps = rampSlices.map((rs, idx) => {
+        const prev = test.steps?.[idx];
+        const inten = prev?.intensity ?? baseSpd;
+        return {
+          id: prev?.id || `s_${Date.now()}_${idx}`,
+          name: rs.name,
+          startTime: rs.fromMmSs,
+          endTime: rs.toMmSs,
+          intensity: inten,
+          lactate: null,
+          hr: rs.hrAvg ?? prev?.hr ?? null,
+          inclineOrWkg: test.modality === "cycling" && sm.weightKg && inten ? +(inten / sm.weightKg).toFixed(2) : rs.defaultIncline,
+          fromRow: rs.fromRow,
+          toRow: rs.toRow,
+          vo2Lmin: rs.vo2Lmin,
+          vco2Lmin: rs.vco2Lmin,
+          veLmin: rs.veLmin,
+          rf: rs.rf,
+          rq: rs.rq,
+          cvVo2Pct: rs.cvVo2Pct
+        };
+      });
+      saveAndRender();
+      return;
+    }
+
+    const autoSteps = autoDetectStepIntervals(test.innocor);
+    if (!autoSteps.length) return alert("Kunne ikke finde tydelige laktatpauser automatisk — klik i stedet på grafen eller indtast sluttider.");
+    test.steps = autoSteps.map((as, idx) => {
+      const prev = test.steps?.[idx];
+      const inten = prev?.intensity ?? null;
+      return {
+        id: prev?.id || `s_${Date.now()}_${idx}`,
+        name: `Interval ${idx + 1}`,
+        startTime: as.fromMmSs,
+        endTime: as.toMmSs,
+        intensity: inten,
+        lactate: prev?.lactate ?? null,
+        hr: as.hrAvg ?? prev?.hr ?? null,
+        inclineOrWkg: test.modality === "cycling" && sm.weightKg && inten ? +(inten / sm.weightKg).toFixed(2) : (prev?.inclineOrWkg ?? test.fixedInclinePct ?? 0),
+        fromRow: as.fromRow,
+        toRow: as.toRow,
+        vo2Lmin: as.vo2Lmin,
+        vco2Lmin: as.vco2Lmin,
+        veLmin: as.veLmin,
+        rf: as.rf,
+        rq: as.rq,
+        cvVo2Pct: as.cvVo2Pct
+      };
+    });
+    saveAndRender();
+  });
+
+  document.getElementById("autoPeakVo2Btn")?.addEventListener("click", () => {
+    if (!test.innocor) return;
+    const pk = findPeakVo2Window(test.innocor, 3);
+    if (!pk) return;
+    const lastStep = test.steps?.[test.steps.length - 1];
+    test.maxData = {
+      intensity: test.maxData?.intensity || lastStep?.intensity || null,
+      lactate: test.maxData?.lactate || lastStep?.lactate || null,
+      hr: pk.peakSeriesHr || pk.hrAvg || test.maxData?.hr || lastStep?.hr || null,
+      fromRow: pk.fromRow,
+      toRow: pk.toRow,
+      vo2Lmin: pk.vo2Lmin,
+      vco2Lmin: pk.vco2Lmin,
+      veLmin: pk.veLmin,
+      rq: pk.peakSeriesRq || pk.rq
+    };
+    saveAndRender();
+  });
+
+  // Interactive Timeline: Drag & Drop + Edge Resize for Steps & MAX + Hover Guide + Chronological Click-to-Insert (no invented speeds!)
+  const bindTimelineInteractions = () => {
+    const tlContainer = document.getElementById("tlSvgContainer");
+    const guideText = document.getElementById("tlGuideText");
+    const guideReadout = document.getElementById("tlGuideReadout");
+    if (!tlContainer || !test.innocor?.series?.length) return;
+
+    const series = test.innocor.series;
+    const totalRows = series.length;
+
+    const clientXToSeq = (svgEl, clientX) => {
+      const rect = svgEl.getBoundingClientRect();
+      const padL = Number(svgEl.dataset.padL);
+      const padR = Number(svgEl.dataset.padR);
+      const vbWidth = Number(svgEl.dataset.width);
+      const relX = ((clientX - rect.left) / Math.max(1, rect.width)) * vbWidth;
+      const pw = vbWidth - padL - padR;
+      const clampedX = Math.max(padL, Math.min(vbWidth - padR, relX));
+      const seq = Math.round(1 + ((clampedX - padL) / Math.max(1, pw)) * (totalRows - 1));
+      return { seq: Math.max(1, Math.min(totalRows, seq)), relX, inPlot: relX >= padL && relX <= vbWidth - padR };
+    };
+
+    const syncStepDomRowLive = (step) => {
+      const tr = document.querySelector(`#dataStepsBody tr[data-sid="${step.id}"]`);
+      if (!tr) return;
+      const endInp = tr.querySelector(".s-end");
+      const hrInp = tr.querySelector(".s-hr");
+      const r1Inp = tr.querySelector(".s-r1");
+      const r2Inp = tr.querySelector(".s-r2");
+      const vo2Inp = tr.querySelector(".s-vo2");
+      const veInp = tr.querySelector(".s-ve");
+      const vco2Cell = tr.querySelector(".s-vco2-cell");
+      const rqCell = tr.querySelector(".s-rq-cell");
+      const cvCell = tr.querySelector(".s-cv-cell");
+      const econCell = tr.querySelector(".s-econ-cell");
+
+      if (endInp) endInp.value = step.endTime || "";
+      if (r1Inp) r1Inp.value = step.fromRow ?? "";
+      if (r2Inp) r2Inp.value = step.toRow ?? "";
+      if (hrInp && step.hr) hrInp.value = step.hr;
+      if (vo2Inp && typeof step.vo2Lmin === "number") vo2Inp.value = step.vo2Lmin.toFixed(2);
+      if (veInp && typeof step.veLmin === "number") veInp.value = step.veLmin.toFixed(1);
+      if (vco2Cell) vco2Cell.textContent = typeof step.vco2Lmin === "number" ? step.vco2Lmin.toFixed(2) : "–";
+      if (rqCell) rqCell.textContent = typeof step.rq === "number" ? step.rq.toFixed(2) : "–";
+      if (cvCell) {
+        const cnt = (Number(step.toRow) || 0) - (Number(step.fromRow) || 0) + 1;
+        const isPlat = !isPureMax && cnt >= 6 && typeof step.cvVo2Pct === "number" && step.cvVo2Pct <= 5.0;
+        cvCell.innerHTML = typeof step.cvVo2Pct === "number"
+          ? (isPlat ? `<span class="plateau-pill">✓ Plateau (${step.cvVo2Pct.toFixed(1)}%)</span>` : `<span class="badge ${step.cvVo2Pct <= 5 ? "badge-success" : "badge-warning"}">${step.cvVo2Pct.toFixed(1)}%</span>`)
+          : "–";
+      }
+      if (econCell) {
+        const wKg = Number(sm.weightKg) || 75;
+        const inten = Number(step.intensity);
+        if (!isCycling && typeof step.vo2Lmin === "number" && inten > 0 && wKg > 0) {
+          const econ = ((step.vo2Lmin * 1000) / wKg) * (60 / inten);
+          econCell.textContent = econ.toFixed(0);
+        }
+      }
+    };
+
+    const syncMaxDomRowLive = (mxObj) => {
+      const r1Inp = document.getElementById("mxR1");
+      const r2Inp = document.getElementById("mxR2");
+      const vo2Inp = document.getElementById("mxVo2");
+      const veInp = document.getElementById("mxVe");
+      const hrInp = document.getElementById("mxHr");
+      const vco2Cell = document.getElementById("mxVco2Cell");
+      const rqCell = document.getElementById("mxRqCell");
+      if (r1Inp) r1Inp.value = mxObj.fromRow ?? "";
+      if (r2Inp) r2Inp.value = mxObj.toRow ?? "";
+      if (vo2Inp && typeof mxObj.vo2Lmin === "number") vo2Inp.value = mxObj.vo2Lmin.toFixed(2);
+      if (veInp && typeof mxObj.veLmin === "number") veInp.value = mxObj.veLmin.toFixed(1);
+      if (hrInp && mxObj.hr) hrInp.value = mxObj.hr;
+      if (vco2Cell) vco2Cell.textContent = typeof mxObj.vco2Lmin === "number" ? mxObj.vco2Lmin.toFixed(2) : "–";
+      if (rqCell) rqCell.textContent = typeof mxObj.rq === "number" ? mxObj.rq.toFixed(2) : "–";
+    };
+
+    let dragState = null;
+
+    tlContainer.addEventListener("pointerdown", (e) => {
+      const svgEl = document.getElementById("innocorTimelineSvg");
+      if (!svgEl) return;
+      const kind = e.target.dataset?.dragKind;
+      if (!kind) return;
+
+      const { seq, inPlot } = clientXToSeq(svgEl, e.clientX);
+
+      if (kind === "bg") {
+        if (!inPlot) return;
+        // Track potential click on empty background to insert a new step in chronological order
+        dragState = { kind: "bg-click", startClientX: e.clientX, startSeq: seq, moved: false };
+        return;
+      }
+
+      e.preventDefault();
+      try { tlContainer.setPointerCapture(e.pointerId); } catch {}
+
+      if (kind.startsWith("step-")) {
+        const stepId = e.target.dataset.stepId;
+        const step = test.steps.find((s) => s.id === stepId);
+        if (!step) return;
+        dragState = {
+          kind,
+          step,
+          pointerId: e.pointerId,
+          startSeq: seq,
+          origFrom: Number(step.fromRow) || seq,
+          origTo: Number(step.toRow) || seq,
+          moved: false
+        };
+      } else if (kind.startsWith("max-")) {
+        if (!test.maxData) test.maxData = {};
+        dragState = {
+          kind,
+          pointerId: e.pointerId,
+          startSeq: seq,
+          origFrom: Number(test.maxData.fromRow) || seq,
+          origTo: Number(test.maxData.toRow) || seq,
+          moved: false
+        };
+      }
+    });
+
+    tlContainer.addEventListener("pointermove", (e) => {
+      const svgEl = document.getElementById("innocorTimelineSvg");
+      if (!svgEl) return;
+      const { seq, relX, inPlot } = clientXToSeq(svgEl, e.clientX);
+
+      // Update hover crosshair when not dragging
+      if (!dragState) {
+        const hoverLine = document.getElementById("tlHoverLine");
+        if (hoverLine) {
+          if (inPlot) {
+            hoverLine.setAttribute("x1", relX.toFixed(1));
+            hoverLine.setAttribute("x2", relX.toFixed(1));
+            hoverLine.style.display = "block";
+          } else {
+            hoverLine.style.display = "none";
+          }
+        }
+        if (inPlot && guideReadout) {
+          const pt = series[seq - 1];
+          if (pt) {
+            guideReadout.textContent = `Tid ${pt.mmss} (#${pt.seqRow}) · VO2: ${pt.vo2Lmin ? pt.vo2Lmin.toFixed(2) + " L/min" : "–"}${pt.hr ? " · Puls: " + Math.round(pt.hr) + " bpm" : ""}`;
+          }
+        }
+        return;
+      }
+
+      if (dragState.kind === "bg-click") {
+        if (Math.abs(e.clientX - dragState.startClientX) > 6) dragState.moved = true;
+        return;
+      }
+
+      const delta = seq - dragState.startSeq;
+      if (delta !== 0) dragState.moved = true;
+
+      if (dragState.kind.startsWith("step-")) {
+        const st = dragState.step;
+        const winLen = Math.max(1, dragState.origTo - dragState.origFrom);
+        let newFrom = dragState.origFrom;
+        let newTo = dragState.origTo;
+
+        if (dragState.kind === "step-move") {
+          newFrom = Math.max(1, Math.min(totalRows - winLen, dragState.origFrom + delta));
+          newTo = newFrom + winLen;
+        } else if (dragState.kind === "step-left") {
+          newFrom = Math.max(1, Math.min(dragState.origTo - 1, dragState.origFrom + delta));
+        } else if (dragState.kind === "step-right") {
+          newTo = Math.min(totalRows, Math.max(dragState.origFrom + 1, dragState.origTo + delta));
+        }
+
+        const ex = extractStepAveragesFromInnocor(test.innocor, newFrom, newTo);
+        if (ex) {
+          st.fromRow = newFrom;
+          st.toRow = newTo;
+          st.startTime = ex.fromMmSs;
+          st.endTime = ex.toMmSs;
+          st.vo2Lmin = ex.vo2Lmin;
+          st.vco2Lmin = ex.vco2Lmin;
+          st.veLmin = ex.veLmin;
+          st.rf = ex.rf;
+          st.rq = ex.rq;
+          st.cvVo2Pct = ex.cvVo2Pct;
+          if (ex.hrAvg) st.hr = ex.hrAvg;
+
+          // Re-render SVG + update table row live!
+          tlContainer.innerHTML = svgInnocorTimeline(test.innocor, test.steps, test.maxData, { isPureMaxTest: isPureMax, modality: test.modality });
+          syncStepDomRowLive(st);
+
+          if (guideText && guideReadout) {
+            const cvOk = typeof ex.cvVo2Pct === "number" && ex.cvVo2Pct <= 5.0;
+            const durSec = ex.sampleCount * 10;
+            guideText.innerHTML = cvOk
+              ? `✅ <strong>${esc(st.name)} (${durSec}s før pause):</strong> Godt steady-state plateau (CV ${ex.cvVo2Pct.toFixed(1)}% ≤ 5%).`
+              : `⚠️ <strong>${esc(st.name)} (${durSec}s):</strong> Høj variation i VO2 (CV ${ex.cvVo2Pct ? ex.cvVo2Pct.toFixed(1) : "–"}% > 5%) — skub vinduet lidt væk fra pause/opstart.`;
+            guideReadout.textContent = `${ex.fromMmSs}–${ex.toMmSs} (#${newFrom}–${newTo}) · VO2: ${ex.vo2Lmin ? ex.vo2Lmin.toFixed(2) + " L" : "–"}${ex.hrAvg ? " · Puls: " + ex.hrAvg + " bpm" : ""}`;
+          }
+        }
+      } else if (dragState.kind.startsWith("max-")) {
+        const winLen = Math.max(1, dragState.origTo - dragState.origFrom);
+        let newFrom = dragState.origFrom;
+        let newTo = dragState.origTo;
+
+        if (dragState.kind === "max-move") {
+          newFrom = Math.max(1, Math.min(totalRows - winLen, dragState.origFrom + delta));
+          newTo = newFrom + winLen;
+        } else if (dragState.kind === "max-left") {
+          newFrom = Math.max(1, Math.min(dragState.origTo - 1, dragState.origFrom + delta));
+        } else if (dragState.kind === "max-right") {
+          newTo = Math.min(totalRows, Math.max(dragState.origFrom + 1, dragState.origTo + delta));
+        }
+
+        const ex = extractStepAveragesFromInnocor(test.innocor, newFrom, newTo);
+        if (ex) {
+          test.maxData = {
+            ...test.maxData,
+            fromRow: newFrom,
+            toRow: newTo,
+            vo2Lmin: ex.vo2Lmin,
+            vco2Lmin: ex.vco2Lmin,
+            veLmin: ex.veLmin,
+            rq: ex.rq,
+            hr: ex.hrAvg || test.maxData?.hr || null
+          };
+          tlContainer.innerHTML = svgInnocorTimeline(test.innocor, test.steps, test.maxData, { isPureMaxTest: isPureMax, modality: test.modality });
+          syncMaxDomRowLive(test.maxData);
+
+          if (guideText && guideReadout) {
+            const durSec = ex.sampleCount * 10;
+            const wKg = Number(sm.weightKg) || 75;
+            const kond = ex.vo2Lmin && wKg ? ((ex.vo2Lmin * 1000) / wKg).toFixed(1) : "–";
+            guideText.innerHTML = `🔥 <strong>MAX-vindue (${durSec}s):</strong> Skub hen på kurvens højeste top (typisk 3 målinger = 30 sek).`;
+            guideReadout.textContent = `${ex.fromMmSs}–${ex.toMmSs} (#${newFrom}–${newTo}) · VO2max: ${ex.vo2Lmin ? ex.vo2Lmin.toFixed(2) + " L/min" : "–"} (${kond} ml/kg/min)`;
+          }
+        }
+      }
+    });
+
+    const finishPointer = (e) => {
+      if (!dragState) return;
+      const st = dragState;
+      dragState = null;
+
+      if (st.kind === "bg-click" && !st.moved) {
+        // Insert new 60-sec step at clickedSeq IN CHRONOLOGICAL ORDER, with BLANK intensity (never invent fake speeds!)
+        const toSeq = st.startSeq;
+        const fromSeq = Math.max(1, toSeq - 5);
+        const ex = extractStepAveragesFromInnocor(test.innocor, fromSeq, toSeq);
+        if (!ex) return;
+
+        const newId = `s_${Date.now()}`;
+        const newStep = {
+          id: newId,
+          name: "Interval",
+          startTime: ex.fromMmSs,
+          endTime: ex.toMmSs,
+          intensity: null, // User enters actual speed/watt — no made-up numbers!
+          lactate: null,
+          hr: ex.hrAvg,
+          inclineOrWkg: 0,
+          fromRow: fromSeq,
+          toRow: toSeq,
+          vo2Lmin: ex.vo2Lmin,
+          vco2Lmin: ex.vco2Lmin,
+          veLmin: ex.veLmin,
+          rf: ex.rf,
+          rq: ex.rq,
+          cvVo2Pct: ex.cvVo2Pct
+        };
+
+        test.steps.push(newStep);
+        // Sort steps chronologically by fromRow (keeping any unmapped manual rows in relative order at end)
+        test.steps.sort((a, b) => {
+          const ra = Number(a.fromRow) || 999999;
+          const rb = Number(b.fromRow) || 999999;
+          return ra - rb;
+        });
+        // Renumber generic "Interval" / "Interval X" names cleanly in chronological order
+        test.steps.forEach((s, idx) => {
+          if (!s.name || /^Interval(\s+\d+)?$/i.test(s.name.trim())) {
+            s.name = `Interval ${idx + 1}`;
+          }
+        });
+
+        onSave();
+        onRefreshHeader();
+        renderDataPage({ athlete, test, labSettings, onUpdateLabEquipment, onSave, onRefreshHeader, onOpenRawInnocor, onOpenNewTestModal });
+
+        // Focus & highlight the blank intensity input on the newly inserted step so user is guided right to typing km/t or Watt!
+        setTimeout(() => {
+          const tr = document.querySelector(`#dataStepsBody tr[data-sid="${newId}"]`);
+          const intInp = tr?.querySelector(".s-int");
+          if (intInp) {
+            intInp.focus();
+            intInp.style.outline = "2px solid #0f5c8a";
+            intInp.style.backgroundColor = "#eef7ff";
+          }
+          const gTxt = document.getElementById("tlGuideText");
+          if (gTxt) {
+            gTxt.innerHTML = `✨ <strong>Nyt trin indsat kronologisk (${ex.fromMmSs}–${ex.toMmSs}):</strong> Indtast nu hastighed/watt i det markerede felt nedenfor (træk i boksen for at finjustere).`;
+          }
+        }, 30);
+        return;
+      }
+
+      if (st.moved) {
+        // Keep chronological order if user dragged a step past another step!
+        if (st.kind.startsWith("step-")) {
+          test.steps.sort((a, b) => (Number(a.fromRow) || 999999) - (Number(b.fromRow) || 999999));
+          test.steps.forEach((s, idx) => {
+            if (!s.name || /^Interval(\s+\d+)?$/i.test(s.name.trim())) {
+              s.name = `Interval ${idx + 1}`;
+            }
+          });
+        }
+        saveAndRender();
+      }
+    };
+
+    tlContainer.addEventListener("pointerup", finishPointer);
+    tlContainer.addEventListener("pointercancel", () => { dragState = null; });
+    tlContainer.addEventListener("pointerleave", () => {
+      if (!dragState) {
+        const hoverLine = document.getElementById("tlHoverLine");
+        if (hoverLine) hoverLine.style.display = "none";
+      }
+    });
+  };
+
+  bindTimelineInteractions();
+
+  document.getElementById("viewRawInnocorBtn")?.addEventListener("click", onOpenRawInnocor);
+  document.getElementById("topRawBtn")?.addEventListener("click", onOpenRawInnocor);
+
+  const applyParsedStepsResult = (res, fallbackTargetField = "lactate", startRowIdx = 0) => {
+    if (!res) return false;
+
+    if (res.mode === "single_column") {
+      const fieldToSet = res.targetField || fallbackTargetField;
+      res.values.forEach((val, offset) => {
+        const idx = startRowIdx + offset;
+        if (!test.steps[idx]) {
+          test.steps.push({
+            id: `s_${Date.now()}_${idx}`,
+            name: `Interval ${idx + 1}`,
+            startTime: "",
+            endTime: "",
+            intensity: null,
+            lactate: null,
+            hr: null,
+            inclineOrWkg: 0,
+            fromRow: null,
+            toRow: null,
+            vo2Lmin: null,
+            vco2Lmin: null,
+            veLmin: null,
+            rf: null,
+            rq: null,
+            cvVo2Pct: null
+          });
+        }
+        test.steps[idx][fieldToSet] = val;
+        if (fieldToSet === "intensity" && isCycling && val && sm.weightKg) {
+          test.steps[idx].inclineOrWkg = +(val / sm.weightKg).toFixed(2);
+        }
+      });
+    } else if (res.mode === "table") {
+      // Merge into existing steps WITHOUT wiping out Innocor row ranges / VO2 / HR unless new values were provided!
+      const maxLen = Math.max(res.steps.length, test.steps?.length || 0);
+      const merged = [];
+      for (let idx = 0; idx < maxLen; idx++) {
+        const ps = res.steps[idx];
+        const prev = test.steps?.[idx];
+        if (!ps && prev) {
+          merged.push(prev);
+          continue;
+        }
+        const pastedEnd = (ps.endTime && String(ps.endTime).trim()) ? String(ps.endTime).trim() : "";
+        let nextFromRow = pastedEnd ? null : (prev?.fromRow ?? null);
+        let nextToRow = pastedEnd ? null : (prev?.toRow ?? null);
+        let nextStartTime = prev?.startTime || "";
+        let nextVo2 = ps.vo2Lmin ?? prev?.vo2Lmin ?? null;
+        let nextVco2 = ps.vco2Lmin ?? prev?.vco2Lmin ?? null;
+        let nextVe = ps.veLmin ?? prev?.veLmin ?? null;
+        let nextRf = prev?.rf ?? null;
+        let nextRq = ps.rq ?? prev?.rq ?? null;
+        let nextCv = prev?.cvVo2Pct ?? null;
+        let nextHr = ps.hr ?? prev?.hr ?? null;
+
+        if (pastedEnd && test.innocor?.series?.length && !prev?.isIncomplete) {
+          const rr = findRowRangeByEndTime(test.innocor, pastedEnd, 6);
+          if (rr) {
+            nextFromRow = rr.fromRow;
+            nextToRow = rr.toRow;
+            const ex = extractStepAveragesFromInnocor(test.innocor, rr.fromRow, rr.toRow);
+            if (ex) {
+              nextStartTime = ex.fromMmSs || nextStartTime;
+              nextVo2 = ex.vo2Lmin ?? nextVo2;
+              nextVco2 = ex.vco2Lmin ?? nextVco2;
+              nextVe = ex.veLmin ?? nextVe;
+              nextRf = ex.rf ?? nextRf;
+              nextRq = ex.rq ?? nextRq;
+              nextCv = ex.cvVo2Pct ?? nextCv;
+              if (nextHr === null && ex.hrAvg) nextHr = ex.hrAvg;
+            }
+          }
+        }
+
+        merged.push({
+          id: prev?.id || `s_${Date.now()}_${idx}`,
+          name: ps.name || prev?.name || `Interval ${idx + 1}`,
+          startTime: nextStartTime,
+          endTime: pastedEnd || (prev?.endTime || ""),
+          intensity: ps.intensity ?? prev?.intensity ?? null,
+          lactate: ps.lactate ?? prev?.lactate ?? null,
+          hr: nextHr,
+          inclineOrWkg: ps.inclineOrWkg ?? prev?.inclineOrWkg ?? 0,
+          fromRow: nextFromRow,
+          toRow: nextToRow,
+          vo2Lmin: nextVo2,
+          vco2Lmin: nextVco2,
+          veLmin: nextVe,
+          rf: nextRf,
+          rq: nextRq,
+          cvVo2Pct: nextCv
+        });
+      }
+      test.steps = merged;
+      if (res.maxData) {
+        test.maxData = { ...test.maxData, ...Object.fromEntries(Object.entries(res.maxData).filter(([k, v]) => v !== null && k !== "name")) };
+      }
+    }
+    saveAndRender();
+    return true;
+  };
+
+  // Open explicit modal with empty textarea & live preview (never read clipboard silently behind user's back!)
+  document.getElementById("pasteOldStepsBtn")?.addEventListener("click", () => {
+    const modal = document.getElementById("pasteStepsModal");
+    const ta = document.getElementById("pasteStepsTextarea");
+    const modeSel = document.getElementById("pasteStepsModeSelect");
+    const previewBox = document.getElementById("pasteStepsPreviewBox");
+    const confirmBtn = document.getElementById("confirmPasteStepsBtn");
+    const closeBtn = document.getElementById("closePasteStepsModalBtn");
+    const cancelBtn = document.getElementById("cancelPasteStepsBtn");
+
+    if (!modal || !ta) return;
+    ta.value = "";
+    if (modeSel) modeSel.value = "auto";
+    if (previewBox) {
+      previewBox.innerHTML = `<span class="help-text">Sæt dine kopierede tal ind i tekstboksen ovenfor (<code>Ctrl+V</code>) — så ser du her præcis, hvordan de bliver sat ind, før du trykker Gem.</span>`;
+    }
+    modal.classList.remove("hidden");
+    setTimeout(() => ta.focus(), 40);
+
+    const updatePreview = () => {
+      if (!previewBox) return;
+      const raw = ta.value || "";
+      if (!raw.trim()) {
+        previewBox.innerHTML = `<span class="help-text">Sæt dine kopierede tal ind i tekstboksen ovenfor (<code>Ctrl+V</code>).</span>`;
+        return;
+      }
+      const chosenMode = modeSel?.value || "auto";
+      const res = parsePastedStepsFromOldSheet(raw, test.steps, test.modality, sm.weightKg || 75, chosenMode);
+      if (!res) {
+        previewBox.innerHTML = `<span style="color:#b91c1c;font-weight:600;">Kunne ikke finde gyldige tal i det indsatte.</span>`;
+        return;
+      }
+
+      if (res.mode === "single_column") {
+        const colLbl = res.targetField === "intensity" ? `Intensitet (${unit})` : "Laktat (mmol/L)";
+        const keepNote = res.targetField === "intensity" ? "bevarer dine laktat-, puls- og VO2-tal" : "bevarer dine intensitets-, puls- og VO2-tal";
+        previewBox.innerHTML = `
+          <div style="margin-bottom:6px;color:#0f5c8a;"><strong>Forhåndsvisning:</strong> Opdaterer <strong>${res.values.length} trin</strong> i kolonnen <strong>${colLbl}</strong> (${keepNote}):</div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            ${res.values.map((v, i) => `<span class="badge badge-neutral">Trin ${i + 1}: <strong>${v}</strong></span>`).join("")}
+          </div>
+        `;
+      } else {
+        previewBox.innerHTML = `
+          <div style="margin-bottom:6px;color:#0f5c8a;"><strong>Forhåndsvisning (${res.steps.length} trin fundet — eksisterende Innocor-VO2/rækker bevares):</strong></div>
+          <div class="table-responsive" style="max-height:160px;">
+            <table class="data-table">
+              <thead><tr><th>Trin</th><th>Sluttid</th><th>Intensitet (${unit})</th>${showPerStepLactateCol ? `<th>Laktat (mM)</th>` : ""}<th>Puls</th><th>VO2</th></tr></thead>
+              <tbody>
+                ${res.steps.map((s, i) => {
+                  const prev = test.steps?.[i];
+                  const shownEnd = s.endTime || prev?.endTime || "–";
+                  return `<tr>
+                    <td>${esc(s.name || prev?.name || `Interval ${i + 1}`)}</td>
+                    <td class="mono"><strong>${esc(shownEnd)}</strong></td>
+                    <td><strong>${s.intensity ?? prev?.intensity ?? "–"}</strong></td>
+                    <td><strong>${s.lactate ?? prev?.lactate ?? "–"}</strong></td>
+                    <td>${s.hr ?? prev?.hr ?? "–"}</td>
+                    <td>${s.vo2Lmin ? s.vo2Lmin.toFixed(2) : (prev?.vo2Lmin ? prev.vo2Lmin.toFixed(2) + " (bevares)" : "–")}</td>
+                  </tr>`;
+                }).join("")}
+              </tbody>
+            </table>
+          </div>
+        `;
+      }
+    };
+
+    ta.oninput = updatePreview;
+    if (modeSel) modeSel.onchange = updatePreview;
+
+    const closeModal = () => modal.classList.add("hidden");
+    if (closeBtn) closeBtn.onclick = closeModal;
+    if (cancelBtn) cancelBtn.onclick = closeModal;
+
+    if (confirmBtn) {
+      confirmBtn.onclick = () => {
+        const raw = ta.value || "";
+        if (!raw.trim()) return alert("Sæt først tallene ind i tekstboksen med Ctrl+V.");
+        const chosenMode = modeSel?.value || "auto";
+        const res = parsePastedStepsFromOldSheet(raw, test.steps, test.modality, sm.weightKg || 75, chosenMode);
+        if (!res) return alert("Kunne ikke genkende tal i det indsatte.");
+        modal.classList.add("hidden");
+        applyParsedStepsResult(res, "lactate", 0);
+      };
+    }
+  });
+
+  // Direct Ctrl+V inside any cell of the step table (e.g. clicking row 1 Lactate input and pressing Ctrl+V with a column of numbers from Excel!)
+  document.getElementById("dataStepsBody")?.addEventListener("paste", (e) => {
+    const clip = e.clipboardData?.getData("text/plain") || "";
+    if (!clip.includes("\n") && !clip.includes("\t")) return;
+    e.preventDefault();
+    const tr = e.target.closest("tr");
+    const allTrs = Array.from(document.querySelectorAll("#dataStepsBody tr"));
+    const rowIdx = Math.max(0, allTrs.indexOf(tr));
+    const cls = e.target.className || "";
+    const forcedMode = cls.includes("s-int") ? "intensity_only" : cls.includes("s-hr") ? (clip.includes("\t") ? "auto" : "hr_only") : cls.includes("s-lac") ? (clip.includes("\t") ? "auto" : "lactate_only") : "auto";
+    const field = cls.includes("s-int") ? "intensity" : cls.includes("s-hr") ? "hr" : cls.includes("s-vo2") ? "vo2Lmin" : "lactate";
+    const res = parsePastedStepsFromOldSheet(clip, test.steps, test.modality, sm.weightKg || 75, forcedMode);
+    if (!res) return alert("Kunne ikke genkende trindata i udklipsholderen.");
+    applyParsedStepsResult(res, field, rowIdx);
+  });
+
+  document.getElementById("markLastIncompleteBtn")?.addEventListener("click", () => {
+    if (!test.steps?.length) return;
+    const last = test.steps[test.steps.length - 1];
+    const nextInc = !last.isIncomplete;
+    last.isIncomplete = nextInc;
+    if (nextInc) {
+      last.vo2Lmin = null;
+      last.vco2Lmin = null;
+      last.veLmin = null;
+      last.rq = null;
+      last.rf = null;
+      last.cvVo2Pct = null;
+      last.fromRow = null;
+      last.toRow = null;
+    }
+    saveAndRender();
+  });
+
+  document.getElementById("addStepBtn")?.addEventListener("click", () => {
+    const nextIdx = (test.steps?.length || 0) + 1;
+    test.steps.push({
+      id: `s_${Date.now()}`,
+      name: `Interval ${nextIdx}`,
+      startTime: "",
+      endTime: "",
+      intensity: null,
+      lactate: null,
+      hr: null,
+      inclineOrWkg: isCycling ? 0 : (test.fixedInclinePct ?? 0),
+      fromRow: null,
+      toRow: null,
+      vo2Lmin: null,
+      vco2Lmin: null,
+      veLmin: null,
+      rf: null,
+      rq: null,
+      cvVo2Pct: null
+    });
+    saveAndRender();
+  });
+
+  document.getElementById("recalcInnocorStepsBtn")?.addEventListener("click", () => {
+    if (!test.innocor?.series?.length) return alert("Upload først en Innocor CSV-fil med tidsserie.");
+    for (const s of test.steps || []) {
+      if ((!s.fromRow || !s.toRow) && s.endTime) {
+        const rr = findRowRangeByEndTime(test.innocor, s.endTime, 6);
+        if (rr) { s.fromRow = rr.fromRow; s.toRow = rr.toRow; }
+      }
+      const ex = extractStepAveragesFromInnocor(test.innocor, s.fromRow, s.toRow);
+      if (ex) {
+        s.startTime = ex.fromMmSs;
+        s.endTime = ex.toMmSs;
+        s.vo2Lmin = ex.vo2Lmin;
+        s.vco2Lmin = ex.vco2Lmin;
+        s.veLmin = ex.veLmin;
+        s.rf = ex.rf;
+        s.rq = ex.rq;
+        s.cvVo2Pct = ex.cvVo2Pct;
+        if (ex.hrAvg && !s.hr) s.hr = ex.hrAvg;
+      }
+    }
+    saveAndRender();
+  });
+
+  // Bind step table inputs
+  const tbody = document.getElementById("dataStepsBody");
+  tbody?.querySelectorAll("tr").forEach((tr) => {
+    const step = test.steps.find((x) => x.id === tr.dataset.sid);
+    if (!step) return;
+
+    const syncRow = (autoLookupTime = false) => {
+      step.name = tr.querySelector(".s-name").value;
+      step.endTime = tr.querySelector(".s-end").value;
+      step.intensity = numOrNull(tr.querySelector(".s-int").value);
+      const lacEl = tr.querySelector(".s-lac");
+      if (lacEl) step.lactate = numOrNull(lacEl.value);
+      step.hr = numOrNull(tr.querySelector(".s-hr").value);
+      const incEl = tr.querySelector(".s-inc");
+      step.inclineOrWkg = incEl ? numOrNull(incEl.value) : (test.fixedInclinePct ?? 0);
+      step.fromRow = intOrNull(tr.querySelector(".s-r1").value);
+      step.toRow = intOrNull(tr.querySelector(".s-r2").value);
+      step.vo2Lmin = numOrNull(tr.querySelector(".s-vo2").value);
+      step.veLmin = numOrNull(tr.querySelector(".s-ve").value);
+
+      if (isCycling && step.intensity && sm.weightKg) {
+        step.inclineOrWkg = +(step.intensity / sm.weightKg).toFixed(2);
+      }
+
+      if (autoLookupTime && test.innocor?.series?.length && step.endTime) {
+        const typedEnd = String(step.endTime).trim();
+        const rr = findRowRangeByEndTime(test.innocor, typedEnd, 6);
+        if (rr) {
+          step.fromRow = rr.fromRow;
+          step.toRow = rr.toRow;
+          const ex = extractStepAveragesFromInnocor(test.innocor, rr.fromRow, rr.toRow);
+          if (ex) {
+            step.startTime = ex.fromMmSs;
+            step.endTime = typedEnd;
+            step.vo2Lmin = ex.vo2Lmin;
+            step.vco2Lmin = ex.vco2Lmin;
+            step.veLmin = ex.veLmin;
+            step.rf = ex.rf;
+            step.rq = ex.rq;
+            step.cvVo2Pct = ex.cvVo2Pct;
+            if (ex.hrAvg && !step.hr) step.hr = ex.hrAvg;
+          }
+        }
+      }
+      saveAndRender();
+    };
+
+    tr.querySelector(".s-end")?.addEventListener("change", () => syncRow(true));
+    tr.querySelectorAll("input:not(.s-end)").forEach((inp) => inp.addEventListener("change", () => syncRow(false)));
+
+    tr.querySelector(".s-fetch")?.addEventListener("click", () => {
+      syncRow(false);
+      if (!test.innocor?.series?.length) return alert("Ingen Innocor tidsserie på denne test.");
+      const ex = extractStepAveragesFromInnocor(test.innocor, step.fromRow, step.toRow);
+      if (!ex) return alert("Angiv gyldige Fra # og Til # rækker (eller skriv sluttid mm:ss).");
+      Object.assign(step, {
+        startTime: ex.fromMmSs,
+        endTime: ex.toMmSs,
+        vo2Lmin: ex.vo2Lmin,
+        vco2Lmin: ex.vco2Lmin,
+        veLmin: ex.veLmin,
+        rf: ex.rf,
+        rq: ex.rq,
+        cvVo2Pct: ex.cvVo2Pct,
+        hr: ex.hrAvg || step.hr
+      });
+      saveAndRender();
+    });
+
+    const toggleStepIncomplete = (st) => {
+      if (!st) return;
+      const nextInc = !st.isIncomplete;
+      st.isIncomplete = nextInc;
+      if (nextInc) {
+        st.vo2Lmin = null;
+        st.vco2Lmin = null;
+        st.veLmin = null;
+        st.rq = null;
+        st.rf = null;
+        st.cvVo2Pct = null;
+        st.fromRow = null;
+        st.toRow = null;
+      } else if (st.endTime && test.innocor?.series?.length) {
+        const rng = findRowRangeByEndTime(test.innocor, st.endTime, 6);
+        if (rng) {
+          st.fromRow = rng.fromRow;
+          st.toRow = rng.toRow;
+          const ex = extractStepAveragesFromInnocor(test.innocor, rng.fromRow, rng.toRow);
+          if (ex) {
+            st.vo2Lmin = ex.vo2Lmin;
+            st.vco2Lmin = ex.vco2Lmin;
+            st.veLmin = ex.veLmin;
+            st.rf = ex.rf;
+            st.rq = ex.rq;
+            st.cvVo2Pct = ex.cvVo2Pct;
+          }
+        }
+      }
+    };
+
+    tr.querySelector(".s-inc-btn")?.addEventListener("click", () => {
+      toggleStepIncomplete(step);
+      saveAndRender();
+    });
+
+    tr.querySelector(".s-del")?.addEventListener("click", () => {
+      test.steps = test.steps.filter((x) => x.id !== step.id);
+      saveAndRender();
+    });
+  });
+
+  // Max row bindings
+  const syncMax = () => {
+    test.maxData = {
+      ...test.maxData,
+      intensity: numOrNull(document.getElementById("mxInt")?.value),
+      lactate: numOrNull((document.getElementById("mxLac") || document.getElementById("mxLacTop"))?.value),
+      hr: numOrNull(document.getElementById("mxHr")?.value),
+      fromRow: intOrNull(document.getElementById("mxR1")?.value),
+      toRow: intOrNull(document.getElementById("mxR2")?.value),
+      vo2Lmin: numOrNull(document.getElementById("mxVo2")?.value),
+      veLmin: numOrNull(document.getElementById("mxVe")?.value)
+    };
+    saveAndRender();
+  };
+  ["mxInt", "mxLac", "mxLacTop", "mxHr", "mxR1", "mxR2", "mxVo2", "mxVe"].forEach((id) => {
+    document.getElementById(id)?.addEventListener("change", syncMax);
+  });
+
+  document.getElementById("fetchMaxRowBtn")?.addEventListener("click", () => {
+    const r1 = intOrNull(document.getElementById("mxR1")?.value);
+    const r2 = intOrNull(document.getElementById("mxR2")?.value);
+    const ex = extractStepAveragesFromInnocor(test.innocor, r1, r2);
+    if (!ex) return alert("Angiv gyldige Fra # og Til # for max-målingen.");
+    test.maxData = {
+      ...test.maxData,
+      fromRow: r1,
+      toRow: r2,
+      vo2Lmin: ex.vo2Lmin,
+      vco2Lmin: ex.vco2Lmin,
+      veLmin: ex.veLmin,
+      rq: ex.rq,
+      hr: ex.hrAvg || test.maxData?.hr
+    };
+    saveAndRender();
+  });
+
+  // Peak watt attempts bindings
+  container.querySelectorAll(".pw-max, .pw-avg").forEach((inp) => {
+    inp.addEventListener("change", () => {
+      const i = Number(inp.dataset.pwi);
+      if (!Array.isArray(test.peakPowerAttempts)) test.peakPowerAttempts = [{}, {}];
+      if (!test.peakPowerAttempts[i]) test.peakPowerAttempts[i] = { label: `Peak Watt #${i + 1}` };
+      const maxEl = container.querySelector(`.pw-max[data-pwi="${i}"]`);
+      const avgEl = container.querySelector(`.pw-avg[data-pwi="${i}"]`);
+      test.peakPowerAttempts[i].maxWatt = numOrNull(maxEl?.value);
+      test.peakPowerAttempts[i].avgWatt = numOrNull(avgEl?.value);
+      saveAndRender();
+    });
+  });
+}
+
+function numOrNull(v) { if (v === "" || v === null || v === undefined) return null; const n = Number(String(v).replace(",", ".")); return Number.isFinite(n) ? n : null; }
+function intOrNull(v) { if (v === "" || v === null || v === undefined) return null; const n = parseInt(v, 10); return Number.isFinite(n) ? n : null; }
+function esc(s) { return String(s || "").replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;"); }
