@@ -181,12 +181,12 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
         ${showPerRowInclineCol ? `<td><input type="number" step="0.1" class="cell-input cell-input-xs s-inc" value="${s.inclineOrWkg ?? 0}" /></td>` : ""}
         <td><input type="number" min="1" step="1" class="cell-input cell-input-xs s-r1" value="${s.fromRow ?? ""}" /></td>
         <td><input type="number" min="1" step="1" class="cell-input cell-input-xs s-r2" value="${s.toRow ?? ""}" /></td>
-        <td><input type="number" step="0.01" class="cell-input s-vo2" value="${typeof s.vo2Lmin === "number" ? s.vo2Lmin.toFixed(2) : ""}" /></td>
-        <td class="mono s-vco2-cell">${typeof m.vco2Lmin === "number" ? m.vco2Lmin.toFixed(2) : "–"}</td>
+        <td><div style="display:inline-flex;align-items:center;gap:4px;"><input type="number" step="0.01" class="cell-input s-vo2 ${m.badVo2 ? "cell-input-incomplete" : ""}" title="${m.badVo2 ? esc(m.gasAnomalyReason || "⚠") : "VO2 (L/min)"}" value="${typeof s.vo2Lmin === "number" ? s.vo2Lmin.toFixed(2) : ""}" />${m.badVo2 ? `<span class="rq-cell-anomaly" title="${esc(m.gasAnomalyReason || "⚠")}">⚠</span>` : ""}</div></td>
+        <td class="mono s-vco2-cell ${m.badVco2 ? "cell-input-incomplete" : ""}" title="${m.badVco2 ? esc(m.gasAnomalyReason || "⚠") : ""}">${typeof m.vco2Lmin === "number" ? (m.badVco2 ? `<span class="rq-cell-anomaly" title="${esc(m.gasAnomalyReason || "⚠")}">⚠ ${m.vco2Lmin.toFixed(2)}</span>` : m.vco2Lmin.toFixed(2)) : "–"}</td>
         <td><input type="number" step="0.1" class="cell-input cell-input-xs s-ve" value="${typeof s.veLmin === "number" ? s.veLmin.toFixed(1) : ""}" /></td>
         <td class="mono s-rq-cell">${typeof m.rq === "number" ? (isRqBad ? `<span class="rq-cell-anomaly" title="⚠️ Uventet fald i RQ">${m.rq.toFixed(2)}</span>` : m.rq.toFixed(2)) : "–"}</td>
         <td class="s-cv-cell">${cvBadge}</td>
-        <td class="mono s-econ-cell">${typeof m.economyValue === "number" ? m.economyValue.toFixed(0) : "–"}</td>
+        <td class="mono s-econ-cell" title="${m.hasGasAnomaly ? `Udeladt fra økonomi pga. dårlig gasmåling (${esc(m.gasAnomalyReason)})` : ""}">${typeof m.economyValue === "number" ? m.economyValue.toFixed(0) : "–"}</td>
         <td>
           <div class="btn-group">
             <button type="button" class="btn btn-ghost btn-xs s-fetch" title="Genberegn fra Innocor rækker">↻</button>

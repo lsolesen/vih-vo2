@@ -146,10 +146,9 @@ function calculateCubicModDmax(pts) {
 }
 
 function interpolateXAtLactate(pts, targetLac) {
-  // Search after minimum baseline point so initial slight warm-up drop doesn't confuse crossing
   let minIdx = 0;
   for (let i = 1; i < pts.length; i++) {
-    if (pts[i].lac < pts[minIdx].lac) minIdx = i;
+    if (pts[i].lac <= pts[minIdx].lac) minIdx = i;
   }
   for (let i = minIdx; i < pts.length - 1; i++) {
     const a = pts[i], b = pts[i + 1];
@@ -192,7 +191,10 @@ export function computeLactateCalculationsTable(steps, hrReg, vo2Reg, showModDma
 
   if (pts.length < 2) return [];
 
-  const bsln = Math.min(...pts.map((p) => p.lac));
+  const earlySlice = pts.slice(0, Math.min(3, pts.length));
+  const earlyMin = Math.min(...earlySlice.map((p) => p.lac));
+  const overallMin = Math.min(...pts.map((p) => p.lac));
+  const bsln = overallMin < earlyMin ? overallMin : earlyMin;
   const hrAt = (x) => (hrReg && typeof x === "number" ? hrReg.slope * x + hrReg.intercept : null);
   const vo2At = (x) => (vo2Reg && typeof x === "number" ? vo2Reg.slope * x + vo2Reg.intercept : null);
 
@@ -297,6 +299,32 @@ function detectStepIncompleteStatus(step, idx, allSteps, isMaxTest) {
   return { isIncomplete: false, reason: "" };
 }
 
+function detectStepGasAnomaly(vo2Lmin, vco2Lmin, rq, stepIndex = 0, allSteps = []) {
+  const reasons = [];
+  if (typeof vo2Lmin === "number" && Number.isFinite(vo2Lmin) && vo2Lmin < 0.25) {
+    reasons.push(`VO2 for lav (${vo2Lmin.toFixed(2)} L/min)`);
+  }
+  if (typeof vco2Lmin === "number" && Number.isFinite(vco2Lmin) && vco2Lmin < 0.05) {
+    reasons.push(`VCO2 for lav (${vco2Lmin.toFixed(2)} L/min)`);
+  }
+  if (typeof rq === "number" && Number.isFinite(rq) && (rq < 0.65 || rq > 1.30)) {
+    reasons.push(`RQ uden for interval (${rq.toFixed(2)})`);
+  }
+  if (typeof vo2Lmin === "number" && Number.isFinite(vo2Lmin) && vo2Lmin >= 0.25 && Array.isArray(allSteps) && allSteps.length >= 3) {
+    const prevVo2 = Number(allSteps[Math.max(0, stepIndex - 1)]?.vo2Lmin);
+    const nextVo2 = Number(allSteps[Math.min(allSteps.length - 1, stepIndex + 1)]?.vo2Lmin);
+    if (stepIndex > 0 && Number.isFinite(prevVo2) && prevVo2 > 0.8 && vo2Lmin < prevVo2 * 0.45) {
+      reasons.push(`Kraftigt fald i VO2 (${vo2Lmin.toFixed(2)} L/min vs ${prevVo2.toFixed(2)} L/min)`);
+    } else if (stepIndex === 0 && Number.isFinite(nextVo2) && nextVo2 > 1.0 && vo2Lmin < nextVo2 * 0.35) {
+      reasons.push(`Urealistisk lav VO2 på 1. trin (${vo2Lmin.toFixed(2)} L/min)`);
+    }
+  }
+  return {
+    hasGasAnomaly: reasons.length > 0,
+    gasAnomalyReason: reasons.join(" · ")
+  };
+}
+
 export function analyzeTest(test, athleteProfile = {}) {
   const weightKg = Number(test.sessionMetrics?.weightKg) || 75;
   const isPureMaxTest = test.protocolType === "vo2_max";
@@ -311,18 +339,33 @@ export function analyzeTest(test, athleteProfile = {}) {
     const veLmin = typeof s.veLmin === "number" && Number.isFinite(s.veLmin) ? s.veLmin : null;
     const rf = typeof s.rf === "number" && Number.isFinite(s.rf) ? s.rf : null;
     const rq = (s.rqManual && typeof s.rq === "number" && Number.isFinite(s.rq)) ? s.rq : (vo2Lmin && vco2Lmin && vo2Lmin > 0 ? vco2Lmin / vo2Lmin : (typeof s.rq === "number" ? s.rq : null));
-    const vo2MlKgMin = vo2Lmin !== null && weightKg > 0 ? (vo2Lmin * 1000) / weightKg : null;
+    const gasAnom = detectStepGasAnomaly(vo2Lmin, vco2Lmin, rq, idx, steps);
+    const hasGasAnomaly = gasAnom.hasGasAnomaly;
+    const gasAnomalyReason = gasAnom.gasAnomalyReason;
+    const badVo2 = Boolean(
+      (typeof vo2Lmin === "number" && Number.isFinite(vo2Lmin) && vo2Lmin < 0.25) ||
+      (hasGasAnomaly && typeof vo2Lmin === "number" && Number.isFinite(vo2Lmin) && vo2Lmin < 0.5)
+    );
+    const badVco2 = Boolean(
+      (typeof vco2Lmin === "number" && Number.isFinite(vco2Lmin) && vco2Lmin < 0.05) ||
+      (hasGasAnomaly && typeof vco2Lmin === "number" && Number.isFinite(vco2Lmin) && vco2Lmin < 0.25)
+    );
+    const badRq = Boolean(typeof rq === "number" && Number.isFinite(rq) && (rq < 0.65 || rq > 1.30));
 
-    // Economy: Running economy (ml/kg/km) or Cycling Gross Efficiency (%)
+    const vo2MlKgMin = vo2Lmin !== null && weightKg > 0 ? (vo2Lmin * 1000) / weightKg : null;
+    const incInfo = detectStepIncompleteStatus(s, idx, steps, isMaxTest);
+    const stepExcludedFromEconomy = Boolean(incInfo.isIncomplete || hasGasAnomaly);
+
     let economyValue = null;
-    if (test.modality === "running") {
-      if (vo2MlKgMin !== null && intensity > 0) economyValue = vo2MlKgMin * (60 / intensity);
-    } else if (vo2Lmin !== null && intensity > 0) {
-      const kcalM = vco2Lmin !== null ? (3.869 * vo2Lmin + 1.195 * vco2Lmin) : (vo2Lmin * 4.9);
-      if (kcalM > 0) economyValue = ((intensity * 0.014333) / kcalM) * 100;
+    if (!stepExcludedFromEconomy && intensity > 0) {
+      if (test.modality === "running") {
+        if (vo2MlKgMin !== null) economyValue = vo2MlKgMin * (60 / intensity);
+      } else if (vo2Lmin !== null) {
+        const kcalM = vco2Lmin !== null ? (3.869 * vo2Lmin + 1.195 * vco2Lmin) : (vo2Lmin * 4.9);
+        if (kcalM > 0) economyValue = ((intensity * 0.014333) / kcalM) * 100;
+      }
     }
 
-    // Exact substrate & energy math from your spreadsheet (R060-R066)
     let kcalMin = null, fatKcalMin = null, choKcalMin = null, fatGMin = null, choGMin = null, veVo2 = null, veVco2 = null, exCo2 = null;
     if (vo2Lmin !== null && rq !== null) {
       const vco2Est = vco2Lmin !== null ? vco2Lmin : vo2Lmin * rq;
@@ -338,11 +381,15 @@ export function analyzeTest(test, athleteProfile = {}) {
       if (vco2Est > 0 && vo2Lmin > 0) exCo2 = (vco2Est * vco2Est) / vo2Lmin - vco2Est;
     }
 
-    const incInfo = detectStepIncompleteStatus(s, idx, steps, isMaxTest);
     return {
       ...s,
       isIncomplete: incInfo.isIncomplete,
       incompleteReason: incInfo.reason,
+      hasGasAnomaly,
+      gasAnomalyReason,
+      badVo2,
+      badVco2,
+      badRq,
       metrics: {
         vo2Lmin,
         vco2Lmin,
@@ -353,6 +400,11 @@ export function analyzeTest(test, athleteProfile = {}) {
         caloricCostKcalKgKm: test.modality === "running" && kcalMin !== null && weightKg > 0 && intensity > 0 ? (kcalMin / weightKg) * (60 / intensity) : null,
         vo2MlKgMin,
         rq,
+        hasGasAnomaly,
+        gasAnomalyReason,
+        badVo2,
+        badVco2,
+        badRq,
         economyValue,
         kcalMin,
         fatKcalMin,
@@ -376,12 +428,12 @@ export function analyzeTest(test, athleteProfile = {}) {
   );
   const vo2Reg = linearRegression(
     enrichedSteps
-      .filter((s) => Number.isFinite(Number(s.intensity)) && typeof s.metrics.vo2Lmin === "number")
+      .filter((s) => Number.isFinite(Number(s.intensity)) && typeof s.metrics.vo2Lmin === "number" && !s.metrics.hasGasAnomaly && !s.isIncomplete)
       .map((s) => ({ x: Number(s.intensity), y: s.metrics.vo2Lmin }))
   );
 
   // Max data (either explicit maxData row or peak across steps)
-  const stepVo2s = enrichedSteps.map((s) => s.metrics.vo2Lmin).filter((v) => typeof v === "number");
+  const stepVo2s = enrichedSteps.filter((s) => !s.metrics.hasGasAnomaly).map((s) => s.metrics.vo2Lmin).filter((v) => typeof v === "number");
   const peakStepVo2 = stepVo2s.length ? Math.max(...stepVo2s) : null;
   const maxRowVo2 = typeof test.maxData?.vo2Lmin === "number" && test.maxData.vo2Lmin > 0 ? test.maxData.vo2Lmin : null;
   const vo2MaxLmin = maxRowVo2 || peakStepVo2;
@@ -417,7 +469,9 @@ export function analyzeTest(test, athleteProfile = {}) {
   const peakVe = Math.max(Number(test.maxData?.veLmin) || 0, ...(ves.length ? ves : [0])) || null;
   const peakVeVo2 = vo2MaxLmin && peakVe ? peakVe / vo2MaxLmin : null;
 
-  const economies = enrichedSteps.map((s) => s.metrics.economyValue).filter((v) => typeof v === "number");
+  const economies = enrichedSteps
+    .filter((s) => !s.isIncomplete && !s.metrics.hasGasAnomaly && typeof s.metrics.economyValue === "number" && Number.isFinite(s.metrics.economyValue))
+    .map((s) => s.metrics.economyValue);
   const meanEconomy = economies.length ? economies.reduce((a, b) => a + b, 0) / economies.length : null;
 
   // Max incline check (on incline ramp tests we do NOT know flat vVO2max!)
