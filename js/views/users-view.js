@@ -4,12 +4,14 @@ import { parseAthleteTags, normalizeSexValue } from "../storage.js";
 export function renderUsersPage({
   state,
   activeAthlete,
+  showExamples = true,
   searchQuery = "",
   categoryFilter = "all",
   groupFilter = "all",
   testerFilter = "all",
   onSearchChange,
   onFilterBarChange,
+  onToggleShowExamples,
   onInlineProfileUpdate,
   onSelectUser,
   onOpenCreateModal,
@@ -22,10 +24,12 @@ export function renderUsersPage({
 
   const categories = state.labSettings?.knownCategories || ["Højskoleelev", "Efterskoleelev", "Ekstern", "Gymnasie"];
   const allGroups = Array.from(
-    new Set([
-      ...(state.labSettings?.knownGroups || []).filter((g) => !String(g).includes("@")),
-      ...(state.athletes || []).flatMap((a) => parseAthleteTags(a.profile))
-    ])
+    new Set(
+      (state.athletes || [])
+        .flatMap((a) => parseAthleteTags(a.profile))
+        .map((g) => String(g || "").trim())
+        .filter((g) => Boolean(g) && !g.includes("@"))
+    )
   );
 
   const allTesters = Array.from(
@@ -81,12 +85,16 @@ export function renderUsersPage({
         const athTesters = getAthleteTesters(ath);
         const testersNote = athTesters.length ? ` · Tester: ${athTesters.join(", ")}` : "";
 
+        const testCount = (ath.tests || []).length;
+        const testBadgeText = testCount === 1 ? "1 aktiv test" : `${testCount} aktive tests`;
+
         return `
           <div class="user-list-item ${isSel ? "active-user" : ""}" data-row-uid="${ath.id}">
             <div style="flex:1;min-width:240px;">
               <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
                 <strong style="font-size:14.5px;">${esc(p.name || "Udøver")}</strong>
-                <span class="help-text">${esc(sexClean)} · Født: ${esc(p.dob || "–")} · ${(ath.tests || []).length} test(s)${lastMetrics}${esc(testersNote)}</span>
+                <span class="badge ${testCount > 0 ? "badge-success" : "badge-neutral"}">${esc(testBadgeText)}</span>
+                <span class="help-text">${esc(sexClean)} · Født: ${esc(p.dob || "–")}${lastMetrics}${esc(testersNote)}</span>
               </div>
               <div class="user-inline-tags">
                 <select class="inline-cat-select row-cat-sel" data-uid="${ath.id}" title="Tildel kategori direkte">
@@ -107,7 +115,7 @@ export function renderUsersPage({
             <div class="btn-group">
               <button type="button" class="btn ${isSel ? "btn-primary" : "btn-secondary"} btn-sm pick-user-btn" data-uid="${ath.id}">${isSel ? "Valgt" : "Vælg"}</button>
               <button type="button" class="btn btn-ghost btn-sm edit-user-btn" data-uid="${ath.id}">Ret</button>
-              ${state.athletes.length > 1 ? `<button type="button" class="btn btn-danger btn-sm del-user-btn" data-uid="${ath.id}">Slet</button>` : ""}
+              <button type="button" class="btn btn-danger btn-sm del-user-btn" data-uid="${ath.id}">Slet</button>
             </div>
           </div>`;
       }).join("")
@@ -120,7 +128,11 @@ export function renderUsersPage({
           <h2>Udøvere (${filtered.length} af ${state.athletes.length})</h2>
           <p class="card-sub">Giv udøvere <strong>Kategori</strong> (f.eks. Højskoleelev, Efterskoleelev, Ekstern, Gymnasie) og <strong>Gruppe/Tag</strong> (f.eks. Løbepakke E2026) direkte på rækken.</p>
         </div>
-        <div class="btn-group">
+        <div class="btn-group" style="align-items:center;">
+          <label class="checkbox-inline" style="font-size:12px;font-weight:700;margin-right:4px;" title="Vis eller skjul udøvere med kategori/tag Eksempel">
+            <input type="checkbox" id="usersShowExamplesToggle" ${showExamples !== false ? "checked" : ""} />
+            Vis eksempler
+          </label>
           <button type="button" id="openCreateUserModalBtn" class="btn btn-primary btn-sm">+ Ny udøver</button>
           <button type="button" id="closeUsersPageBtn" class="btn btn-ghost btn-sm" title="Luk udøveroversigt" aria-label="Luk">✕</button>
         </div>
@@ -190,6 +202,9 @@ export function renderUsersPage({
     });
   });
 
+  document.getElementById("usersShowExamplesToggle")?.addEventListener("change", (e) => {
+    if (typeof onToggleShowExamples === "function") onToggleShowExamples(Boolean(e.target.checked));
+  });
   document.getElementById("openCreateUserModalBtn")?.addEventListener("click", onOpenCreateModal);
   document.getElementById("closeUsersPageBtn")?.addEventListener("click", onCloseUsersPage);
 

@@ -60,7 +60,6 @@
         <button type="button" id="openUsersPageBtn" class="btn btn-secondary btn-sm" title="Administrer udøvere, kategorier og grupper">
           Udøvere ⚙
         </button>
-        <button type="button" id="openBackupModalBtn" class="btn btn-ghost btn-sm">Backup &amp; Data</button>
         <button
           type="button"
           id="openCloudModalBtn"
@@ -315,13 +314,60 @@
         <button type="button" id="closeCloudModalBtn" class="btn btn-ghost btn-sm" aria-label="Luk">✕</button>
       </div>
 
-      <!-- Two Tabs inside General Settings -->
+      <!-- Tabs inside General Settings (default tab opens on 'backup' when Firestore/Cloud is active) -->
       <div class="settings-tabs-bar">
+        <button type="button" class="settings-tab-btn" data-settab="backup">💾 Backup &amp; Data</button>
         <button type="button" class="settings-tab-btn active" data-settab="branding">🎨 Branding &amp; Logo</button>
         <button type="button" class="settings-tab-btn" data-settab="cloud">☁️ Cloud-synkronisering</button>
+        <button type="button" class="settings-tab-btn" data-settab="trash">🗑️ Papirkurv <span id="settingsTrashCountBadge" class="badge badge-neutral" style="margin-left:4px;">0</span></button>
       </div>
 
-      <!-- TAB 1: BRANDING & LOGO -->
+      <!-- TAB: BACKUP & DATA -->
+      <div id="settingsTabBackup" class="modal-body hidden">
+        <p class="help-text">
+          Alle udøvere og tests gemmes automatisk i <code>localStorage</code> (og i Firebase Cloud hvis slået til). Eksportér en JSON-fil for at tage backup eller flytte data mellem computere.
+        </p>
+
+        <div class="backup-grid">
+          <div class="backup-box">
+            <h3>1. Eksportér JSON</h3>
+            <p class="help-text">Download komplet backupfil.</p>
+            <button type="button" id="exportJsonBtn" class="btn btn-primary btn-sm">Download JSON</button>
+            <button type="button" id="copyJsonBtn" class="btn btn-secondary btn-sm">Kopiér JSON</button>
+          </div>
+
+          <div class="backup-box">
+            <h3>2. Importér JSON</h3>
+            <p class="help-text">Indlæs tidligere eksporteret JSON.</p>
+            <label class="btn btn-secondary btn-sm file-label">
+              Vælg JSON-fil
+              <input id="importJsonFileInput" type="file" accept=".json,application/json" hidden />
+            </label>
+            <label class="checkbox-inline mt-8">
+              <input type="checkbox" id="mergeImportCheckbox" checked />
+              Flet med eksisterende udøvere
+            </label>
+          </div>
+
+          <div class="backup-box">
+            <h3>3. Eksempel &amp; Nulstil</h3>
+            <p class="help-text">Gendan standard-eksempler eller nulstil lager.</p>
+            <button type="button" id="loadSampleDataBtn" class="btn btn-secondary btn-sm">Indlæs eksempeldata</button>
+            <button type="button" id="resetAllStorageBtn" class="btn btn-danger btn-sm">Nulstil alt</button>
+          </div>
+        </div>
+
+        <div class="form-field mt-16">
+          <label for="jsonTransferArea">Rå JSON-data (kopiér / indsæt til flytning)</label>
+          <textarea id="jsonTransferArea" rows="6" class="text-input mono-textarea"></textarea>
+          <div class="mt-8 flex-between" style="flex-wrap:wrap;gap:8px;">
+            <button type="button" id="applyPastedJsonBtn" class="btn btn-primary btn-sm">Indlæs fra tekstfelt</button>
+            <button type="button" id="closeBackupTabBtn" class="btn btn-secondary btn-sm">Luk</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- TAB: BRANDING & LOGO -->
       <div id="settingsTabBranding" class="modal-body">
         <div class="flex-between mb-12">
           <div>
@@ -371,124 +417,88 @@
         </div>
       </div>
 
-      <!-- TAB 2: CLOUD-SYNKRONISERING -->
+      <!-- TAB: CLOUD-SYNKRONISERING -->
       <div id="settingsTabCloud" class="modal-body hidden">
         <div style="background:#f0f7fc;border:1px solid #bcd8ec;border-radius:10px;padding:12px 14px;margin-bottom:14px;">
           <label class="checkbox-inline" style="font-size:14px;font-weight:700;color:#0f1d2d;">
             <input type="checkbox" id="cloudEnableToggle" />
-            Slå Firebase Cloud-synkronisering til (lyser grønt i hjørnet når online)
+            Slå Firebase Cloud-synkronisering til
           </label>
-          <p class="help-text no-margin mt-4">
-            Når den er slået til, gemmes alle tests både i <code>localStorage</code> og i din Firebase Firestore-sky, så testcomputeren og din egen computer altid deler samme data automatisk.
-          </p>
-        </div>
-
-        <div class="form-grid mb-12">
-          <div class="form-field">
-            <label for="cloudWorkspaceInput">Laboratorie-ID / Arbejdsrum</label>
-            <input id="cloudWorkspaceInput" type="text" class="text-input" placeholder="vo2-testcenter-vejle" />
-          </div>
-          <div class="form-field">
-            <label>Valgfri Google-konto sikring</label>
-            <label class="checkbox-inline" style="padding-top:6px;">
-              <input type="checkbox" id="cloudRequireAuthToggle" />
-              <strong>Kræv login med Google-konto (valgfrit)</strong>
-            </label>
+          <div class="help-text mt-4">
+            Når det er slået til, synkroniseres udøvere og tests mellem computere/enheder via dit eget Firebase Firestore-projekt.
           </div>
         </div>
 
-        <!-- Optional Google Auth box -->
-        <div id="cloudAuthBox" class="mb-12 hidden" style="background:#fafbfd;border:1px solid var(--border-color);border-radius:8px;padding:12px;">
-          <div class="flex-between">
-            <div>
-              <strong>Google-konto login</strong>
-              <div id="cloudSignedInUserText" class="help-text">Ikke logget ind endnu</div>
-            </div>
-            <div class="btn-group">
-              <button type="button" id="cloudGoogleLoginBtn" class="btn btn-primary btn-sm">Log ind med Google</button>
-              <button type="button" id="cloudGoogleLogoutBtn" class="btn btn-ghost btn-sm hidden">Log ud</button>
-            </div>
+        <div class="form-grid-2 mb-12">
+          <div class="form-field">
+            <label for="cloudWorkspaceInput">Workspace / Lab-ID</label>
+            <input id="cloudWorkspaceInput" type="text" class="text-input" placeholder="f.eks. vih-testcenter-2026" />
+            <span class="help-text">Alle computere med samme Workspace-ID deler data.</span>
           </div>
-          <div class="form-field mt-12">
-            <label for="cloudAllowedEmailsInput">Tilladte Google e-mails (valgfrit — adskil med komma)</label>
-            <input id="cloudAllowedEmailsInput" type="text" class="text-input" placeholder="din.mail@gmail.com, kollega@gmail.com" />
+          <div class="form-field">
+            <label for="cloudAllowedEmailsInput">Tilladte Google-konti (valgfrit)</label>
+            <input id="cloudAllowedEmailsInput" type="text" class="text-input" placeholder="f.eks. træner1@skole.dk, træner2@skole.dk" />
+            <span class="help-text">Komma-separeret liste. Tom = alle tilladte brugere i projektet.</span>
           </div>
         </div>
 
         <div class="form-field mb-12">
-          <label for="cloudFirebaseConfigInput">Firebase Konfiguration (kopiér direkte fra Firebase Console → Project Settings → Web App)</label>
-          <textarea
-            id="cloudFirebaseConfigInput"
-            rows="6"
-            class="text-input mono-textarea"
-            placeholder='Indsæt enten JSON eller hele firebaseConfig-blokken fra Firebase:&#10;const firebaseConfig = {&#10;  apiKey: "AIza...",&#10;  authDomain: "dit-projekt.firebaseapp.com",&#10;  projectId: "dit-projekt",&#10;  appId: "1:123..."&#10;};'
-          ></textarea>
+          <label class="checkbox-inline" style="font-weight:700;">
+            <input type="checkbox" id="cloudRequireAuthToggle" />
+            Kræv Google-login (anbefales til delte computere / skoler)
+          </label>
         </div>
 
-        <details style="background:#f8fafc;border:1px solid var(--border-color);border-radius:8px;padding:8px 12px;font-size:12px;">
-          <summary style="cursor:pointer;font-weight:700;color:#0f5c8a;">Vis sikkerhedsregler (Firestore Rules) til kopiering ind i Firebase Console</summary>
-          <pre id="cloudRulesPreview" class="mono" style="background:#0f172a;color:#e2e8f0;padding:10px;border-radius:6px;overflow-x:auto;margin-top:8px;font-size:11px;"></pre>
+        <div id="cloudAuthBox" class="hidden" style="background:#f8fafc;border:1px solid var(--border-color);border-radius:8px;padding:10px 12px;margin-bottom:12px;">
+          <div class="flex-between" style="gap:8px;flex-wrap:wrap;">
+            <div>
+              <div style="font-size:12.5px;font-weight:700;">Google-konto status</div>
+              <div id="cloudAuthUserText" class="help-text">Ikke logget ind</div>
+            </div>
+            <div class="btn-group">
+              <button type="button" id="cloudGoogleSignInBtn" class="btn btn-secondary btn-sm">Log ind med Google</button>
+              <button type="button" id="cloudGoogleSignOutBtn" class="btn btn-ghost btn-sm">Log ud</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="form-field mb-12">
+          <label for="cloudFirebaseConfigInput">Firebase Web App Konfiguration (JSON eller JS-objekt)</label>
+          <textarea id="cloudFirebaseConfigInput" rows="6" class="text-input mono-textarea" placeholder='{
+  "apiKey": "...",
+  "authDomain": "...",
+  "projectId": "...",
+  "storageBucket": "...",
+  "messagingSenderId": "...",
+  "appId": "..."
+}'></textarea>
+          <span class="help-text">Findes i Firebase Console → Projektindstillinger → Dine apps → Web-app.</span>
+        </div>
+
+        <details style="margin-bottom:12px;background:#f8fafc;border:1px solid var(--border-color);border-radius:8px;padding:8px 12px;">
+          <summary style="cursor:pointer;font-size:12px;font-weight:700;">Vis anbefalede Firestore sikkerhedsregler</summary>
+          <pre id="cloudRulesPreview" class="mono-textarea mt-8" style="font-size:11px;background:#fff;padding:8px;border-radius:6px;overflow:auto;"></pre>
         </details>
 
-        <div class="flex-between mt-16">
-          <button type="button" id="cloudForcePushBtn" class="btn btn-secondary btn-sm" title="Skub alle nuværende lokale udøvere og tests op i skyen nu">Skub lokale data til skyen nu</button>
+        <div class="flex-between" style="gap:8px;flex-wrap:wrap;">
+          <button type="button" id="cloudPushNowBtn" class="btn btn-secondary btn-sm">Synkronisér nu</button>
           <div class="btn-group">
-            <button type="button" id="cancelCloudModalBtn" class="btn btn-ghost btn-sm">Luk</button>
+            <button type="button" id="cancelCloudModalBtn" class="btn btn-ghost btn-sm">Annullér</button>
             <button type="button" id="saveCloudConfigBtn" class="btn btn-primary btn-sm">Gem &amp; Forbind</button>
           </div>
         </div>
       </div>
-    </div>
-  </div>
 
-  <!-- Backup & Data Modal -->
-  <div id="backupModal" class="modal-backdrop hidden no-print" role="dialog" aria-modal="true" aria-labelledby="backupModalTitle">
-    <div class="modal-card">
-      <div class="modal-header">
-        <h2 id="backupModalTitle">LocalStorage Backup, Eksport &amp; Flytning af Data</h2>
-        <button type="button" id="closeBackupModalBtn" class="btn btn-ghost btn-sm" aria-label="Luk">✕</button>
-      </div>
-      <div class="modal-body">
-        <p class="help-text">
-          Alle udøvere og tests gemmes automatisk i <code>localStorage</code>. Eksportér en JSON-fil for at tage backup eller flytte data mellem computere.
-        </p>
-
-        <div class="backup-grid">
-          <div class="backup-box">
-            <h3>1. Eksportér JSON</h3>
-            <p class="help-text">Download komplet backupfil.</p>
-            <button type="button" id="exportJsonBtn" class="btn btn-primary btn-sm">Download JSON</button>
-            <button type="button" id="copyJsonBtn" class="btn btn-secondary btn-sm">Kopiér JSON</button>
+      <!-- TAB: PAPIRKURV -->
+      <div id="settingsTabTrash" class="modal-body hidden">
+        <div class="flex-between mb-12" style="gap:8px;flex-wrap:wrap;">
+          <div>
+            <strong>Papirkurv — slettede brugere og tests</strong>
+            <div class="help-text">Slettede brugere og tests lægges her, så du kan gendanne dem eller slette dem permanent senere.</div>
           </div>
-
-          <div class="backup-box">
-            <h3>2. Importér JSON</h3>
-            <p class="help-text">Indlæs tidligere eksporteret JSON.</p>
-            <label class="btn btn-secondary btn-sm file-label">
-              Vælg JSON-fil
-              <input id="importJsonFileInput" type="file" accept=".json,application/json" hidden />
-            </label>
-            <label class="checkbox-inline mt-8">
-              <input type="checkbox" id="mergeImportCheckbox" checked />
-              Flet med eksisterende udøvere
-            </label>
-          </div>
-
-          <div class="backup-box">
-            <h3>3. Eksempel &amp; Nulstil</h3>
-            <p class="help-text">Indlæs Mingus-eksempeldata eller ryd lager.</p>
-            <button type="button" id="loadSampleDataBtn" class="btn btn-secondary btn-sm">Indlæs eksempeldata</button>
-            <button type="button" id="resetAllStorageBtn" class="btn btn-danger btn-sm">Nulstil alt</button>
-          </div>
+          <button type="button" id="emptyTrashBtn" class="btn btn-danger btn-sm">Tøm papirkurv helt</button>
         </div>
-
-        <div class="form-field mt-16">
-          <label for="jsonTransferArea">Rå JSON-data (kopiér / indsæt til flytning)</label>
-          <textarea id="jsonTransferArea" rows="6" class="text-input mono-textarea"></textarea>
-          <div class="mt-8">
-            <button type="button" id="applyPastedJsonBtn" class="btn btn-primary btn-sm">Indlæs fra tekstfelt</button>
-          </div>
-        </div>
+        <div id="trashListContainer"></div>
       </div>
     </div>
   </div>

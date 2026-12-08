@@ -8,7 +8,7 @@ import { renderOverviewReportPage } from "./views/overview-report-view.js";
 import { renderComparePage } from "./views/compare-view.js";
 import { renderUsersPage } from "./views/users-view.js";
 import { renderLabAnalyticsPage } from "./views/lab-analytics-view.js";
-import { initCloudSync, getCloudState, saveCloudConfig, parseFirebaseConfigInput, onCloudStatusChange, pushFullStateToCloud, deleteAthleteFromCloud, signInWithGoogle, signOutFromGoogle, stopCloudSync } from "./cloud-sync.js";
+import { initCloudSync, getCloudState, saveCloudConfig, parseFirebaseConfigInput, onCloudStatusChange, pushFullStateToCloud, deleteAthleteFromCloud, unmarkAthleteDeleted, signInWithGoogle, signOutFromGoogle, stopCloudSync } from "./cloud-sync.js";
 
 let state = ensureLabSettings(loadState());
 
@@ -271,9 +271,21 @@ function persist(skipCloudPush = false) {
   ensureLabSettings(state);
   saveState(state);
   refreshAutocompleteDatalists();
+  updateTrashCountBadge();
   if (!skipCloudPush) {
     pushFullStateToCloud(state);
   }
+}
+
+function getActiveAssignedTags() {
+  const tags = [];
+  for (const ath of state.athletes || []) {
+    for (const singleTag of parseAthleteTags(ath.profile)) {
+      const clean = String(singleTag || "").trim();
+      if (clean && !tags.includes(clean)) tags.push(clean);
+    }
+  }
+  return tags;
 }
 
 function refreshAutocompleteDatalists() {
@@ -285,7 +297,9 @@ function refreshAutocompleteDatalists() {
   fillList("knownTestersList", lab.knownTesters);
   fillList("knownMachinesList", lab.knownGasAnalyzers);
   fillList("knownMetersList", lab.knownLactateMeters);
-  fillList("knownGroupsList", lab.knownGroups);
+  const activeTags = getActiveAssignedTags();
+  lab.knownGroups = activeTags;
+  fillList("knownGroupsList", activeTags);
 }
 
 function updateLabEquipmentFromTest(updates = {}, pinAsDefault = false) {
@@ -459,8 +473,9 @@ function openUserFormModal(targetUserId = null) {
 
 function renderUsersViewNow(caretPos = null) {
   renderUsersPage({
-    state,
+    state: { ...state, athletes: getVisibleAthletes() },
     activeAthlete: getActiveAthlete(),
+    showExamples: state.labSettings?.showExamples !== false,
     searchQuery: usersSearchFilter,
     categoryFilter: usersCategoryFilter,
     groupFilter: usersGroupFilter,
@@ -475,6 +490,19 @@ function renderUsersViewNow(caretPos = null) {
       if (tester !== undefined) usersTesterFilter = tester;
       renderUsersViewNow();
     },
+    onToggleShowExamples: (checked) => {
+      ensureLabSettings(state);
+      state.labSettings.showExamples = Boolean(checked);
+      persist();
+      const vis = getVisibleAthletes();
+      if (vis.length && !vis.some((a) => a.id === state.activeAthleteId)) {
+        state.activeAthleteId = vis[0].id;
+        state.activeTestId = vis[0].tests?.[0]?.id || "";
+        persist();
+      }
+      renderHeaderAndTabs();
+      renderUsersViewNow();
+    },
     onInlineProfileUpdate: (uid, partialProfile) => {
       const target = state.athletes.find((a) => a.id === uid);
       if (!target) return;
@@ -484,7 +512,9 @@ function renderUsersViewNow(caretPos = null) {
         partialProfile.tags = cleanArr;
       }
       target.profile = { ...(target.profile || {}), ...partialProfile };
+      ensureLabSettings(state);
       persist();
+      refreshAutocompleteDatalists();
       renderHeaderAndTabs();
       renderUsersViewNow();
     },
@@ -495,14 +525,34 @@ function renderUsersViewNow(caretPos = null) {
     onOpenCreateModal: () => openUserFormModal(null),
     onOpenEditModal: (uid) => openUserFormModal(uid),
     onDeleteUser: (uid) => {
-      if (state.athletes.length <= 1) return;
-      state.athletes = state.athletes.filter((a) => a.id !== uid);
+      ensureLabSettings(state);
+      const targetAth = (state.athletes || []).find((a) => a.id === uid);
+      if (targetAth) {
+        state.trash.athletes.unshift({
+          trashId: `tr_a_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          deletedAt: new Date().toISOString(),
+          athlete: JSON.parse(JSON.stringify(targetAth))
+        });
+      }
+      const remaining = (state.athletes || []).filter((a) => a.id !== uid);
       deleteAthleteFromCloud(uid);
-      if (state.activeAthleteId === uid) {
-        state.activeAthleteId = state.athletes[0].id;
-        state.activeTestId = state.athletes[0].tests?.[0]?.id || "";
+      if (remaining.length > 0) {
+        state.athletes = remaining;
+        if (state.activeAthleteId === uid) {
+          const vis = getVisibleAthletes();
+          const nextAth = vis[0] || remaining[0];
+          state.activeAthleteId = nextAth.id;
+          state.activeTestId = nextAth.tests?.[0]?.id || "";
+        }
+      } else {
+        const freshId = `ath_${Date.now()}`;
+        const freshTest = createTestOption("running", "run_submax_to_max", 1, { weightKg: 75, heightCm: 178, estMaxHr: 193 }, null, state.labSettings);
+        state.athletes = [{ id: freshId, profile: { name: "Ny udøver", dob: "", sex: "Mand", category: "", groupTag: "" }, tests: [freshTest] }];
+        state.activeAthleteId = freshId;
+        state.activeTestId = freshTest.id;
       }
       persist();
+      refreshAutocompleteDatalists();
       renderHeaderAndTabs();
       renderUsersViewNow();
     },
@@ -636,7 +686,17 @@ function renderHeaderAndTabs() {
         e.stopPropagation();
         const delId = btn.dataset.del;
         const delTest = ath.tests.find((x) => x.id === delId);
-        if (!confirm(`Vil du slette "${delTest?.label || "denne test"}"?`)) return;
+        if (!confirm(`Flyt "${delTest?.label || "denne test"}" til papirkurven?`)) return;
+        ensureLabSettings(state);
+        if (delTest) {
+          state.trash.tests.unshift({
+            trashId: `tr_t_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            deletedAt: new Date().toISOString(),
+            athleteId: ath.id,
+            athleteName: ath.profile?.name || "Udøver",
+            test: JSON.parse(JSON.stringify(delTest))
+          });
+        }
         ath.tests = ath.tests.filter((x) => x.id !== delId);
         if (state.activeTestId === delId) {
           state.activeTestId = ath.tests[0]?.id || "";
@@ -1140,12 +1200,163 @@ service cloud.firestore {
   }
 }
 
-function switchGeneralSettingsTab(tabName = "branding") {
-  document.querySelectorAll(".settings-tab-btn").forEach((b) => {
-    b.classList.toggle("active", b.dataset.settab === tabName);
+function updateTrashCountBadge() {
+  ensureLabSettings(state);
+  const total = (state.trash?.athletes?.length || 0) + (state.trash?.tests?.length || 0);
+  const b = document.getElementById("settingsTrashCountBadge");
+  if (b) {
+    b.textContent = String(total);
+    b.className = `badge ${total > 0 ? "badge-warning" : "badge-neutral"}`;
+  }
+}
+
+function renderTrashTabContent() {
+  ensureLabSettings(state);
+  updateTrashCountBadge();
+  const box = document.getElementById("trashListContainer");
+  if (!box) return;
+
+  const trashedAthletes = state.trash.athletes || [];
+  const trashedTests = state.trash.tests || [];
+
+  if (!trashedAthletes.length && !trashedTests.length) {
+    box.innerHTML = `<p class="help-text">Papirkurven er tom.</p>`;
+    return;
+  }
+
+  const athHtml = trashedAthletes.length
+    ? `
+      <div class="mb-12">
+        <strong style="display:block;margin-bottom:6px;">Slettede brugere (${trashedAthletes.length})</strong>
+        <div style="display:flex;flex-direction:column;gap:6px;">
+          ${trashedAthletes.map((item) => {
+            const pName = item.athlete?.profile?.name || "Udøver";
+            const tCnt = (item.athlete?.tests || []).length;
+            return `
+              <div class="user-list-item">
+                <div>
+                  <strong>${esc(pName)}</strong>
+                  <span class="help-text"> · ${tCnt} test(s) · Slettet ${esc(String(item.deletedAt || "").slice(0, 10))}</span>
+                </div>
+                <div class="btn-group">
+                  <button type="button" class="btn btn-primary btn-sm restore-trash-ath-btn" data-tid="${esc(item.trashId)}">Gendan</button>
+                  <button type="button" class="btn btn-danger btn-sm purge-trash-ath-btn" data-tid="${esc(item.trashId)}">Slet helt</button>
+                </div>
+              </div>`;
+          }).join("")}
+        </div>
+      </div>`
+    : "";
+
+  const testHtml = trashedTests.length
+    ? `
+      <div>
+        <strong style="display:block;margin-bottom:6px;">Slettede tests (${trashedTests.length})</strong>
+        <div style="display:flex;flex-direction:column;gap:6px;">
+          ${trashedTests.map((item) => {
+            const tLbl = item.test?.label || "Test";
+            const tDate = item.test?.date || "";
+            return `
+              <div class="user-list-item">
+                <div>
+                  <strong>${esc(tLbl)}</strong>
+                  <span class="help-text"> · Udøver: ${esc(item.athleteName || "Udøver")}${tDate ? ` · ${esc(tDate)}` : ""}</span>
+                </div>
+                <div class="btn-group">
+                  <button type="button" class="btn btn-primary btn-sm restore-trash-test-btn" data-tid="${esc(item.trashId)}">Gendan</button>
+                  <button type="button" class="btn btn-danger btn-sm purge-trash-test-btn" data-tid="${esc(item.trashId)}">Slet helt</button>
+                </div>
+              </div>`;
+          }).join("")}
+        </div>
+      </div>`
+    : "";
+
+  box.innerHTML = athHtml + testHtml;
+
+  box.querySelectorAll(".restore-trash-ath-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const idx = state.trash.athletes.findIndex((x) => x.trashId === btn.dataset.tid);
+      if (idx === -1) return;
+      const [restoredEntry] = state.trash.athletes.splice(idx, 1);
+      const athObj = restoredEntry.athlete;
+      if (athObj?.id) {
+        unmarkAthleteDeleted(athObj.id);
+        const existingIdx = state.athletes.findIndex((a) => a.id === athObj.id);
+        if (existingIdx >= 0) state.athletes[existingIdx] = athObj;
+        else state.athletes.push(athObj);
+        state.activeAthleteId = athObj.id;
+        state.activeTestId = athObj.tests?.[0]?.id || "";
+      }
+      persist();
+      refreshAutocompleteDatalists();
+      renderHeaderAndTabs();
+      renderTrashTabContent();
+      if (usersPageOpen) renderUsersViewNow();
+    });
   });
-  document.getElementById("settingsTabBranding")?.classList.toggle("hidden", tabName !== "branding");
-  document.getElementById("settingsTabCloud")?.classList.toggle("hidden", tabName !== "cloud");
+
+  box.querySelectorAll(".purge-trash-ath-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const idx = state.trash.athletes.findIndex((x) => x.trashId === btn.dataset.tid);
+      if (idx === -1) return;
+      if (!confirm("Slet denne bruger permanent? Det kan ikke fortrydes.")) return;
+      state.trash.athletes.splice(idx, 1);
+      persist();
+      renderTrashTabContent();
+    });
+  });
+
+  box.querySelectorAll(".restore-trash-test-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const idx = state.trash.tests.findIndex((x) => x.trashId === btn.dataset.tid);
+      if (idx === -1) return;
+      const [restoredEntry] = state.trash.tests.splice(idx, 1);
+      const tObj = restoredEntry.test;
+      if (tObj) {
+        let targetAth = state.athletes.find((a) => a.id === restoredEntry.athleteId) || getActiveAthlete();
+        if (targetAth) {
+          if (!Array.isArray(targetAth.tests)) targetAth.tests = [];
+          if (!targetAth.tests.some((x) => x.id === tObj.id)) targetAth.tests.push(tObj);
+          state.activeAthleteId = targetAth.id;
+          state.activeTestId = tObj.id;
+        }
+      }
+      persist();
+      renderHeaderAndTabs();
+      renderTrashTabContent();
+      if (usersPageOpen) renderUsersViewNow();
+    });
+  });
+
+  box.querySelectorAll(".purge-trash-test-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const idx = state.trash.tests.findIndex((x) => x.trashId === btn.dataset.tid);
+      if (idx === -1) return;
+      if (!confirm("Slet denne test permanent? Det kan ikke fortrydes.")) return;
+      state.trash.tests.splice(idx, 1);
+      persist();
+      renderTrashTabContent();
+    });
+  });
+}
+
+function switchGeneralSettingsTab(tabName) {
+  const validTab = ["backup", "branding", "cloud", "trash"].includes(tabName) ? tabName : "branding";
+  document.querySelectorAll(".settings-tab-btn").forEach((b) => {
+    b.classList.toggle("active", b.dataset.settab === validTab);
+  });
+  document.getElementById("settingsTabBackup")?.classList.toggle("hidden", validTab !== "backup");
+  document.getElementById("settingsTabBranding")?.classList.toggle("hidden", validTab !== "branding");
+  document.getElementById("settingsTabCloud")?.classList.toggle("hidden", validTab !== "cloud");
+  document.getElementById("settingsTabTrash")?.classList.toggle("hidden", validTab !== "trash");
+
+  if (validTab === "backup") {
+    const jsonAreaEl = document.getElementById("jsonTransferArea");
+    if (jsonAreaEl) jsonAreaEl.value = JSON.stringify(state, null, 2);
+  } else if (validTab === "trash") {
+    renderTrashTabContent();
+  }
 }
 
 function refreshBrandingSettingsPreview() {
@@ -1174,14 +1385,18 @@ function refreshBrandingSettingsPreview() {
   if (exToggle) exToggle.checked = state.labSettings?.showExamples !== false;
 }
 
-function openCloudSettingsModal(defaultTab = "branding") {
+function openCloudSettingsModal(defaultTab = null) {
+  const cloudSnap = getCloudState();
+  const isFirestoreWorking = Boolean(cloudSnap?.config?.enabled) && cloudSnap?.status === "online";
+  const resolvedTab = defaultTab || (isFirestoreWorking ? "backup" : "branding");
   const snap = getCloudState();
   const cfg = snap.config;
   const modal = document.getElementById("cloudSettingsModal");
   if (!modal) return;
 
   refreshBrandingSettingsPreview();
-  switchGeneralSettingsTab(defaultTab);
+  switchGeneralSettingsTab(resolvedTab);
+  updateTrashCountBadge();
 
   const enToggle = document.getElementById("cloudEnableToggle");
   const reqToggle = document.getElementById("cloudRequireAuthToggle");
@@ -1204,7 +1419,9 @@ function openCloudSettingsModal(defaultTab = "branding") {
 
 function mergeRemoteAthletesIntoState(remoteAthletes) {
   let changed = false;
+  const trashedIds = new Set((state.trash?.athletes || []).map((tr) => tr.athlete?.id).filter(Boolean));
   for (const rAth of remoteAthletes) {
+    if (trashedIds.has(rAth.id)) continue;
     const localIdx = state.athletes.findIndex((a) => a.id === rAth.id);
     if (localIdx === -1) {
       state.athletes.push(rAth);
@@ -1524,14 +1741,23 @@ function bindEvents() {
 
   // Backup modal
   const bModal = document.getElementById("backupModal");
-  const jsonArea = document.getElementById("jsonTransferArea");
-  document.getElementById("openBackupModalBtn")?.addEventListener("click", () => { if (jsonArea) jsonArea.value = JSON.stringify(state, null, 2); bModal?.classList.remove("hidden"); });
+  document.getElementById("openBackupModalBtn")?.addEventListener("click", () => { if (getJsonArea()) getJsonArea().value = JSON.stringify(state, null, 2); bModal?.classList.remove("hidden"); });
   document.getElementById("closeBackupModalBtn")?.addEventListener("click", () => bModal?.classList.add("hidden"));
+  const getJsonArea = () => document.getElementById("jsonTransferArea");
+  document.getElementById("closeBackupTabBtn")?.addEventListener("click", () => {
+    document.getElementById("cloudSettingsModal")?.classList.add("hidden");
+  });
   document.getElementById("exportJsonBtn")?.addEventListener("click", () => {
-    const s = JSON.stringify(state, null, 2); if (jsonArea) jsonArea.value = s;
+    const s = JSON.stringify(state, null, 2);
+    const ja = getJsonArea();
+    if (ja) ja.value = s;
     const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([s], { type: "application/json" })); a.download = `vo2-lab-backup-${new Date().toISOString().slice(0, 10)}.json`; a.click();
   });
-  document.getElementById("copyJsonBtn")?.addEventListener("click", () => { if (!jsonArea) return; jsonArea.value = JSON.stringify(state, null, 2); jsonArea.select(); document.execCommand("copy"); alert("JSON kopieret."); });
+  document.getElementById("copyJsonBtn")?.addEventListener("click", () => {
+    const ja = getJsonArea();
+    if (!ja) return;
+    ja.value = JSON.stringify(state, null, 2); ja.select(); document.execCommand("copy"); alert("JSON kopieret.");
+  });
   const importJson = (raw) => {
     try {
       const inc = JSON.parse(raw);
@@ -1543,19 +1769,45 @@ function bindEvents() {
           else state.athletes.push(ia);
         }
       } else {
-        state = ensureLabSettings({ activeAthleteId: inc.activeAthleteId || inc.athletes[0]?.id || "", activeTestId: inc.activeTestId || inc.athletes[0]?.tests?.[0]?.id || "", labSettings: inc.labSettings, athletes: inc.athletes });
+        state = ensureLabSettings({ activeAthleteId: inc.activeAthleteId || inc.athletes[0]?.id || "", activeTestId: inc.activeTestId || inc.athletes[0]?.tests?.[0]?.id || "", labSettings: inc.labSettings, trash: inc.trash, athletes: inc.athletes });
       }
-      persist(); if (jsonArea) jsonArea.value = JSON.stringify(state, null, 2); renderHeaderAndTabs(); renderActivePanel(); alert("Data indlæst.");
+      persist();
+      const ja = getJsonArea();
+      if (ja) ja.value = JSON.stringify(state, null, 2);
+      refreshAutocompleteDatalists(); updateTrashCountBadge(); renderHeaderAndTabs(); renderActivePanel(); alert("Data indlæst.");
     } catch (err) { alert("JSON-fejl: " + err.message); }
   };
   document.getElementById("importJsonFileInput")?.addEventListener("change", (e) => {
     const f = e.target.files?.[0]; if (!f) return;
     const r = new FileReader(); r.onload = () => importJson(String(r.result || "")); r.readAsText(f, "utf-8"); e.target.value = "";
   });
-  document.getElementById("applyPastedJsonBtn")?.addEventListener("click", () => { if (jsonArea) importJson(jsonArea.value); });
-  document.getElementById("loadSampleDataBtn")?.addEventListener("click", () => { state = resetStorageToSeed(); if (jsonArea) jsonArea.value = JSON.stringify(state, null, 2); renderHeaderAndTabs(); renderActivePanel(); });
+  document.getElementById("applyPastedJsonBtn")?.addEventListener("click", () => {
+    const ja = getJsonArea();
+    if (ja) importJson(ja.value);
+  });
+  document.getElementById("loadSampleDataBtn")?.addEventListener("click", () => {
+    state = resetStorageToSeed();
+    const ja = getJsonArea();
+    if (ja) ja.value = JSON.stringify(state, null, 2);
+    refreshAutocompleteDatalists(); updateTrashCountBadge(); renderHeaderAndTabs(); renderActivePanel();
+  });
   document.getElementById("resetAllStorageBtn")?.addEventListener("click", () => {
-    if (confirm("Nulstil al lokal data?")) { state = clearStorageCompletely(); if (jsonArea) jsonArea.value = JSON.stringify(state, null, 2); renderHeaderAndTabs(); renderActivePanel(); }
+    if (confirm("Nulstil al lokal data?")) {
+      state = clearStorageCompletely();
+      const ja = getJsonArea();
+      if (ja) ja.value = JSON.stringify(state, null, 2);
+      refreshAutocompleteDatalists(); updateTrashCountBadge(); renderHeaderAndTabs(); renderActivePanel();
+    }
+  });
+  document.getElementById("emptyTrashBtn")?.addEventListener("click", () => {
+    ensureLabSettings(state);
+    const total = (state.trash.athletes?.length || 0) + (state.trash.tests?.length || 0);
+    if (!total) return;
+    if (confirm(`Slet alle ${total} elementer i papirkurven permanent? Det kan ikke fortrydes.`)) {
+      state.trash = { athletes: [], tests: [] };
+      persist();
+      renderTrashTabContent();
+    }
   });
 }
 

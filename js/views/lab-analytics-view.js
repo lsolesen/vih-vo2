@@ -21,7 +21,7 @@ export function renderLabAnalyticsPage({ state, filters = {}, onFilterChange, on
   const machinesSet = new Set();
   const testersSet = new Set();
   const categoriesSet = new Set(state.labSettings?.knownCategories || []);
-  const groupsSet = new Set((state.labSettings?.knownGroups || []).filter((g) => !String(g).includes("@")));
+  const groupsSet = new Set();
 
   for (const ath of state.athletes || []) {
     const prof = ath.profile || {};
@@ -351,6 +351,16 @@ export function renderLabAnalyticsPage({ state, filters = {}, onFilterChange, on
           </div>
         </div>
 
+        ${Array.from(groupsSet).filter(Boolean).length ? `
+          <div class="filter-chip-bar mb-12" style="align-items:center;">
+            <span class="help-text" style="font-weight:700;margin-right:4px;">Klik tag:</span>
+            <button type="button" class="filter-chip lab-tag-chip ${groupFilter === "all" ? "active" : ""}" data-tag="all">Alle tags</button>
+            ${Array.from(groupsSet).filter(Boolean).map((g) => `
+              <button type="button" class="filter-chip lab-tag-chip ${groupFilter === g ? "active" : ""}" data-tag="${esc(g)}">🏷️ ${esc(g)}</button>
+            `).join("")}
+          </div>
+        ` : ""}
+
         <!-- Cohort KPI Summary -->
         <div class="grid-4col mb-16">
           <div class="field-group-box">
@@ -527,6 +537,14 @@ export function renderLabAnalyticsPage({ state, filters = {}, onFilterChange, on
 
   ["labModSelect", "labSexSelect", "labCatSelect", "labGroupSelect", "labMachineSelect", "labMeterSelect", "labTesterSelect", "labBestPerPersonToggle"].forEach((id) => {
     document.getElementById(id)?.addEventListener("change", () => emitFilter());
+  });
+
+  container.querySelectorAll(".lab-tag-chip").forEach((chip) => {
+    chip.addEventListener("click", () => {
+      const clicked = chip.dataset.tag || "all";
+      const nextTag = clicked === "all" ? "all" : (groupFilter === clicked ? "all" : clicked);
+      onFilterChange({ ...filters, groupTag: nextTag });
+    });
   });
 
   container.querySelectorAll(".sort-metric-btn").forEach((btn) => {

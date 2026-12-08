@@ -111,17 +111,26 @@ export function ensureLabSettings(state) {
     if (ath.profile.category && !state.labSettings.knownCategories.includes(ath.profile.category.trim())) {
       state.labSettings.knownCategories.push(ath.profile.category.trim());
     }
+  }
+  const activeAssignedTags = [];
+  for (const ath of state.athletes || []) {
     for (const singleTag of parseAthleteTags(ath.profile)) {
-      if (!state.labSettings.knownGroups.includes(singleTag)) {
-        state.labSettings.knownGroups.push(singleTag);
+      const cleanTag = String(singleTag || "").trim();
+      if (cleanTag && !activeAssignedTags.includes(cleanTag)) {
+        activeAssignedTags.push(cleanTag);
       }
     }
   }
   state.labSettings.knownCategories = Array.from(new Set([...DEFAULT_CATEGORIES, ...(state.labSettings.knownCategories || [])])).map((s) => s.trim()).filter(Boolean);
-  state.labSettings.knownGroups = Array.from(new Set(["Løbepakke E2026", ...(state.labSettings.knownGroups || [])])).map((s) => s.trim()).filter(Boolean);
+  state.labSettings.knownGroups = activeAssignedTags;
   if (state.labSettings.showExamples === undefined) {
     state.labSettings.showExamples = true;
   }
+  if (!state.trash || typeof state.trash !== "object") {
+    state.trash = { athletes: [], tests: [] };
+  }
+  if (!Array.isArray(state.trash.athletes)) state.trash.athletes = [];
+  if (!Array.isArray(state.trash.tests)) state.trash.tests = [];
   return state;
 }
 

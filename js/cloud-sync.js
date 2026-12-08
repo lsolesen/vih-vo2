@@ -23,6 +23,18 @@ let syncMessage = "Kun lokal lagring (Cloud slået fra)";
 let statusListeners = [];
 let remoteDataCallback = null;
 let isApplyingRemote = false;
+const recentlyDeletedAthleteIds = new Set();
+
+export function markAthleteDeleted(athleteId) {
+  if (!athleteId) return;
+  recentlyDeletedAthleteIds.add(String(athleteId));
+  setTimeout(() => recentlyDeletedAthleteIds.delete(String(athleteId)), 30000);
+}
+
+export function unmarkAthleteDeleted(athleteId) {
+  if (!athleteId) return;
+  recentlyDeletedAthleteIds.delete(String(athleteId));
+}
 
 export function loadCloudConfig() {
   try {
@@ -263,7 +275,9 @@ function startRealtimeListener(sdk, getCurrentLocalState) {
       const remoteAthletes = [];
       snapshot.forEach((docSnap) => {
         const data = docSnap.data();
-        if (data && data.id) remoteAthletes.push(data);
+        if (data && data.id && !recentlyDeletedAthleteIds.has(String(data.id))) {
+          remoteAthletes.push(data);
+        }
       });
 
       if (remoteAthletes.length > 0 && remoteDataCallback) {
@@ -334,12 +348,16 @@ export async function pushFullStateToCloud(state) {
 }
 
 export async function deleteAthleteFromCloud(athleteId) {
-  if (!cloudCfg.enabled || !fbDb || !fbModules || !athleteId) return;
-  if (cloudCfg.requireGoogleAuth && (!currentUser || !isEmailAllowed(currentUser.email))) return;
+  if (!athleteId) return false;
+  markAthleteDeleted(athleteId);
+  if (!cloudCfg.enabled || !fbDb || !fbModules) return false;
+  if (cloudCfg.requireGoogleAuth && (!currentUser || !isEmailAllowed(currentUser.email))) return false;
   try {
     const wsId = (cloudCfg.workspaceId || "vo2-testcenter-default").trim().replace(/[^a-zA-Z0-9_-]/g, "_");
     await fbModules.deleteDoc(fbModules.doc(fbDb, "vo2_workspaces", wsId, "athletes", athleteId));
+    return true;
   } catch (err) {
     console.warn("Kunne ikke slette udøver i skyen:", err);
+    return false;
   }
 }
