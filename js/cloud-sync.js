@@ -24,16 +24,25 @@ let statusListeners = [];
 let remoteDataCallback = null;
 let isApplyingRemote = false;
 const recentlyDeletedAthleteIds = new Set();
+let persistentDeletedAthleteIds = new Set();
 
 export function markAthleteDeleted(athleteId) {
   if (!athleteId) return;
   recentlyDeletedAthleteIds.add(String(athleteId));
-  setTimeout(() => recentlyDeletedAthleteIds.delete(String(athleteId)), 30000);
+  persistentDeletedAthleteIds.add(String(athleteId));
 }
 
 export function unmarkAthleteDeleted(athleteId) {
   if (!athleteId) return;
   recentlyDeletedAthleteIds.delete(String(athleteId));
+  persistentDeletedAthleteIds.delete(String(athleteId));
+}
+
+export function syncDeletedIdsFromState(stateObj) {
+  const list = stateObj?.deletedIds?.athletes;
+  if (Array.isArray(list)) {
+    persistentDeletedAthleteIds = new Set(list.map((x) => String(x)));
+  }
 }
 
 export function loadCloudConfig() {
@@ -275,7 +284,8 @@ function startRealtimeListener(sdk, getCurrentLocalState) {
       const remoteAthletes = [];
       snapshot.forEach((docSnap) => {
         const data = docSnap.data();
-        if (data && data.id && !recentlyDeletedAthleteIds.has(String(data.id))) {
+        const idStr = String(data?.id || "");
+        if (data && idStr && !recentlyDeletedAthleteIds.has(idStr) && !persistentDeletedAthleteIds.has(idStr)) {
           remoteAthletes.push(data);
         }
       });
@@ -314,7 +324,11 @@ export async function pushFullStateToCloud(state) {
     const wsId = (cloudCfg.workspaceId || "vo2-testcenter-default").trim().replace(/[^a-zA-Z0-9_-]/g, "_");
     const sdk = fbModules;
 
-    const writes = (state.athletes || []).map((ath) => {
+    syncDeletedIdsFromState(state);
+    const activeAthletesToPush = (state.athletes || []).filter(
+      (ath) => ath?.id && !persistentDeletedAthleteIds.has(String(ath.id))
+    );
+    const writes = activeAthletesToPush.map((ath) => {
       const cleanAth = JSON.parse(
         JSON.stringify({
           ...ath,

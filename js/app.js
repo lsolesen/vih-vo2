@@ -8,7 +8,7 @@ import { renderOverviewReportPage } from "./views/overview-report-view.js";
 import { renderComparePage } from "./views/compare-view.js";
 import { renderUsersPage } from "./views/users-view.js";
 import { renderLabAnalyticsPage } from "./views/lab-analytics-view.js";
-import { initCloudSync, getCloudState, saveCloudConfig, parseFirebaseConfigInput, onCloudStatusChange, pushFullStateToCloud, deleteAthleteFromCloud, unmarkAthleteDeleted, signInWithGoogle, signOutFromGoogle, stopCloudSync } from "./cloud-sync.js";
+import { initCloudSync, getCloudState, saveCloudConfig, parseFirebaseConfigInput, onCloudStatusChange, pushFullStateToCloud, deleteAthleteFromCloud, unmarkAthleteDeleted, syncDeletedIdsFromState, signInWithGoogle, signOutFromGoogle, stopCloudSync } from "./cloud-sync.js";
 
 let state = ensureLabSettings(loadState());
 
@@ -203,8 +203,21 @@ let activeSubTab = (() => {
     return "data";
   }
 })(); // 'data' | 'analysis' | 'zones' | 'overview' | 'compare'
-let usersPageOpen = false;
-let labPageOpen = false;
+const LAST_PAGE_VIEW_KEY = "vo2_lab_last_page_view";
+let usersPageOpen = (() => {
+  try { return localStorage.getItem(LAST_PAGE_VIEW_KEY) === "users"; } catch { return false; }
+})();
+let labPageOpen = (() => {
+  try { return localStorage.getItem(LAST_PAGE_VIEW_KEY) === "lab"; } catch { return false; }
+})();
+
+function saveLastPageView() {
+  try {
+    if (usersPageOpen) localStorage.setItem(LAST_PAGE_VIEW_KEY, "users");
+    else if (labPageOpen) localStorage.setItem(LAST_PAGE_VIEW_KEY, "lab");
+    else localStorage.setItem(LAST_PAGE_VIEW_KEY, "workspace");
+  } catch {}
+}
 let labFilters = { modality: "running", sex: "all", gasAnalyzer: "all", lactateMeter: "all", tester: "all" };
 let usersSearchFilter = "";
 let usersCategoryFilter = "all";
@@ -240,9 +253,17 @@ function getVisibleAthletes() {
 }
 
 function ensureExamplesPresentInState() {
+  ensureLabSettings(state);
+  syncDeletedIdsFromState(state);
+  // Only add example athletes if `showExamples` is enabled AND state has no athletes yet AND they were not explicitly deleted
+  if (state.labSettings?.showExamples === false) return;
+  if ((state.athletes || []).length > 0) return;
+
+  const deletedSet = new Set((state.deletedIds?.athletes || []).map((x) => String(x)));
   const seed = getSeedState();
   let added = false;
   for (const exAth of seed.athletes || []) {
+    if (deletedSet.has(String(exAth.id))) continue;
     const exists = (state.athletes || []).some(
       (a) => a.id === exAth.id || (a.profile?.name || "").trim().toLowerCase() === (exAth.profile?.name || "").trim().toLowerCase()
     );
@@ -252,7 +273,6 @@ function ensureExamplesPresentInState() {
     }
   }
   if (added) {
-    ensureLabSettings(state);
     saveState(state);
   }
 }
@@ -269,6 +289,7 @@ const getActiveTest = () => {
 
 function persist(skipCloudPush = false) {
   ensureLabSettings(state);
+  syncDeletedIdsFromState(state);
   saveState(state);
   refreshAutocompleteDatalists();
   updateTrashCountBadge();
@@ -329,8 +350,15 @@ function selectAthleteById(athId) {
   state.activeAthleteId = chosen.id;
   state.activeTestId = chosen.tests?.[0]?.id || "";
   persist();
-  renderHeaderAndTabs();
-  renderActivePanel();
+  syncNavigationVisibility();
+  if (usersPageOpen) {
+    renderUsersViewNow();
+  } else if (labPageOpen) {
+    renderLabPageNow();
+  } else {
+    renderHeaderAndTabs();
+    renderActivePanel();
+  }
 }
 
 function quickCreateAthleteAndOpenModal(rawName) {
@@ -418,6 +446,7 @@ function syncNavigationVisibility() {
 function setSubTab(subName) {
   usersPageOpen = false;
   labPageOpen = false;
+  saveLastPageView();
   activeSubTab = subName;
   if (["data", "analysis", "zones", "overview"].includes(subName)) {
     try { localStorage.setItem(LAST_SUBTAB_KEY, subName); } catch {}
@@ -528,6 +557,7 @@ function renderUsersViewNow(caretPos = null) {
       ensureLabSettings(state);
       const targetAth = (state.athletes || []).find((a) => a.id === uid);
       if (targetAth) {
+        if (!state.deletedIds.athletes.includes(targetAth.id)) state.deletedIds.athletes.push(targetAth.id);
         state.trash.athletes.unshift({
           trashId: `tr_a_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
           deletedAt: new Date().toISOString(),
@@ -571,6 +601,7 @@ function renderUsersViewNow(caretPos = null) {
 function toggleUsersPage(forceOpen = null) {
   usersPageOpen = forceOpen !== null ? forceOpen : !usersPageOpen;
   if (usersPageOpen) labPageOpen = false;
+  saveLastPageView();
   syncNavigationVisibility();
   if (usersPageOpen) renderUsersViewNow();
   else {
@@ -689,6 +720,7 @@ function renderHeaderAndTabs() {
         if (!confirm(`Flyt "${delTest?.label || "denne test"}" til papirkurven?`)) return;
         ensureLabSettings(state);
         if (delTest) {
+          if (!state.deletedIds.tests.includes(delTest.id)) state.deletedIds.tests.push(delTest.id);
           state.trash.tests.unshift({
             trashId: `tr_t_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
             deletedAt: new Date().toISOString(),
@@ -1282,6 +1314,7 @@ function renderTrashTabContent() {
       const athObj = restoredEntry.athlete;
       if (athObj?.id) {
         unmarkAthleteDeleted(athObj.id);
+        state.deletedIds.athletes = (state.deletedIds.athletes || []).filter((id) => String(id) !== String(athObj.id));
         const existingIdx = state.athletes.findIndex((a) => a.id === athObj.id);
         if (existingIdx >= 0) state.athletes[existingIdx] = athObj;
         else state.athletes.push(athObj);
@@ -1314,6 +1347,9 @@ function renderTrashTabContent() {
       const [restoredEntry] = state.trash.tests.splice(idx, 1);
       const tObj = restoredEntry.test;
       if (tObj) {
+        if (tObj.id) {
+          state.deletedIds.tests = (state.deletedIds.tests || []).filter((id) => String(id) !== String(tObj.id));
+        }
         let targetAth = state.athletes.find((a) => a.id === restoredEntry.athleteId) || getActiveAthlete();
         if (targetAth) {
           if (!Array.isArray(targetAth.tests)) targetAth.tests = [];
@@ -1417,25 +1453,84 @@ function openCloudSettingsModal(defaultTab = null) {
   modal.classList.remove("hidden");
 }
 
+function mergeTestListsSmart(localTests = [], remoteTests = [], deletedTestIdsSet = new Set()) {
+  const byId = new Map();
+  for (const lt of localTests || []) {
+    if (!lt?.id || deletedTestIdsSet.has(String(lt.id))) continue;
+    byId.set(String(lt.id), lt);
+  }
+  for (const rt of remoteTests || []) {
+    if (!rt?.id || deletedTestIdsSet.has(String(rt.id))) continue;
+    const key = String(rt.id);
+    const existing = byId.get(key);
+    if (!existing) {
+      byId.set(key, rt);
+    } else {
+      const localHasSeries = Boolean(existing.innocor?.series?.length);
+      const remoteHasSeries = Boolean(rt.innocor?.series?.length);
+      const lTime = Number(existing.updatedAt) || 0;
+      const rTime = Number(rt.updatedAt) || 0;
+      if (rTime > lTime || (!localHasSeries && remoteHasSeries)) {
+        byId.set(key, {
+          ...existing,
+          ...rt,
+          innocor: remoteHasSeries ? rt.innocor : (existing.innocor || rt.innocor || null)
+        });
+      } else {
+        byId.set(key, {
+          ...rt,
+          ...existing,
+          innocor: localHasSeries ? existing.innocor : (rt.innocor || existing.innocor || null)
+        });
+      }
+    }
+  }
+  return Array.from(byId.values());
+}
+
 function mergeRemoteAthletesIntoState(remoteAthletes) {
+  ensureLabSettings(state);
+  syncDeletedIdsFromState(state);
   let changed = false;
-  const trashedIds = new Set((state.trash?.athletes || []).map((tr) => tr.athlete?.id).filter(Boolean));
+
+  const trashedIds = new Set((state.trash?.athletes || []).map((tr) => String(tr.athlete?.id || "")).filter(Boolean));
+  const deletedAthIds = new Set((state.deletedIds?.athletes || []).map((id) => String(id)));
+  const deletedTestIds = new Set((state.deletedIds?.tests || []).map((id) => String(id)));
+
   for (const rAth of remoteAthletes) {
-    if (trashedIds.has(rAth.id)) continue;
-    const localIdx = state.athletes.findIndex((a) => a.id === rAth.id);
+    const rId = String(rAth?.id || "");
+    if (!rId || trashedIds.has(rId) || deletedAthIds.has(rId)) continue;
+
+    const cleanRemoteTests = (rAth.tests || []).filter((t) => !deletedTestIds.has(String(t?.id || "")));
+    const localIdx = state.athletes.findIndex((a) => String(a.id) === rId);
+
     if (localIdx === -1) {
-      state.athletes.push(rAth);
+      state.athletes.push({ ...rAth, tests: cleanRemoteTests });
       changed = true;
     } else {
       const localAth = state.athletes[localIdx];
+      const mergedTests = mergeTestListsSmart(localAth.tests || [], cleanRemoteTests, deletedTestIds);
       const rTime = Number(rAth.updatedAt) || 0;
       const lTime = Number(localAth.updatedAt) || 0;
-      if (rTime >= lTime || JSON.stringify(localAth.tests) !== JSON.stringify(rAth.tests) || JSON.stringify(localAth.profile) !== JSON.stringify(rAth.profile)) {
-        state.athletes[localIdx] = rAth;
+      const mergedProfile = rTime > lTime
+        ? { ...(localAth.profile || {}), ...(rAth.profile || {}) }
+        : { ...(rAth.profile || {}), ...(localAth.profile || {}) };
+
+      const nextAth = {
+        ...localAth,
+        ...rAth,
+        profile: mergedProfile,
+        tests: mergedTests,
+        updatedAt: Math.max(lTime, rTime, Date.now())
+      };
+
+      if (JSON.stringify(localAth) !== JSON.stringify(nextAth)) {
+        state.athletes[localIdx] = nextAth;
         changed = true;
       }
     }
   }
+
   if (changed) {
     const activeAth = getActiveAthlete();
     if (activeAth && !activeAth.tests?.some((t) => t.id === state.activeTestId)) {

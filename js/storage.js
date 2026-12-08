@@ -131,6 +131,12 @@ export function ensureLabSettings(state) {
   }
   if (!Array.isArray(state.trash.athletes)) state.trash.athletes = [];
   if (!Array.isArray(state.trash.tests)) state.trash.tests = [];
+
+  if (!state.deletedIds || typeof state.deletedIds !== "object") {
+    state.deletedIds = { athletes: [], tests: [] };
+  }
+  if (!Array.isArray(state.deletedIds.athletes)) state.deletedIds.athletes = [];
+  if (!Array.isArray(state.deletedIds.tests)) state.deletedIds.tests = [];
   return state;
 }
 
@@ -541,7 +547,11 @@ export function saveState(state) {
 }
 
 export function resetStorageToSeed() {
-  const s = getSeedState();
+  const s = ensureLabSettings({
+    ...getSeedState(),
+    trash: { athletes: [], tests: [] },
+    deletedIds: { athletes: [], tests: [] }
+  });
   saveState(s);
   return s;
 }
