@@ -1,0 +1,20 @@
+{
+  "name": "VO2 & Laktat Test-Lab",
+  "short_name": "VO2 Test-Lab",
+  "description": "Laboratorieværktøj til VO2max, trappetests, laktattærskler, træningszoner og feedbackark.",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#f4f6f9",
+  "theme_color": "#0f1d2d",
+  "lang": "da",
+  "icons": [
+    {
+      "src": "assets/pwa-icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

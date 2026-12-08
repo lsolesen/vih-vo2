@@ -86,11 +86,10 @@ export function parseFirebaseConfigInput(rawText) {
 
 async function loadFirebaseSdk() {
   if (fbModules) return fbModules;
-  const base = "https://www.gstatic.com/firebasejs/10.12.5";
   const [appMod, fsMod, authMod] = await Promise.all([
-    import(`${base}/firebase-app.js`),
-    import(`${base}/firebase-firestore.js`),
-    import(`${base}/firebase-auth.js`)
+    import(/* @vite-ignore */ "https://www.gstatic.com/firebasejs/10.12.5/firebase-app.js"),
+    import(/* @vite-ignore */ "https://www.gstatic.com/firebasejs/10.12.5/firebase-firestore.js"),
+    import(/* @vite-ignore */ "https://www.gstatic.com/firebasejs/10.12.5/firebase-auth.js")
   ]);
   fbModules = { ...appMod, ...fsMod, ...authMod };
   return fbModules;
