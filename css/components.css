@@ -1266,3 +1266,47 @@
   border-color: #f59e0b !important;
   background-color: #fffbeb !important;
 }
+
+/* Two-fieldset layout inside Speed & Protocol Wizard */
+.sw-fieldsets-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 8px;
+}
+.sw-fieldset {
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  background: rgba(15, 29, 45, 0.42);
+  border-radius: 10px;
+  padding: 10px 12px 12px;
+  margin: 0;
+}
+.sw-fieldset-legend {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  width: 100%;
+  font-size: 11.5px;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+  color: #e2e8f0;
+  padding: 0 4px;
+}
+.sw-apply-btn {
+  background: #0284c7;
+  color: #ffffff;
+  border: none;
+  border-radius: 6px;
+  padding: 4px 10px;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.sw-apply-btn:hover {
+  background: #0369a1;
+}
