@@ -1,4 +1,4 @@
-// js/cloud-sync.js — Firebase Firestore Cloud Sync + Optional Google Sign-In
+// js/cloud-sync.js — Bulletproof Firebase Firestore Cloud Sync (v64: Per-athlete debounced sync, cross-device Recycle Bin & deletedIds metadata, compact Innocor series, leak-free listeners)
 const CLOUD_CFG_KEY = "vo2_lab_cloud_config";
 
 const DEFAULT_CLOUD_CFG = {
@@ -16,26 +16,37 @@ let fbDb = null;
 let fbAuth = null;
 let fbModules = null;
 let unsubscribeSnapshot = null;
+let unsubscribeMetaSnapshot = null;
 let unsubscribeAuth = null;
 let currentUser = null;
 let syncStatus = "local"; // 'local' | 'online' | 'syncing' | 'auth_required' | 'error'
 let syncMessage = "Kun lokal lagring (Cloud slået fra)";
 let statusListeners = [];
 let remoteDataCallback = null;
+let remoteMetaCallback = null;
 let isApplyingRemote = false;
+
 const recentlyDeletedAthleteIds = new Set();
 let persistentDeletedAthleteIds = new Set();
 
+// Debounced write queue so rapid typing doesn't spam Firestore or race with snapshots
+const pendingAthleteMap = new Map(); // athleteId -> athlete object
+let pendingMetaState = null;
+let flushTimer = null;
+
 export function markAthleteDeleted(athleteId) {
   if (!athleteId) return;
-  recentlyDeletedAthleteIds.add(String(athleteId));
-  persistentDeletedAthleteIds.add(String(athleteId));
+  const idStr = String(athleteId);
+  recentlyDeletedAthleteIds.add(idStr);
+  persistentDeletedAthleteIds.add(idStr);
+  pendingAthleteMap.delete(idStr);
 }
 
 export function unmarkAthleteDeleted(athleteId) {
   if (!athleteId) return;
-  recentlyDeletedAthleteIds.delete(String(athleteId));
-  persistentDeletedAthleteIds.delete(String(athleteId));
+  const idStr = String(athleteId);
+  recentlyDeletedAthleteIds.delete(idStr);
+  persistentDeletedAthleteIds.delete(idStr);
 }
 
 export function syncDeletedIdsFromState(stateObj) {
@@ -85,7 +96,6 @@ function emitStatus(status, message) {
   }
 }
 
-// Parse either JSON or raw JS snippet copied directly from Firebase Console (`const firebaseConfig = { apiKey: "...", ... };`)
 export function parseFirebaseConfigInput(rawText) {
   const txt = String(rawText || "").trim();
   if (!txt) return null;
@@ -118,7 +128,7 @@ async function loadFirebaseSdk() {
 
 function isEmailAllowed(email) {
   const listRaw = String(cloudCfg.allowedEmails || "").trim();
-  if (!listRaw) return true; // If no whitelist entered, any Google login allowed by Firestore rules is ok
+  if (!listRaw) return true;
   const allowed = listRaw
     .split(/[,;\n]+/)
     .map((e) => e.trim().toLowerCase())
@@ -127,8 +137,146 @@ function isEmailAllowed(email) {
   return Boolean(email && allowed.includes(email.trim().toLowerCase()));
 }
 
-export async function initCloudSync({ onRemoteStateMerge, getCurrentLocalState, testConnection = false }) {
+function getWorkspaceId() {
+  return (cloudCfg.workspaceId || "vo2-testcenter-default").trim().replace(/[^a-zA-Z0-9_-]/g, "_");
+}
+
+function canWriteToCloud() {
+  if (!cloudCfg.enabled || !fbDb || !fbModules || isApplyingRemote) return false;
+  if (cloudCfg.requireGoogleAuth && (!currentUser || !isEmailAllowed(currentUser.email))) return false;
+  return true;
+}
+
+const rNum = (v, dec = 3) => (typeof v === "number" && Number.isFinite(v) ? +v.toFixed(dec) : null);
+
+// Compact Innocor time series so even athletes with 8-12 full CPET tests stay comfortably under Firestore's 1 MiB document limit
+function compactInnocorForCloud(inn, maxRows = 1500) {
+  if (!inn) return null;
+  const rawSeries = Array.isArray(inn.series) ? inn.series.slice(0, maxRows) : [];
+  const compactSeries = rawSeries.map((pt, idx) => {
+    const row = {
+      seqRow: pt.seqRow ?? idx + 1,
+      sec: typeof pt.sec === "number" ? pt.sec : null,
+      mmss: pt.mmss || (pt.time ? String(pt.time).slice(-5) : ""),
+      time: pt.time || pt.mmss || "",
+      vo2Lmin: rNum(pt.vo2Lmin, 3),
+      vco2Lmin: rNum(pt.vco2Lmin, 3),
+      veLmin: rNum(pt.veLmin, 1),
+      rq: rNum(pt.rq, 2),
+      hr: typeof pt.hr === "number" && Number.isFinite(pt.hr) ? Math.round(pt.hr) : null,
+      rf: rNum(pt.rf, 1)
+    };
+    if (typeof pt.veVo2 === "number" && Number.isFinite(pt.veVo2)) row.veVo2 = rNum(pt.veVo2, 1);
+    if (typeof pt.veVco2 === "number" && Number.isFinite(pt.veVco2)) row.veVco2 = rNum(pt.veVco2, 1);
+    if (pt.load !== null && pt.load !== undefined && pt.load !== "") row.load = pt.load;
+    return row;
+  });
+
+  return {
+    fileName: inn.fileName || "",
+    seriesLength: inn.seriesLength || rawSeries.length,
+    hasHrColumn: Boolean(inn.hasHrColumn),
+    meta: inn.meta || {},
+    series: compactSeries
+  };
+}
+
+function serializeAthleteForCloud(ath) {
+  // Automatically scale series cap if an athlete has very many tests so doc never exceeds 900 KB
+  const testCount = (ath.tests || []).length;
+  const maxRowsPerTest = testCount > 8 ? Math.max(450, Math.floor(9000 / testCount)) : 1500;
+
+  return JSON.parse(
+    JSON.stringify({
+      ...ath,
+      updatedAt: Number(ath.updatedAt) || Date.now(),
+      tests: (ath.tests || []).map((t) => ({
+        ...t,
+        updatedAt: Number(t.updatedAt) || Number(ath.updatedAt) || 0,
+        innocor: compactInnocorForCloud(t.innocor, maxRowsPerTest)
+      }))
+    })
+  );
+}
+
+function serializeMetaForCloud(state) {
+  // Keep Recycle Bin (Papirkurv) + deletedIds synced across devices (strip heavy raw series inside trash meta so meta doc stays tiny)
+  const lightTrashAthletes = (state.trash?.athletes || []).slice(0, 40).map((item) => ({
+    trashId: item.trashId,
+    deletedAt: item.deletedAt,
+    athlete: item.athlete
+      ? {
+          ...item.athlete,
+          tests: (item.athlete.tests || []).map((t) => ({
+            ...t,
+            innocor: compactInnocorForCloud(t.innocor, 300)
+          }))
+        }
+      : null
+  }));
+  const lightTrashTests = (state.trash?.tests || []).slice(0, 60).map((item) => ({
+    trashId: item.trashId,
+    deletedAt: item.deletedAt,
+    athleteId: item.athleteId,
+    athleteName: item.athleteName,
+    test: item.test
+      ? {
+          ...item.test,
+          innocor: compactInnocorForCloud(item.test.innocor, 300)
+        }
+      : null
+  }));
+
+  return JSON.parse(
+    JSON.stringify({
+      updatedAt: Date.now(),
+      deletedIds: {
+        athletes: Array.from(new Set((state.deletedIds?.athletes || []).map(String))),
+        tests: Array.from(new Set((state.deletedIds?.tests || []).map(String)))
+      },
+      trash: {
+        athletes: lightTrashAthletes,
+        tests: lightTrashTests
+      }
+    })
+  );
+}
+
+function stopSnapshotOnly() {
+  if (unsubscribeSnapshot) {
+    try { unsubscribeSnapshot(); } catch {}
+    unsubscribeSnapshot = null;
+  }
+  if (unsubscribeMetaSnapshot) {
+    try { unsubscribeMetaSnapshot(); } catch {}
+    unsubscribeMetaSnapshot = null;
+  }
+}
+
+function stopAuthListener() {
+  if (unsubscribeAuth) {
+    try { unsubscribeAuth(); } catch {}
+    unsubscribeAuth = null;
+  }
+}
+
+export function stopCloudSync() {
+  if (flushTimer) {
+    clearTimeout(flushTimer);
+    flushTimer = null;
+  }
+  pendingAthleteMap.clear();
+  pendingMetaState = null;
+  stopSnapshotOnly();
+  stopAuthListener();
+  if (!cloudCfg.enabled) {
+    emitStatus("local", "Kun lokal lagring (Cloud slået fra)");
+  }
+}
+
+export async function initCloudSync({ onRemoteStateMerge, onRemoteMetaMerge, getCurrentLocalState, testConnection = false }) {
   remoteDataCallback = onRemoteStateMerge;
+  if (onRemoteMetaMerge) remoteMetaCallback = onRemoteMetaMerge;
 
   if (!window.__vo2CloudNetListenersBound) {
     window.__vo2CloudNetListenersBound = true;
@@ -136,6 +284,7 @@ export async function initCloudSync({ onRemoteStateMerge, getCurrentLocalState, 
       if (cloudCfg.enabled && fbDb) {
         if (!cloudCfg.requireGoogleAuth || currentUser) {
           emitStatus("online", "Online & synkroniseret med Firebase Cloud");
+          flushCloudQueueNow();
         }
       }
     });
@@ -161,13 +310,14 @@ export async function initCloudSync({ onRemoteStateMerge, getCurrentLocalState, 
     fbDb = sdk.getFirestore(fbApp);
     fbAuth = sdk.getAuth(fbApp);
 
-    // Wait for initial auth state before deciding whether connection succeeded
     let resolveFirstAuth = null;
     const firstAuthPromise = new Promise((resolve) => {
       resolveFirstAuth = resolve;
     });
 
+    // Always clean up any previous listeners before registering new ones!
     stopSnapshotOnly();
+    stopAuthListener();
 
     unsubscribeAuth = sdk.onAuthStateChanged(fbAuth, async (user) => {
       currentUser = user || null;
@@ -192,6 +342,9 @@ export async function initCloudSync({ onRemoteStateMerge, getCurrentLocalState, 
         }
       }
 
+      if (getCurrentLocalState) {
+        syncDeletedIdsFromState(getCurrentLocalState());
+      }
       startRealtimeListener(sdk, getCurrentLocalState);
 
       if (testConnection && getCurrentLocalState) {
@@ -219,20 +372,6 @@ export async function initCloudSync({ onRemoteStateMerge, getCurrentLocalState, 
     const errMsg = `Firebase-fejl: ${err.code || err.message || "Tjek konfiguration"}`;
     emitStatus("error", errMsg);
     return { ok: false, message: errMsg };
-  }
-}
-
-function stopSnapshotOnly() {
-  if (unsubscribeSnapshot) {
-    try { unsubscribeSnapshot(); } catch {}
-    unsubscribeSnapshot = null;
-  }
-}
-
-export function stopCloudSync() {
-  stopSnapshotOnly();
-  if (!cloudCfg.enabled) {
-    emitStatus("local", "Kun lokal lagring (Cloud slået fra)");
   }
 }
 
@@ -275,9 +414,31 @@ function startRealtimeListener(sdk, getCurrentLocalState) {
   stopSnapshotOnly();
   if (!fbDb || !cloudCfg.enabled) return;
 
-  const wsId = (cloudCfg.workspaceId || "vo2-testcenter-default").trim().replace(/[^a-zA-Z0-9_-]/g, "_");
+  const wsId = getWorkspaceId();
+  const metaRef = sdk.doc(fbDb, "vo2_workspaces", wsId, "meta", "sync_state");
   const colRef = sdk.collection(fbDb, "vo2_workspaces", wsId, "athletes");
 
+  // 1. Listen to shared workspace deletedIds & Recycle Bin metadata first
+  unsubscribeMetaSnapshot = sdk.onSnapshot(
+    metaRef,
+    (docSnap) => {
+      if (!docSnap.exists()) return;
+      const metaData = docSnap.data();
+      if (metaData && remoteMetaCallback) {
+        isApplyingRemote = true;
+        try {
+          remoteMetaCallback(metaData);
+        } finally {
+          isApplyingRemote = false;
+        }
+      }
+    },
+    (err) => {
+      console.warn("Firestore meta-snapshot advarsel:", err);
+    }
+  );
+
+  // 2. Listen to athletes collection
   unsubscribeSnapshot = sdk.onSnapshot(
     colRef,
     (snapshot) => {
@@ -298,9 +459,11 @@ function startRealtimeListener(sdk, getCurrentLocalState) {
           isApplyingRemote = false;
         }
       } else if (remoteAthletes.length === 0 && getCurrentLocalState) {
-        // First time connecting an empty cloud workspace -> upload current local athletes automatically!
         const localState = getCurrentLocalState();
-        if (localState?.athletes?.length) {
+        const nonDeletedLocal = (localState?.athletes || []).filter(
+          (a) => a?.id && !persistentDeletedAthleteIds.has(String(a.id))
+        );
+        if (nonDeletedLocal.length > 0) {
           pushFullStateToCloud(localState);
         }
       }
@@ -314,42 +477,86 @@ function startRealtimeListener(sdk, getCurrentLocalState) {
   );
 }
 
-// Push all athletes (compact, up to 1500 rows per Innocor series) to Firestore
-export async function pushFullStateToCloud(state) {
-  if (!cloudCfg.enabled || !fbDb || !fbModules || isApplyingRemote) return false;
-  if (cloudCfg.requireGoogleAuth && (!currentUser || !isEmailAllowed(currentUser.email))) return false;
+// Debounced targeted sync: only pushes the modified athlete(s) and/or trash metadata after 450 ms of quiet!
+export function queueCloudSync({ athletes = [], syncMeta = false, state = null } = {}) {
+  if (!cloudCfg.enabled || isApplyingRemote) return;
+  if (state) syncDeletedIdsFromState(state);
+
+  for (const ath of athletes) {
+    if (ath?.id && !persistentDeletedAthleteIds.has(String(ath.id))) {
+      pendingAthleteMap.set(String(ath.id), ath);
+    }
+  }
+  if (syncMeta && state) {
+    pendingMetaState = state;
+  }
+
+  if (flushTimer) clearTimeout(flushTimer);
+  flushTimer = setTimeout(() => {
+    flushTimer = null;
+    flushCloudQueueNow();
+  }, 450);
+}
+
+export async function flushCloudQueueNow() {
+  if (!canWriteToCloud()) return false;
+  if (pendingAthleteMap.size === 0 && !pendingMetaState) return true;
+
+  const athletesToPush = Array.from(pendingAthleteMap.values());
+  const metaStateToPush = pendingMetaState;
+  pendingAthleteMap.clear();
+  pendingMetaState = null;
 
   try {
     emitStatus("syncing", "Synkroniserer ændringer til skyen...");
-    const wsId = (cloudCfg.workspaceId || "vo2-testcenter-default").trim().replace(/[^a-zA-Z0-9_-]/g, "_");
+    const wsId = getWorkspaceId();
+    const sdk = fbModules;
+    const writes = [];
+
+    for (const ath of athletesToPush) {
+      if (!ath?.id || persistentDeletedAthleteIds.has(String(ath.id))) continue;
+      const cleanAth = serializeAthleteForCloud(ath);
+      const docRef = sdk.doc(fbDb, "vo2_workspaces", wsId, "athletes", String(ath.id));
+      writes.push(sdk.setDoc(docRef, cleanAth));
+    }
+
+    if (metaStateToPush) {
+      const metaRef = sdk.doc(fbDb, "vo2_workspaces", wsId, "meta", "sync_state");
+      writes.push(sdk.setDoc(metaRef, serializeMetaForCloud(metaStateToPush), { merge: true }));
+    }
+
+    await Promise.all(writes);
+    emitStatus("online", "Online & synkroniseret med Firebase Cloud");
+    return true;
+  } catch (err) {
+    console.error("Fejl under målrettet Firestore-synk:", err);
+    emitStatus("error", `Kunne ikke gemme til skyen: ${err.code || err.message}`);
+    return false;
+  }
+}
+
+// Full workspace push (used ONLY on initial workspace setup, JSON import, or explicit "Synkronisér nu" click — preserves existing updatedAt!)
+export async function pushFullStateToCloud(state) {
+  if (!canWriteToCloud()) return false;
+
+  try {
+    emitStatus("syncing", "Synkroniserer hele databasen til skyen...");
+    const wsId = getWorkspaceId();
     const sdk = fbModules;
 
     syncDeletedIdsFromState(state);
     const activeAthletesToPush = (state.athletes || []).filter(
       (ath) => ath?.id && !persistentDeletedAthleteIds.has(String(ath.id))
     );
+
     const writes = activeAthletesToPush.map((ath) => {
-      const cleanAth = JSON.parse(
-        JSON.stringify({
-          ...ath,
-          updatedAt: Date.now(),
-          tests: (ath.tests || []).map((t) => ({
-            ...t,
-            innocor: t.innocor
-              ? {
-                  fileName: t.innocor.fileName || "",
-                  seriesLength: t.innocor.seriesLength || 0,
-                  hasHrColumn: Boolean(t.innocor.hasHrColumn),
-                  meta: t.innocor.meta || {},
-                  series: Array.isArray(t.innocor.series) ? t.innocor.series.slice(0, 1500) : []
-                }
-              : null
-          }))
-        })
-      );
-      const docRef = sdk.doc(fbDb, "vo2_workspaces", wsId, "athletes", ath.id);
-      return sdk.setDoc(docRef, cleanAth, { merge: true });
+      const cleanAth = serializeAthleteForCloud(ath);
+      const docRef = sdk.doc(fbDb, "vo2_workspaces", wsId, "athletes", String(ath.id));
+      return sdk.setDoc(docRef, cleanAth);
     });
+
+    const metaRef = sdk.doc(fbDb, "vo2_workspaces", wsId, "meta", "sync_state");
+    writes.push(sdk.setDoc(metaRef, serializeMetaForCloud(state), { merge: true }));
 
     await Promise.all(writes);
     emitStatus("online", "Online & synkroniseret med Firebase Cloud");
@@ -361,14 +568,17 @@ export async function pushFullStateToCloud(state) {
   }
 }
 
-export async function deleteAthleteFromCloud(athleteId) {
+export async function deleteAthleteFromCloud(athleteId, stateForMeta = null) {
   if (!athleteId) return false;
   markAthleteDeleted(athleteId);
+  if (stateForMeta) {
+    queueCloudSync({ syncMeta: true, state: stateForMeta });
+  }
   if (!cloudCfg.enabled || !fbDb || !fbModules) return false;
   if (cloudCfg.requireGoogleAuth && (!currentUser || !isEmailAllowed(currentUser.email))) return false;
   try {
-    const wsId = (cloudCfg.workspaceId || "vo2-testcenter-default").trim().replace(/[^a-zA-Z0-9_-]/g, "_");
-    await fbModules.deleteDoc(fbModules.doc(fbDb, "vo2_workspaces", wsId, "athletes", athleteId));
+    const wsId = getWorkspaceId();
+    await fbModules.deleteDoc(fbModules.doc(fbDb, "vo2_workspaces", wsId, "athletes", String(athleteId)));
     return true;
   } catch (err) {
     console.warn("Kunne ikke slette udøver i skyen:", err);

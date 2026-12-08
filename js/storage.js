@@ -269,6 +269,7 @@ export function createTestOption(modality, tplKey, testNumber = 1, baseMetrics =
 
   return {
     id: `test_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    updatedAt: Date.now(),
     testNumber,
     templateKey: tpl.key,
     label: `Test #${testNumber} – ${isCycling ? "Cykel" : "Løb"}`,
