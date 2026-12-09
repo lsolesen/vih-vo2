@@ -1,3 +1,4 @@
+import { isIpadHelperMode, initIpadHelperMode, buildFirestoreLiveCaptureRuleSnippet, cleanupExpiredLiveCaptures } from "./ipad-helper.js";
 import { installGlobalFocusGuard } from "./focus-guard.js";
 // js/app.js — Main application controller (v19: Equipment & Tester tracking, Start-Speed Wizard, Deep Single-Test Physiology & Cross-Athlete Lab Analytics)
 import { loadState, saveState, ensureLabSettings, getSeedState, resetStorageToSeed, clearStorageCompletely, createTestOption, PROTOCOLS_BY_MODALITY, parseAthleteTags, normalizeSexValue, isExampleAthlete, STATIC_DEFAULT_LOGO_CANDIDATES } from "./storage.js";
@@ -836,7 +837,8 @@ function renderActivePanel() {
       onSave: persist,
       onRefreshHeader: renderHeaderAndTabs,
       onOpenRawInnocor: openRawInnocorModal,
-      onOpenNewTestModal: () => openNewTestModal()
+      onOpenNewTestModal: () => openNewTestModal(),
+      onOpenCloudSettings: () => openCloudSettingsModal("cloud")
     });
   } else if (activeSubTab === "analysis") {
     renderAnalysisPage({ athlete: ath, test, onSave: () => { persist(); renderHeaderAndTabs(); } });
@@ -1197,35 +1199,21 @@ function updateFirestoreRulesPreview() {
   const emails = emailsRaw.split(/[,;\n]+/).map((e) => e.trim().toLowerCase()).filter(Boolean);
   const wsId = (document.getElementById("cloudWorkspaceInput")?.value || "vo2-testcenter-default").trim().replace(/[^a-zA-Z0-9_-]/g, "_");
 
-  if (reqAuth && emails.length > 0) {
-    pre.textContent = `rules_version = '2';
+  const hostAuthExpr = reqAuth && emails.length > 0
+    ? `request.auth != null && request.auth.token.email in [${emails.map((e) => `"${e}"`).join(", ")}]`
+    : reqAuth
+    ? "request.auth != null"
+    : "true";
+
+  pre.textContent = `rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
     match /vo2_workspaces/${wsId}/{document=**} {
-      allow read, write: if request.auth != null
-        && request.auth.token.email in [${emails.map((e) => `"${e}"`).join(", ")}];
+      allow read, write: if ${hostAuthExpr};
     }
+${buildFirestoreLiveCaptureRuleSnippet(hostAuthExpr)}
   }
 }`;
-  } else if (reqAuth) {
-    pre.textContent = `rules_version = '2';
-service cloud.firestore {
-  match /databases/{database}/documents {
-    match /vo2_workspaces/${wsId}/{document=**} {
-      allow read, write: if request.auth != null;
-    }
-  }
-}`;
-  } else {
-    pre.textContent = `rules_version = '2';
-service cloud.firestore {
-  match /databases/{database}/documents {
-    match /vo2_workspaces/${wsId}/{document=**} {
-      allow read, write: if true;
-    }
-  }
-}`;
-  }
 }
 
 function updateTrashCountBadge() {
@@ -2046,7 +2034,6 @@ function bindEvents() {
 function esc(s) { return String(s || "").replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;"); }
 
 document.addEventListener("DOMContentLoaded", () => {
-  installGlobalFocusGuard();
   if ("serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "localhost" || location.hostname === "127.0.0.1")) {
     window.addEventListener("load", () => {
       navigator.serviceWorker.register("./sw.js").catch((err) => {
@@ -2055,6 +2042,15 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   }
 
+  if (isIpadHelperMode()) {
+    initIpadHelperMode();
+    return;
+  }
+  window.addEventListener("hashchange", () => {
+    if (isIpadHelperMode()) initIpadHelperMode();
+  });
+
+  installGlobalFocusGuard();
   onCloudStatusChange(updateCloudUiIndicator);
   updateCloudUiIndicator(getCloudState());
   ensureExamplesPresentInState();
@@ -2067,5 +2063,7 @@ document.addEventListener("DOMContentLoaded", () => {
     onRemoteStateMerge: mergeRemoteAthletesIntoState,
     onRemoteMetaMerge: mergeRemoteMetaIntoState,
     getCurrentLocalState: () => state
+  }).then(() => {
+    cleanupExpiredLiveCaptures();
   });
 });

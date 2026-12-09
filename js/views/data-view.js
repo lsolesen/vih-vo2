@@ -1,3 +1,4 @@
+import { openHostIpadQrModal, ensureHostLiveCaptureSync } from "../ipad-helper.js";
 import { installGlobalFocusGuard, restorePendingFocus } from "../focus-guard.js";
 // js/views/data-view.js — Tab 1: Compact session strip, Innocor upload (updates athlete profile & theoretical HRmax), interactive timeline + step & max table
 import { parseInnocorCsv, parseInnocorFile, parsePastedStepsFromOldSheet, autoDetectStepIntervals, autoSliceContinuousStepIntervals, autoSliceContinuousRampIntervals, detectPauseSplitInSingleInnocor, extractStepAveragesFromInnocor, findRowRangeByEndTime, findPeakVo2Window } from "../innocor-parser.js";
@@ -29,7 +30,7 @@ function toIsoDateInputValue(raw) {
   return "";
 }
 
-export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipment, onSave, onRefreshHeader, onOpenRawInnocor, onOpenNewTestModal }) {
+export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipment, onSave, onRefreshHeader, onOpenRawInnocor, onOpenNewTestModal, onOpenCloudSettings }) {
   installGlobalFocusGuard();
   const container = document.getElementById("dataContent");
   if (!container) return;
@@ -183,7 +184,7 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
             ${s.isIncomplete ? `<span class="incomplete-step-badge" title="Trin ikke gennemført / VO2 ikke medregnet">⚠ Ufuldstændig</span>` : ""}
           </div>
         </td>
-        <td><input type="text" class="cell-input s-end" placeholder="03:00" title="Skriv sluttid fra dit papir (mm:ss) — henter automatisk 60s fra Innocor!" value="${esc(s.endTime || "")}" /></td>
+        <td><input type="text" class="cell-input s-end" placeholder="03:00" title="${s.startTime ? `Starttid: ${esc(s.startTime)} · ` : ""}Skriv sluttid (mm:ss) — henter automatisk 60s fra Innocor!" value="${esc(s.endTime || "")}" /></td>
         <td><input type="number" step="0.5" class="cell-input s-int" placeholder="${unit}" value="${s.intensity ?? ""}" /></td>
         ${showPerStepLactateCol ? `<td><input type="number" step="0.1" class="cell-input s-lac" placeholder="mmol/L" value="${s.lactate ?? ""}" /></td>` : ""}
         <td><input type="number" step="1" class="cell-input s-hr ${isHrBad ? "cell-input-anomaly" : ""}" title="${isHrBad ? "⚠️ Pulsen afviger fra protokollen/VO2 (muligt udfald)" : ""}" placeholder="bpm" value="${s.hr ?? ""}" /></td>
@@ -556,6 +557,7 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
           <p class="card-sub">${isCycling ? "Kontinuerlige watt-trin uden laktatpauser — sidste 60 sekunders steady-state VO2/puls udtrækkes automatisk ved hvert trins sluttid." : "Tast hastighed/watt og dine laktatmålinger fra papiret. Skriver du sluttid (<code>mm:ss</code>) eller rækker, udtrækkes sidste minuts VO2, VCO2, VE, RQ, puls og steady-state CV% automatisk."}</p>
         </div>
         <div class="btn-group">
+          <button type="button" id="openIpadQrBtn" class="btn btn-secondary btn-sm ${test.liveCaptureSession?.status === "open" ? "ipad-qr-active-btn" : ""}" title="Åbn QR-kode til Hjælper-iPad (kun tider, laktat & puls)">${test.liveCaptureSession?.status === "open" ? "🟢 iPad aktiv" : "📱 iPad QR"}</button>
           <button type="button" id="pasteOldStepsBtn" class="btn btn-accent btn-sm" title="Indsæt laktat eller trindata fra Excel">Indsæt laktat / trin fra Excel</button>
           <button type="button" id="markLastIncompleteBtn" class="btn btn-ghost btn-xs" title="Markér sidste trin som ufuldstændigt (nulstiller VO2 på trinnet, hvis VO2 ikke nåede at komme med)">⚠ Sidste trin ufuldst.</button>
           <button type="button" id="addStepBtn" class="btn btn-primary btn-sm">+ Tilføj trin</button>
@@ -629,8 +631,13 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
   const saveAndRender = () => {
     onSave();
     onRefreshHeader();
-    renderDataPage({ athlete, test, labSettings, onUpdateLabEquipment, onSave, onRefreshHeader, onOpenRawInnocor, onOpenNewTestModal });
+    renderDataPage({ athlete, test, labSettings, onUpdateLabEquipment, onSave, onRefreshHeader, onOpenRawInnocor, onOpenNewTestModal, onOpenCloudSettings });
   };
+
+  ensureHostLiveCaptureSync({ test, onTestUpdated: saveAndRender });
+  document.getElementById("openIpadQrBtn")?.addEventListener("click", () => {
+    openHostIpadQrModal({ test, athlete, onTestUpdated: saveAndRender, onOpenCloudSettings });
+  });
 
   bindAnomalyAlertEvents(container, { test, analysis, onSaveAndRerender: saveAndRender });
 
@@ -1469,7 +1476,7 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
 
         onSave();
         onRefreshHeader();
-        renderDataPage({ athlete, test, labSettings, onUpdateLabEquipment, onSave, onRefreshHeader, onOpenRawInnocor, onOpenNewTestModal });
+        renderDataPage({ athlete, test, labSettings, onUpdateLabEquipment, onSave, onRefreshHeader, onOpenRawInnocor, onOpenNewTestModal, onOpenCloudSettings });
 
         // Focus & highlight the blank intensity input on the newly inserted step so user is guided right to typing km/t or Watt!
         setTimeout(() => {

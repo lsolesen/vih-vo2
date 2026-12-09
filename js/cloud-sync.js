@@ -616,3 +616,27 @@ export async function deleteAthleteFromCloud(athleteId, stateForMeta = null) {
     return false;
   }
 }
+
+
+export async function getFirestoreForLiveCapture(customConfig = null) {
+  const sdk = await loadFirebaseSdk();
+  if (customConfig && customConfig.apiKey && customConfig.projectId) {
+    const appName = `vo2ipad_${customConfig.projectId}`;
+    const existingApps = sdk.getApps ? sdk.getApps() : [];
+    const app = existingApps.find((a) => a.name === appName) || sdk.initializeApp(customConfig, appName);
+    const db = getOrInitFirestore(sdk, app);
+    return { sdk, db, config: customConfig };
+  }
+  const cfg = cloudCfg?.firebaseConfig;
+  if (!cfg?.apiKey || !cfg?.projectId) {
+    return { sdk: null, db: null, config: null };
+  }
+  if (!fbApp || !fbDb) {
+    const appName = `vo2lab_${cfg.projectId}`;
+    const existingApps = sdk.getApps ? sdk.getApps() : [];
+    fbApp = existingApps.find((a) => a.name === appName) || sdk.initializeApp(cfg, appName);
+    fbDb = getOrInitFirestore(sdk, fbApp);
+    fbAuth = sdk.getAuth(fbApp);
+  }
+  return { sdk, db: fbDb, config: cfg };
+}
