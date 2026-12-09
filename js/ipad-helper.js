@@ -5,7 +5,7 @@
 import { generateQrSvg } from "./qr-svg.js";
 import { getFirestoreForLiveCapture, getCloudState } from "./cloud-sync.js";
 import { findRowRangeByEndTime, extractStepAveragesFromInnocor } from "./innocor-parser.js";
-import { findProtocolMeta } from "./storage.js";
+import { findProtocolMeta, parseAthleteTags, DEFAULT_CATEGORIES, DEFAULT_LAB_SETTINGS } from "./storage.js";
 
 const LIVE_COLLECTION = "vo2_live_captures";
 const IPAD_BACKUPS_KEY = "vo2_ipad_local_backups_v1";
@@ -151,6 +151,14 @@ export async function cleanupExpiredLiveCaptures() {
   saveHostSessionsLog(remaining);
 }
 
+function formatDobDanish(rawDob) {
+  const s = String(rawDob || "").trim();
+  if (!s) return "";
+  const m = s.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (m) return `${m[3]}-${m[2]}-${m[1]}`;
+  return s;
+}
+
 function buildProtocolInfoForIpad(test, steps, maxPhaseSteps) {
   const isCycling = test.modality === "cycling";
   const tpl = findProtocolMeta(test.modality, test.templateKey);
@@ -186,7 +194,7 @@ function buildProtocolInfoForIpad(test, steps, maxPhaseSteps) {
   return { protocolLabel, protocolSummary: stepTrackSummary };
 }
 
-function buildSkeletonFromTest(test, athlete) {
+function buildSkeletonFromTest(test, athlete, labSettings = null) {
   const isCycling = test.modality === "cycling";
   const isPureMax = test.protocolType === "vo2_max";
   const isPureRunningMax = !isCycling && isPureMax;
@@ -256,11 +264,46 @@ function buildSkeletonFromTest(test, athlete) {
     : (test.label || (isCycling ? "Cykeltest" : "Løbetest"));
 
   const protoInfo = buildProtocolInfoForIpad(test, steps, maxPhaseSteps);
+  const prof = athlete?.profile || {};
+  const sm = test.sessionMetrics || {};
+  const existingTags = parseAthleteTags(prof);
+  const rawCats = Array.isArray(labSettings?.knownCategories) && labSettings.knownCategories.length
+    ? labSettings.knownCategories
+    : DEFAULT_CATEGORIES;
+  const knownCategories = Array.from(new Set(rawCats.map((c) => String(c || "").trim()).filter(Boolean)))
+    .filter((c) => c.toLowerCase() !== "eksempel" || prof.category === c);
+  if (prof.category && !knownCategories.includes(prof.category)) {
+    knownCategories.unshift(prof.category);
+  }
+
+  const knownGroups = Array.from(new Set([
+    ...(DEFAULT_LAB_SETTINGS.knownGroups || []),
+    ...(labSettings?.knownGroups || []),
+    ...existingTags
+  ])).map((g) => String(g || "").trim()).filter((g) => Boolean(g) && !g.includes("@"));
+
+  const cleanEmail = String(prof.email || "").trim();
+  const athleteInfo = {
+    consentAccepted: Boolean(prof.consentAccepted),
+    consentAcceptedAt: prof.consentAcceptedAt || null,
+    email: cleanEmail,
+    initialEmailPrefilled: Boolean(cleanEmail),
+    category: String(prof.category || "").trim(),
+    selectedTag: existingTags[0] || "",
+    extraTags: existingTags.slice(1),
+    activeHeightCm: numOrNull(sm.heightCm),
+    activeWeightKg: numOrNull(sm.weightKg),
+    activeDob: String(prof.dob || "").trim(),
+    userEditedOnIpad: false
+  };
 
   return {
     ownerAthleteId: String(athlete?.id || ""),
     ownerTestId: String(test.id || ""),
     title: safeTitle,
+    athleteInfo,
+    knownCategories,
+    knownGroups,
     protocolLabel: protoInfo.protocolLabel,
     protocolSummary: protoInfo.protocolSummary,
     modality: test.modality || "running",
@@ -391,10 +434,12 @@ function syncStepArrayFromRemote(localArr, remoteArr, { isCycling, isInclineEdit
   return changed;
 }
 
-function applyRemoteCaptureToHostTest(test, capData) {
+function applyRemoteCaptureToHostTest(test, capData, targetAthlete = null) {
   if (!test || !capData) return false;
-  // Extra safety guard: NEVER apply remote capture if ownerTestId mismatches!
   if (capData.ownerTestId && String(capData.ownerTestId) !== String(test.id)) {
+    return false;
+  }
+  if (targetAthlete && capData.ownerAthleteId && String(capData.ownerAthleteId) !== String(targetAthlete.id)) {
     return false;
   }
 
@@ -402,6 +447,45 @@ function applyRemoteCaptureToHostTest(test, capData) {
   const isCycling = test.modality === "cycling";
   const isPureRunningMax = !isCycling && test.protocolType === "vo2_max";
   const wKg = Number(test.sessionMetrics?.weightKg) || 75;
+
+  // Sync Athlete Consent, Email, Category & Predefined Tag entered on iPad back to Host Athlete Profile!
+  const ai = capData.athleteInfo;
+  if (targetAthlete && ai && typeof ai === "object" && (capData.ipadConnectedAt || capData.hasIpadEdits || ai.userEditedOnIpad)) {
+    if (!targetAthlete.profile) {
+      targetAthlete.profile = { name: "Udøver", sex: "Mand", dob: "", email: "", consentAccepted: false, consentAcceptedAt: null, category: "", groupTag: "" };
+    }
+    const tp = targetAthlete.profile;
+    if (ai.consentAccepted === true && !tp.consentAccepted) {
+      tp.consentAccepted = true;
+      tp.consentAcceptedAt = ai.consentAcceptedAt || new Date().toISOString();
+      changed = true;
+    }
+    if (ai.userEditedOnIpad) {
+      const nextEmail = String(ai.email || "").trim();
+      if (nextEmail && tp.email !== nextEmail) {
+        tp.email = nextEmail;
+        changed = true;
+      }
+      if (ai.category !== undefined) {
+        const nextCat = String(ai.category || "").trim();
+        if ((tp.category || "") !== nextCat) {
+          tp.category = nextCat;
+          changed = true;
+        }
+      }
+      if (ai.selectedTag !== undefined) {
+        const chosenTag = String(ai.selectedTag || "").trim();
+        const extra = Array.isArray(ai.extraTags) ? ai.extraTags.map((x) => String(x || "").trim()).filter(Boolean) : [];
+        const combinedTags = Array.from(new Set([chosenTag, ...extra].filter((t) => Boolean(t) && !t.includes("@"))));
+        const nextGroupTag = combinedTags.join(", ");
+        if ((tp.groupTag || "") !== nextGroupTag) {
+          tp.groupTag = nextGroupTag;
+          tp.tags = combinedTags;
+          changed = true;
+        }
+      }
+    }
+  }
 
   // Only sync overall `fixedInclinePct` if it was explicitly edited on the iPad!
   const remoteFixedInc = !isCycling && capData.inclineEditedOnIpad ? numOrNull(capData.fixedInclinePct) : null;
@@ -524,6 +608,7 @@ export async function ensureHostLiveCaptureSync({ athlete, test, resolveLiveTarg
     ownerTestId,
     resolveLiveTarget,
     onLiveTargetUpdated,
+    fallbackAthlete: athlete || null,
     fallbackTest: test
   });
 
@@ -539,6 +624,7 @@ export async function ensureHostLiveCaptureSync({ athlete, test, resolveLiveTarg
       const reg = hostCallbackRegistry.get(sessionId);
       const resolved = reg?.resolveLiveTarget ? reg.resolveLiveTarget(reg.ownerAthleteId, reg.ownerTestId) : null;
       const targetTest = resolved?.test || reg?.fallbackTest;
+      const targetAthlete = resolved?.athlete || reg?.fallbackAthlete || null;
 
       // If target test was deleted or no longer owns this open session, detach listener immediately!
       if (!targetTest || targetTest.liveCaptureSession?.sessionId !== sessionId) {
@@ -569,7 +655,7 @@ export async function ensureHostLiveCaptureSync({ athlete, test, resolveLiveTarg
 
       const prevConn = Boolean(targetTest.liveCaptureSession.ipadConnected);
       const nextConn = Boolean(data.ipadConnectedAt);
-      const changed = applyRemoteCaptureToHostTest(targetTest, data);
+      const changed = applyRemoteCaptureToHostTest(targetTest, data, targetAthlete);
       targetTest.liveCaptureSession.lastSyncAt = data.updatedAt || Date.now();
       targetTest.liveCaptureSession.ipadConnected = nextConn;
 
@@ -618,7 +704,7 @@ function buildIpadQrUrl(baseUrl, sessionId, config) {
   return `${cleanBase}#${hash}`;
 }
 
-export async function openHostIpadQrModal({ test, athlete, resolveLiveTarget, onLiveTargetUpdated, onTestUpdated, onOpenCloudSettings }) {
+export async function openHostIpadQrModal({ test, athlete, labSettings = null, resolveLiveTarget, onLiveTargetUpdated, onTestUpdated, onOpenCloudSettings }) {
   if (!test) return;
 
   let modal = document.getElementById("ipadQrHostModal");
@@ -688,7 +774,7 @@ export async function openHostIpadQrModal({ test, athlete, resolveLiveTarget, on
     ? test.liveCaptureSession.sessionId
     : null;
 
-  const skeleton = buildSkeletonFromTest(test, athlete);
+  const skeleton = buildSkeletonFromTest(test, athlete, labSettings);
   const expiresAt = now + SESSION_TTL_MS;
 
   try {
@@ -746,8 +832,21 @@ export async function openHostIpadQrModal({ test, athlete, resolveLiveTarget, on
         if (onTestUpdated) onTestUpdated();
       } else {
         try {
-          applyRemoteCaptureToHostTest(test, existingData);
+          applyRemoteCaptureToHostTest(test, existingData, athlete);
+          const refreshedSkeleton = buildSkeletonFromTest(test, athlete, labSettings);
+          const mergedAthleteInfo = existingData.athleteInfo && typeof existingData.athleteInfo === "object"
+            ? {
+                ...refreshedSkeleton.athleteInfo,
+                ...existingData.athleteInfo,
+                activeHeightCm: refreshedSkeleton.athleteInfo.activeHeightCm,
+                activeWeightKg: refreshedSkeleton.athleteInfo.activeWeightKg,
+                activeDob: refreshedSkeleton.athleteInfo.activeDob
+              }
+            : refreshedSkeleton.athleteInfo;
           await sdk.updateDoc(docRef, {
+            knownCategories: refreshedSkeleton.knownCategories,
+            knownGroups: refreshedSkeleton.knownGroups,
+            athleteInfo: mergedAthleteInfo,
             protocolLabel: skeleton.protocolLabel,
             protocolSummary: skeleton.protocolSummary,
             fixedInclinePct: numOrNull(test.fixedInclinePct) ?? skeleton.fixedInclinePct,
@@ -901,7 +1000,7 @@ ${buildFirestoreLiveCaptureRuleSnippet(hostAuthExpr)}
         const ref = sdk.doc(db, LIVE_COLLECTION, sessionId);
         const snap = await sdk.getDoc(ref);
         if (snap.exists()) {
-          applyRemoteCaptureToHostTest(test, snap.data());
+          applyRemoteCaptureToHostTest(test, snap.data(), athlete);
         }
         await sdk.setDoc(ref, {
           sessionId,
@@ -930,6 +1029,7 @@ ${buildFirestoreLiveCaptureRuleSnippet(hostAuthExpr)}
           status: "wiped",
           wipedAt: Date.now(),
           wipedAck: false,
+          athleteInfo: null,
           steps: [],
           maxPhaseSteps: [],
           maxSummary: null,
@@ -1000,6 +1100,9 @@ function upsertSingleIpadBackup(sessionId, payload, connectionMeta) {
     lactateSampleSec: payload.lactateSampleSec ?? 30,
     unit: payload.unit || "km/t",
     status: payload.status || "open",
+    athleteInfo: payload.athleteInfo || null,
+    knownCategories: payload.knownCategories || [],
+    knownGroups: payload.knownGroups || [],
     steps: payload.steps || [],
     maxPhaseSteps: payload.maxPhaseSteps || [],
     maxSummary: payload.maxSummary || {},
@@ -1119,12 +1222,14 @@ export async function initIpadHelperMode() {
     try {
       const saved = JSON.parse(sessionStorage.getItem(uiPrefsKey));
       return {
+        showUserPanel: saved?.showUserPanel !== undefined ? Boolean(saved.showUserPanel) : true,
+        unlockEmailEdit: Boolean(saved?.unlockEmailEdit),
         showClockWidget: saved?.showClockWidget !== undefined ? Boolean(saved.showClockWidget) : true,
         showHrCol: saved?.showHrCol !== undefined ? Boolean(saved.showHrCol) : false,
         activePhaseTab: saved?.activePhaseTab === "max_ramp" ? "max_ramp" : "submax"
       };
     } catch {
-      return { showClockWidget: true, showHrCol: false, activePhaseTab: "submax" };
+      return { showUserPanel: true, unlockEmailEdit: false, showClockWidget: true, showHrCol: false, activePhaseTab: "submax" };
     }
   })();
   const saveUiPrefs = () => {
@@ -1709,6 +1814,7 @@ export async function initIpadHelperMode() {
           hasIpadEdits: true,
           inclineEditedOnIpad: Boolean(sessionState.inclineEditedOnIpad),
           fixedInclinePct: numOrNull(sessionState.fixedInclinePct) ?? 0,
+          athleteInfo: sessionState.athleteInfo || null,
           steps: sessionState.steps || [],
           maxPhaseSteps: sessionState.maxPhaseSteps || [],
           maxSummary: sessionState.maxSummary || {},
@@ -2029,6 +2135,129 @@ export async function initIpadHelperMode() {
     pickerModal.classList.remove("hidden");
   }
 
+  function ensureSessionAthleteInfo() {
+    if (!sessionState.athleteInfo || typeof sessionState.athleteInfo !== "object") {
+      sessionState.athleteInfo = {
+        consentAccepted: false,
+        consentAcceptedAt: null,
+        email: "",
+        initialEmailPrefilled: false,
+        category: "",
+        selectedTag: "",
+        extraTags: [],
+        activeHeightCm: null,
+        activeWeightKg: null,
+        activeDob: "",
+        userEditedOnIpad: false
+      };
+    }
+    return sessionState.athleteInfo;
+  }
+
+  function renderUserConsentAndProfileHtml(isLocked) {
+    const ai = ensureSessionAthleteInfo();
+    const consented = Boolean(ai.consentAccepted);
+    // Always force panel visible if consent has NOT been accepted yet!
+    if (consented && !uiPrefs.showUserPanel) return "";
+
+    const cats = Array.isArray(sessionState.knownCategories) && sessionState.knownCategories.length
+      ? sessionState.knownCategories
+      : ["Højskoleelev", "Efterskoleelev", "Ekstern", "Gymnasie"];
+    const groups = Array.isArray(sessionState.knownGroups) ? sessionState.knownGroups : [];
+    const allCatOptions = ai.category && !cats.includes(ai.category) ? [ai.category, ...cats] : cats;
+    const allTagOptions = ai.selectedTag && !groups.includes(ai.selectedTag) ? [ai.selectedTag, ...groups] : groups;
+
+    const fieldsDisabled = Boolean(isLocked || !consented);
+    const hasHeight = typeof ai.activeHeightCm === "number" && ai.activeHeightCm > 0;
+    const hasWeight = typeof ai.activeWeightKg === "number" && ai.activeWeightKg > 0;
+    const hasDob = Boolean(String(ai.activeDob || "").trim());
+
+    const showReadonlyEmailChip = Boolean(ai.initialEmailPrefilled && ai.email && !uiPrefs.unlockEmailEdit);
+
+    return `
+      <div class="ipad-user-card ${!consented ? "needs-consent" : "is-consented"} mb-8">
+        <!-- Step 1: Samtykke (Consent Banner / Status) -->
+        ${!consented ? `
+          <div class="ipad-consent-banner">
+            <div class="ipad-consent-text">
+              <strong>🛡️ Samtykke før start:</strong> Jeg giver samtykke til, at mine testdata gemmes <strong>lokalt og i skyen</strong> til fysiologisk <strong>analyse</strong> samt <strong>sammenligning</strong>.
+            </div>
+            ${!isLocked ? `
+              <button type="button" id="ipadAcceptConsentBtn" class="ipad-consent-ok-btn">
+                ✓ OK — Giv samtykke
+              </button>
+            ` : `<span class="badge badge-neutral">Ikke bekræftet</span>`}
+          </div>
+        ` : ""}
+
+        <!-- Step 2: E-mail, Kategori, Tag & Active Højde / Vægt / Fødselsdato -->
+        <div class="ipad-user-grid ${!consented ? "is-gated" : ""}">
+          ${consented ? `
+            <div class="ipad-consent-done-pill" title="Samtykke givet til analyse, sammenligning samt lokal og cloud-lagring">
+              <span>✓ Samtykke OK</span>
+            </div>
+          ` : ""}
+
+          <!-- E-mail field (displays existing e-mail, or allows filling it in if empty / unlocked) -->
+          <div class="ipad-user-field ipad-uf-email">
+            <label for="ipadUserEmailInp">E-mail</label>
+            ${showReadonlyEmailChip ? `
+              <div class="ipad-email-display">
+                <span class="ipad-email-txt" title="${esc(ai.email)}">✉️ ${esc(ai.email)}</span>
+                ${!fieldsDisabled ? `<button type="button" id="ipadUnlockEmailBtn" class="ipad-mini-edit-btn" title="Ret e-mail">Ret</button>` : ""}
+              </div>
+            ` : `
+              <input
+                id="ipadUserEmailInp"
+                type="email"
+                inputmode="email"
+                autocomplete="email"
+                class="ipad-user-input"
+                ${fieldsDisabled ? "disabled" : ""}
+                placeholder="${!consented ? "Klik OK til samtykke først..." : "Indtast e-mail..."}"
+                value="${esc(ai.email || "")}"
+              />
+            `}
+          </div>
+
+          <!-- Kategori dropdown (from predefined list) -->
+          <div class="ipad-user-field">
+            <label for="ipadUserCategorySel">Kategori</label>
+            <select id="ipadUserCategorySel" class="ipad-user-select" ${fieldsDisabled ? "disabled" : ""}>
+              <option value="" ${!ai.category ? "selected" : ""}>Vælg kategori...</option>
+              ${allCatOptions.map((c) => `<option value="${esc(c)}" ${ai.category === c ? "selected" : ""}>${esc(c)}</option>`).join("")}
+            </select>
+          </div>
+
+          <!-- Tag / Gruppe dropdown (from predefined list) -->
+          <div class="ipad-user-field">
+            <label for="ipadUserTagSel">Tag / Gruppe</label>
+            <select id="ipadUserTagSel" class="ipad-user-select" ${fieldsDisabled ? "disabled" : ""}>
+              <option value="" ${!ai.selectedTag ? "selected" : ""}>${allTagOptions.length ? "Vælg tag..." : "Ingen faste tags endnu"}</option>
+              ${allTagOptions.map((g) => `<option value="${esc(g)}" ${ai.selectedTag === g ? "selected" : ""}>🏷️ ${esc(g)}</option>`).join("")}
+            </select>
+          </div>
+
+          <!-- Active Højde, Vægt & Fødselsdato read-only visibility strip -->
+          <div class="ipad-active-bio-strip" aria-label="Registreret højde, vægt og fødselsdato">
+            <span class="ipad-bio-pill ${hasHeight ? "is-active" : "is-missing"}" title="${hasHeight ? "Aktiv højde registreret på testen" : "Højde er endnu ikke indtastet på PC"}">
+              📏 Højde: <strong>${hasHeight ? `${ai.activeHeightCm} cm` : "Ikke sat"}</strong>
+            </span>
+            <span class="ipad-bio-pill ${hasWeight ? "is-active" : "is-missing"}" title="${hasWeight ? "Aktiv vægt registreret på testen" : "Vægt er endnu ikke indtastet på PC"}">
+              ⚖️ Vægt: <strong>${hasWeight ? `${ai.activeWeightKg} kg` : "Ikke sat"}</strong>
+            </span>
+            <span class="ipad-bio-pill ${hasDob ? "is-active" : "is-missing"}" title="${hasDob ? "Aktiv fødselsdato registreret på profilen" : "Fødselsdato er endnu ikke indtastet på PC"}">
+              🎂 Født: <strong>${hasDob ? esc(formatDobDanish(ai.activeDob)) : "Ikke sat"}</strong>
+            </span>
+          </div>
+
+          ${consented ? `
+            <button type="button" id="ipadCollapseUserPanelBtn" class="ipad-user-collapse-btn" title="Skjul brugeroplysninger (kan åbnes igen på 👤 Bruger i topbaren)">▴</button>
+          ` : ""}
+        </div>
+      </div>`;
+  }
+
   function renderBackupsDrawerHtml() {
     if (!backupsDrawerOpen) return "";
     const backups = Object.values(loadIpadLocalBackups()).sort((a, b) => (b.savedAt || 0) - (a.savedAt || 0));
@@ -2258,6 +2487,9 @@ export async function initIpadHelperMode() {
           </div>
 
           <div class="ipad-unified-right">
+            <button type="button" id="ipadToggleUserPanelBtn" class="ipad-top-toggle ${(!sessionState.athleteInfo?.consentAccepted || uiPrefs.showUserPanel) ? "active" : ""}" title="Vis/skjul samtykke og brugeroplysninger">
+              👤 ${sessionState.athleteInfo?.consentAccepted ? "✓ Bruger" : "! Samtykke"}
+            </button>
             ${!isLocked ? `
               <button type="button" id="ipadToggleClockWidgetBtn" class="ipad-top-toggle ${showClock ? "active" : ""} ${timerState.running ? "is-running" : ""}" title="Vis/skjul stopur">
                 ⏱ <span id="ipadTopbarMiniClock">${timerState.running ? (secToMmSs(getTimerElapsedSec()) || "00:00") : "Ur"}</span>
@@ -2277,6 +2509,7 @@ export async function initIpadHelperMode() {
           </div>
         </div>
 
+        ${renderUserConsentAndProfileHtml(isLocked)}
         ${renderBackupsDrawerHtml()}
 
         <!-- Standalone Toggleable Stopwatch Widget (visible by default, shifts color 30s before interval ends!) -->
@@ -2396,6 +2629,20 @@ export async function initIpadHelperMode() {
   }
 
   function bindTopToggleAndDrawerEvents() {
+    document.getElementById("ipadToggleUserPanelBtn")?.addEventListener("click", () => {
+      if (!sessionState?.athleteInfo?.consentAccepted) {
+        uiPrefs.showUserPanel = true;
+      } else {
+        uiPrefs.showUserPanel = !uiPrefs.showUserPanel;
+      }
+      saveUiPrefs();
+      renderIpadScreen();
+    });
+    document.getElementById("ipadCollapseUserPanelBtn")?.addEventListener("click", () => {
+      uiPrefs.showUserPanel = false;
+      saveUiPrefs();
+      renderIpadScreen();
+    });
     document.getElementById("ipadToggleClockWidgetBtn")?.addEventListener("click", () => {
       uiPrefs.showClockWidget = !uiPrefs.showClockWidget;
       saveUiPrefs();
@@ -2456,6 +2703,43 @@ export async function initIpadHelperMode() {
 
   function bindEditableIpadEvents() {
     const activeSteps = getActiveStepsArray();
+    const ai = ensureSessionAthleteInfo();
+
+    // User Consent & Profile controls right under topbar
+    document.getElementById("ipadAcceptConsentBtn")?.addEventListener("click", () => {
+      ai.consentAccepted = true;
+      ai.consentAcceptedAt = new Date().toISOString();
+      ai.userEditedOnIpad = true;
+      queuePushToCloud(true);
+      renderIpadScreen();
+    });
+
+    document.getElementById("ipadUnlockEmailBtn")?.addEventListener("click", () => {
+      uiPrefs.unlockEmailEdit = true;
+      saveUiPrefs();
+      renderIpadScreen();
+      setTimeout(() => document.getElementById("ipadUserEmailInp")?.focus(), 20);
+    });
+
+    document.getElementById("ipadUserEmailInp")?.addEventListener("input", (e) => {
+      ai.email = e.target.value.trim();
+      ai.userEditedOnIpad = true;
+      queuePushToCloud();
+    });
+
+    document.getElementById("ipadUserCategorySel")?.addEventListener("change", (e) => {
+      ai.category = e.target.value;
+      ai.userEditedOnIpad = true;
+      queuePushToCloud();
+      renderIpadScreen();
+    });
+
+    document.getElementById("ipadUserTagSel")?.addEventListener("change", (e) => {
+      ai.selectedTag = e.target.value;
+      ai.userEditedOnIpad = true;
+      queuePushToCloud();
+      renderIpadScreen();
+    });
 
     // Overall Submax Fixed Incline controls in Guide Bar (syncs to Host PC!)
     const applyNewFixedIncline = (nextVal, shouldRerender = true) => {
@@ -2804,7 +3088,7 @@ export async function initIpadHelperMode() {
         const pickerOpen = !document.getElementById("ipadTimePickerModal")?.classList.contains("hidden");
         const isTypingOnIpad = Boolean(
           pickerOpen ||
-          (document.activeElement && rootEl.contains(document.activeElement) && document.activeElement.tagName === "INPUT")
+          (document.activeElement && rootEl.contains(document.activeElement) && (document.activeElement.tagName === "INPUT" || document.activeElement.tagName === "SELECT"))
         );
 
         if (!sessionState) {
@@ -2823,6 +3107,13 @@ export async function initIpadHelperMode() {
           if (remote.isPureRunningMax !== undefined) sessionState.isPureRunningMax = remote.isPureRunningMax;
           if (remote.protocolLabel) sessionState.protocolLabel = remote.protocolLabel;
           if (remote.protocolSummary) sessionState.protocolSummary = remote.protocolSummary;
+          if (Array.isArray(remote.knownCategories)) sessionState.knownCategories = remote.knownCategories;
+          if (Array.isArray(remote.knownGroups)) sessionState.knownGroups = remote.knownGroups;
+          if (remote.athleteInfo && sessionState.athleteInfo) {
+            sessionState.athleteInfo.activeHeightCm = remote.athleteInfo.activeHeightCm ?? sessionState.athleteInfo.activeHeightCm;
+            sessionState.athleteInfo.activeWeightKg = remote.athleteInfo.activeWeightKg ?? sessionState.athleteInfo.activeWeightKg;
+            sessionState.athleteInfo.activeDob = remote.athleteInfo.activeDob ?? sessionState.athleteInfo.activeDob;
+          }
 
           if (!isTypingOnIpad && (remote.updatedAt || 0) > (sessionState.updatedAt || 0)) {
             isApplyingSnap = true;

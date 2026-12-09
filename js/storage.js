@@ -104,13 +104,16 @@ export function ensureLabSettings(state) {
         ensureMaxPhaseOnTest(t);
       }
     }
-    if (!ath.profile) ath.profile = { name: "Udøver", sex: "Mand", dob: "", category: "", groupTag: "" };
+    if (!ath.profile) ath.profile = { name: "Udøver", sex: "Mand", dob: "", email: "", consentAccepted: false, consentAcceptedAt: null, category: "", groupTag: "" };
     const cleanSex = normalizeSexValue(ath.profile.sex);
     if (ath.profile.sex && !cleanSex) {
       ath.profile.sex = "Mand";
     } else if (cleanSex) {
       ath.profile.sex = cleanSex;
     }
+    if (ath.profile.email === undefined) ath.profile.email = "";
+    if (ath.profile.consentAccepted === undefined) ath.profile.consentAccepted = false;
+    if (ath.profile.consentAcceptedAt === undefined) ath.profile.consentAcceptedAt = null;
     if (ath.profile.category === undefined) ath.profile.category = "";
     if (ath.profile.groupTag === undefined) ath.profile.groupTag = "";
     if (ath.profile.category && !state.labSettings.knownCategories.includes(ath.profile.category.trim())) {
@@ -127,7 +130,7 @@ export function ensureLabSettings(state) {
     }
   }
   state.labSettings.knownCategories = Array.from(new Set([...DEFAULT_CATEGORIES, ...(state.labSettings.knownCategories || [])])).map((s) => s.trim()).filter(Boolean);
-  state.labSettings.knownGroups = activeAssignedTags;
+  state.labSettings.knownGroups = Array.from(new Set([...(DEFAULT_LAB_SETTINGS.knownGroups || []), ...(state.labSettings.knownGroups || []), ...activeAssignedTags])).map((s) => String(s || "").trim()).filter((s) => Boolean(s) && !s.includes("@"));
   if (state.labSettings.showExamples === undefined) {
     state.labSettings.showExamples = true;
   }

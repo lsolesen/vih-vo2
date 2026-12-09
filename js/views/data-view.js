@@ -655,6 +655,7 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
     openHostIpadQrModal({
       test,
       athlete,
+      labSettings,
       resolveLiveTarget,
       onLiveTargetUpdated: onLiveTargetUpdated || (() => saveAndRender()),
       onTestUpdated: notifyOwnerUpdated,

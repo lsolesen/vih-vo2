@@ -353,7 +353,7 @@ function refreshAutocompleteDatalists() {
   fillList("knownTestersList", lab.knownTesters);
   fillList("knownMachinesList", lab.knownGasAnalyzers);
   fillList("knownMetersList", lab.knownLactateMeters);
-  const activeTags = getActiveAssignedTags();
+  const activeTags = Array.from(new Set([...(lab.knownGroups || []), ...getActiveAssignedTags()])).filter((s) => Boolean(s) && !s.includes("@"));
   lab.knownGroups = activeTags;
   fillList("knownGroupsList", activeTags);
 }
@@ -504,9 +504,10 @@ function openUserFormModal(targetUserId = null) {
   const dobInp = document.getElementById("ufDobInput");
   const catSel = document.getElementById("ufCategorySelect");
   const grpInp = document.getElementById("ufGroupTagInput");
+  const emailInp = document.getElementById("ufEmailInput");
+  const consentChk = document.getElementById("ufConsentCheckbox");
   if (!modal || !nameInp) return;
 
-  // Ensure any custom categories are present in the dropdown
   if (catSel) {
     const cats = state.labSettings?.knownCategories || ["Højskoleelev", "Efterskoleelev", "Ekstern", "Gymnasie"];
     catSel.innerHTML = `<option value="">Ingen kategori</option>` + cats.map((c) => `<option value="${esc(c)}">${esc(c)}</option>`).join("");
@@ -522,6 +523,8 @@ function openUserFormModal(targetUserId = null) {
     if (dobInp) dobInp.value = p.dob || "";
     if (catSel) catSel.value = p.category || "";
     if (grpInp) grpInp.value = cleanTags;
+    if (emailInp) emailInp.value = p.email || "";
+    if (consentChk) consentChk.checked = Boolean(p.consentAccepted);
   } else {
     if (titleEl) titleEl.textContent = "Opret ny udøver";
     nameInp.value = "";
@@ -529,6 +532,8 @@ function openUserFormModal(targetUserId = null) {
     if (dobInp) dobInp.value = "";
     if (catSel) catSel.value = "";
     if (grpInp) grpInp.value = "";
+    if (emailInp) emailInp.value = "";
+    if (consentChk) consentChk.checked = false;
   }
 
   modal.classList.remove("hidden");
@@ -1920,6 +1925,8 @@ function bindEvents() {
     const dob = document.getElementById("ufDobInput")?.value || "";
     const category = document.getElementById("ufCategorySelect")?.value || "";
     const rawGroupTag = document.getElementById("ufGroupTagInput")?.value.trim() || "";
+    const email = (document.getElementById("ufEmailInput")?.value || "").trim();
+    const consentAccepted = Boolean(document.getElementById("ufConsentCheckbox")?.checked);
     const cleanTagsArr = parseAthleteTags(rawGroupTag);
     const groupTag = cleanTagsArr.join(", ");
     if (!name) return alert("Indtast udøverens navn.");
@@ -1927,7 +1934,9 @@ function bindEvents() {
     if (editingUserId) {
       const ath = state.athletes.find((a) => a.id === editingUserId);
       if (ath) {
-        ath.profile = { ...(ath.profile || {}), name: stripEmailsFromText(name) || name, sex, dob, category, groupTag, tags: cleanTagsArr };
+        const prevConsentAt = ath.profile?.consentAcceptedAt || null;
+        const consentAcceptedAt = consentAccepted ? (prevConsentAt || new Date().toISOString()) : null;
+        ath.profile = { ...(ath.profile || {}), name: stripEmailsFromText(name) || name, sex, dob, email, consentAccepted, consentAcceptedAt, category, groupTag, tags: cleanTagsArr };
         // Update theoretical max HR on tests if DOB was updated
         if (dob) {
           for (const t of ath.tests || []) {
@@ -1944,7 +1953,7 @@ function bindEvents() {
       else renderActivePanel();
     } else {
       const id = `ath_${Date.now()}`;
-      state.athletes.push({ id, updatedAt: Date.now(), profile: { name: stripEmailsFromText(name) || name, sex, dob, category, groupTag, tags: cleanTagsArr }, tests: [] });
+      state.athletes.push({ id, updatedAt: Date.now(), profile: { name: stripEmailsFromText(name) || name, sex, dob, email, consentAccepted, consentAcceptedAt: consentAccepted ? new Date().toISOString() : null, category, groupTag, tags: cleanTagsArr }, tests: [] });
       state.activeAthleteId = id;
       state.activeTestId = "";
       persist({ athleteIds: [id], testId: null });

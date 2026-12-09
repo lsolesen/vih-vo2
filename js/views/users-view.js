@@ -69,7 +69,7 @@ export function renderUsersPage({
     }
 
     if (q) {
-      const hay = `${p.name || ""} ${p.category || ""} ${p.groupTag || ""} ${athTesters.join(" ")}`.toLowerCase();
+      const hay = `${p.name || ""} ${p.email || ""} ${p.category || ""} ${p.groupTag || ""} ${athTesters.join(" ")}`.toLowerCase();
       if (!hay.includes(q)) return false;
     }
     return true;
@@ -96,7 +96,8 @@ export function renderUsersPage({
               <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
                 <strong style="font-size:14.5px;">${esc(p.name || "Udøver")}</strong>
                 <span class="badge ${testCount > 0 ? "badge-success" : "badge-neutral"}">${esc(testBadgeText)}</span>
-                <span class="help-text">${esc(sexClean)} · Født: ${esc(p.dob || "–")}${lastMetrics}${esc(testersNote)}</span>
+                ${p.consentAccepted ? `<span class="badge badge-success" title="Samtykke givet${p.consentAcceptedAt ? ` (${esc(String(p.consentAcceptedAt).slice(0, 10))})` : ""}">✓ Samtykke</span>` : ""}
+                <span class="help-text">${esc(sexClean)} · Født: ${esc(p.dob || "–")}${p.email ? ` · ✉️ ${esc(p.email)}` : ""}${lastMetrics}${esc(testersNote)}</span>
               </div>
               <div class="user-inline-tags">
                 <select class="inline-cat-select row-cat-sel" data-uid="${ath.id}" title="Tildel kategori direkte">

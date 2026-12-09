@@ -147,7 +147,8 @@ function getOrInitFirestore(sdk, app) {
   if (typeof sdk.initializeFirestore === "function") {
     try {
       dbInstance = sdk.initializeFirestore(app, {
-        experimentalAutoDetectLongPolling: true
+        experimentalForceLongPolling: true,
+        useFetchStreams: false
       });
     } catch {
       dbInstance = sdk.getFirestore(app);
