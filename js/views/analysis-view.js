@@ -62,14 +62,6 @@ export function renderAnalysisPage({ athlete, test, onSave }) {
       <td class="mono"><strong>${r.available && r.intensity !== null ? `${r.intensity.toFixed(1)} ${unit}` : (r.note || "–")}</strong></td>
       <td class="mono">${r.available && r.hr !== null ? `${Math.round(r.hr)} bpm` : "–"}</td>
       <td class="mono">${r.available && r.lactate !== null ? `${r.lactate.toFixed(1)} mM` : "–"}</td>
-      <td>
-        ${r.available ? `
-          <div class="btn-group">
-            <button type="button" class="btn btn-secondary btn-xs pick-lt1" data-int="${r.intensity.toFixed(1)}" data-lbl="${esc(r.label)}">→ LT1</button>
-            <button type="button" class="btn btn-secondary btn-xs pick-lt2" data-int="${r.intensity.toFixed(1)}" data-lbl="${esc(r.label)}">→ LT2</button>
-          </div>
-        ` : ""}
-      </td>
     </tr>
   `).join("");
 
@@ -125,11 +117,10 @@ export function renderAnalysisPage({ athlete, test, onSave }) {
           <table class="data-table mb-12">
             <thead>
               <tr>
-                <th>Metode</th>
+                <th>Vejledende beregning</th>
                 <th>Intensitet (${unit})</th>
                 <th>Puls</th>
                 <th>Laktat</th>
-                <th>Vælg</th>
               </tr>
             </thead>
             <tbody>${calcRowsHtml}</tbody>
@@ -137,8 +128,8 @@ export function renderAnalysisPage({ athlete, test, onSave }) {
 
           <div class="divider"></div>
           <div class="flex-between mb-8">
-            <h3 style="font-size:13px;margin:0;">Valgt LT1 &amp; LT2 (vælg ${unit} — puls og laktat udregnes automatisk)</h3>
-            <button type="button" id="clearManualThresholdsBtn" class="btn btn-ghost btn-xs">Nulstil valg</button>
+            <h3 style="font-size:13px;margin:0;">Manuelt fastsat LT1 &amp; LT2 (skriv ${unit} — puls, laktat og VO2 udregnes automatisk)</h3>
+            <button type="button" id="clearManualThresholdsBtn" class="btn btn-ghost btn-xs">Ryd LT1 &amp; LT2</button>
           </div>
 
           <div class="grid-2col">
@@ -150,7 +141,7 @@ export function renderAnalysisPage({ athlete, test, onSave }) {
               <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
                 <div class="compact-field" style="flex:0 0 92px;">
                   <label>Intensitet (${unit})</label>
-                  <input id="manLt1Int" type="number" step="0.1" class="compact-input" style="width:100%;font-size:14px;" placeholder="${unit}" value="${analysis.lt1?.intensity !== null && analysis.lt1?.intensity !== undefined ? Number(analysis.lt1.intensity).toFixed(1) : ""}" />
+                  <input id="manLt1Int" type="number" step="0.1" class="compact-input" style="width:100%;font-size:14px;" placeholder="${unit}" value="${test.manualLt1?.enabled && test.manualLt1?.intensity !== null && test.manualLt1?.intensity !== undefined ? test.manualLt1.intensity : ""}" />
                 </div>
                 <div style="display:flex;gap:12px;font-size:12px;padding-top:12px;">
                   <div><span class="help-text">Puls:</span><br/><strong>${analysis.lt1?.hr ? `${Math.round(analysis.lt1.hr)} bpm` : "–"}</strong></div>
@@ -168,7 +159,7 @@ export function renderAnalysisPage({ athlete, test, onSave }) {
               <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
                 <div class="compact-field" style="flex:0 0 92px;">
                   <label>Intensitet (${unit})</label>
-                  <input id="manLt2Int" type="number" step="0.1" class="compact-input" style="width:100%;font-size:14px;" placeholder="${unit}" value="${analysis.lt2?.intensity !== null && analysis.lt2?.intensity !== undefined ? Number(analysis.lt2.intensity).toFixed(1) : ""}" />
+                  <input id="manLt2Int" type="number" step="0.1" class="compact-input" style="width:100%;font-size:14px;" placeholder="${unit}" value="${test.manualLt2?.enabled && test.manualLt2?.intensity !== null && test.manualLt2?.intensity !== undefined ? test.manualLt2.intensity : ""}" />
                 </div>
                 <div style="display:flex;gap:12px;font-size:12px;padding-top:12px;">
                   <div><span class="help-text">Puls:</span><br/><strong>${analysis.lt2?.hr ? `${Math.round(analysis.lt2.hr)} bpm` : "–"}</strong></div>
@@ -291,41 +282,17 @@ export function renderAnalysisPage({ athlete, test, onSave }) {
   bindAnomalyAlertEvents(container, { test, analysis, onSaveAndRerender: rerender });
   container.querySelectorAll(".analysis-subtab-btn").forEach((b) => b.addEventListener("click", () => { activeCombinedAnalysisSubTab = b.dataset.csub; rerender(); }));
 
-  container.querySelectorAll(".pick-lt1").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      test.manualLt1 = {
-        enabled: true,
-        intensity: numOrNull(btn.dataset.int),
-        methodLabel: btn.dataset.lbl || "Valgt",
-        hr: null,
-        lactate: null
-      };
-      rerender();
-    });
-  });
-
-  container.querySelectorAll(".pick-lt2").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      test.manualLt2 = {
-        enabled: true,
-        intensity: numOrNull(btn.dataset.int),
-        methodLabel: btn.dataset.lbl || "Valgt",
-        hr: null,
-        lactate: null
-      };
-      rerender();
-    });
-  });
-
   document.getElementById("manLt1Int")?.addEventListener("change", (e) => {
     const i = numOrNull(e.target.value);
-    test.manualLt1 = { enabled: i !== null, intensity: i, methodLabel: "Manuelt sat", hr: null, lactate: null };
+    const valid = i !== null && i > 0;
+    test.manualLt1 = { enabled: valid, intensity: valid ? i : null, methodLabel: "Manuelt sat", hr: null, lactate: null };
     rerender();
   });
 
   document.getElementById("manLt2Int")?.addEventListener("change", (e) => {
     const i = numOrNull(e.target.value);
-    test.manualLt2 = { enabled: i !== null, intensity: i, methodLabel: "Manuelt sat", hr: null, lactate: null };
+    const valid = i !== null && i > 0;
+    test.manualLt2 = { enabled: valid, intensity: valid ? i : null, methodLabel: "Manuelt sat", hr: null, lactate: null };
     rerender();
   });
 

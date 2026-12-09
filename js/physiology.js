@@ -575,34 +575,33 @@ export function analyzeTest(test, athleteProfile = {}) {
   const vo2AtInt = (x) => (vo2Reg && typeof x === "number" && Number.isFinite(x) ? vo2Reg.slope * x + vo2Reg.intercept : null);
   const lacAtInt = (x) => interpolateLactateAtIntensity(enrichedSteps, x);
 
+  // LT1 and LT2 are NEVER auto-filled or overwritten by Bsln/ModDmax — ONLY set when manually entered by the tester!
   let lt1 = null, lt2 = null;
   if (!isPureMaxTest) {
-    if (test.manualLt1?.enabled && Number.isFinite(Number(test.manualLt1.intensity))) {
-      const inten = Number(test.manualLt1.intensity);
+    const m1Raw = test.manualLt1?.intensity;
+    const m1HasVal = m1Raw !== null && m1Raw !== undefined && String(m1Raw).trim() !== "" && Number.isFinite(Number(m1Raw)) && Number(m1Raw) > 0;
+    if (test.manualLt1?.enabled && m1HasVal) {
+      const inten = Number(m1Raw);
       lt1 = {
-        source: test.manualLt1.methodLabel || "Valgt",
+        source: test.manualLt1.methodLabel || "Manuelt sat",
         intensity: inten,
-        lactate: lacAtInt(inten) ?? (Number.isFinite(Number(test.manualLt1.lactate)) ? Number(test.manualLt1.lactate) : null),
-        hr: hrAtInt(inten) ?? (Number.isFinite(Number(test.manualLt1.hr)) ? Number(test.manualLt1.hr) : null),
+        lactate: lacAtInt(inten) ?? (toFiniteNum(test.manualLt1.lactate)),
+        hr: hrAtInt(inten) ?? (toFiniteNum(test.manualLt1.hr)),
         vo2: vo2AtInt(inten)
       };
-    } else {
-      const def1 = calcTable.find((r) => r.id === "bsln_05" && r.available);
-      if (def1) lt1 = { source: def1.label, intensity: def1.intensity, lactate: def1.lactate, hr: def1.hr, vo2: def1.vo2 };
     }
 
-    if (test.manualLt2?.enabled && Number.isFinite(Number(test.manualLt2.intensity))) {
-      const inten = Number(test.manualLt2.intensity);
+    const m2Raw = test.manualLt2?.intensity;
+    const m2HasVal = m2Raw !== null && m2Raw !== undefined && String(m2Raw).trim() !== "" && Number.isFinite(Number(m2Raw)) && Number(m2Raw) > 0;
+    if (test.manualLt2?.enabled && m2HasVal) {
+      const inten = Number(m2Raw);
       lt2 = {
-        source: test.manualLt2.methodLabel || "Valgt",
+        source: test.manualLt2.methodLabel || "Manuelt sat",
         intensity: inten,
-        lactate: lacAtInt(inten) ?? (Number.isFinite(Number(test.manualLt2.lactate)) ? Number(test.manualLt2.lactate) : null),
-        hr: hrAtInt(inten) ?? (Number.isFinite(Number(test.manualLt2.hr)) ? Number(test.manualLt2.hr) : null),
+        lactate: lacAtInt(inten) ?? (toFiniteNum(test.manualLt2.lactate)),
+        hr: hrAtInt(inten) ?? (toFiniteNum(test.manualLt2.hr)),
         vo2: vo2AtInt(inten)
       };
-    } else {
-      const def2 = (showModDmaxInTable && calcTable.find((r) => r.id === "mod_dmax" && r.available)) || calcTable.find((r) => r.id === "bsln_15" && r.available);
-      if (def2) lt2 = { source: def2.label, intensity: def2.intensity, lactate: def2.lactate, hr: def2.hr, vo2: def2.vo2 };
     }
   }
 
