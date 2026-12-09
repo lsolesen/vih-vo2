@@ -30,7 +30,7 @@ function toIsoDateInputValue(raw) {
   return "";
 }
 
-export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipment, onSave, onRefreshHeader, onOpenRawInnocor, onOpenNewTestModal, onOpenCloudSettings }) {
+export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipment, onSave, onRefreshHeader, onOpenRawInnocor, onOpenNewTestModal, onOpenCloudSettings, resolveLiveTarget, onLiveTargetUpdated }) {
   installGlobalFocusGuard();
   const container = document.getElementById("dataContent");
   if (!container) return;
@@ -557,7 +557,11 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
           <p class="card-sub">${isCycling ? "Kontinuerlige watt-trin uden laktatpauser — sidste 60 sekunders steady-state VO2/puls udtrækkes automatisk ved hvert trins sluttid." : "Tast hastighed/watt og dine laktatmålinger fra papiret. Skriver du sluttid (<code>mm:ss</code>) eller rækker, udtrækkes sidste minuts VO2, VCO2, VE, RQ, puls og steady-state CV% automatisk."}</p>
         </div>
         <div class="btn-group">
-          <button type="button" id="openIpadQrBtn" class="btn btn-secondary btn-sm ${test.liveCaptureSession?.status === "open" ? "ipad-qr-active-btn" : ""}" title="Åbn QR-kode til Hjælper-iPad (kun tider, laktat & puls)">${test.liveCaptureSession?.status === "open" ? "🟢 iPad aktiv" : "📱 iPad QR"}</button>
+          <button type="button" id="openIpadQrBtn" class="btn btn-secondary btn-xs ipad-host-qr-btn ${test.liveCaptureSession?.status === "open" ? (test.liveCaptureSession?.ipadConnected ? "is-connected" : "is-waiting") : ""}" title="${test.liveCaptureSession?.status === "open" ? (test.liveCaptureSession?.ipadConnected ? "iPad forbundet live — klik for QR / Lås / Slet" : "QR-session klar — venter på scanning") : "Åbn QR-kode til Hjælper-iPad"}">
+            <span class="ipad-host-dot"></span>
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><path d="M14 14h3v3h-3zM19 14h2v2h-2zM14 19h2v2h-2zM18 18h3v3h-3z"/></svg>
+            <span>iPad</span>
+          </button>
           <button type="button" id="pasteOldStepsBtn" class="btn btn-accent btn-sm" title="Indsæt laktat eller trindata fra Excel">Indsæt laktat / trin fra Excel</button>
           <button type="button" id="markLastIncompleteBtn" class="btn btn-ghost btn-xs" title="Markér sidste trin som ufuldstændigt (nulstiller VO2 på trinnet, hvis VO2 ikke nåede at komme med)">⚠ Sidste trin ufuldst.</button>
           <button type="button" id="addStepBtn" class="btn btn-primary btn-sm">+ Tilføj trin</button>
@@ -631,12 +635,31 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
   const saveAndRender = () => {
     onSave();
     onRefreshHeader();
-    renderDataPage({ athlete, test, labSettings, onUpdateLabEquipment, onSave, onRefreshHeader, onOpenRawInnocor, onOpenNewTestModal, onOpenCloudSettings });
+    renderDataPage({ athlete, test, labSettings, onUpdateLabEquipment, onSave, onRefreshHeader, onOpenRawInnocor, onOpenNewTestModal, onOpenCloudSettings, resolveLiveTarget, onLiveTargetUpdated });
   };
 
-  ensureHostLiveCaptureSync({ test, onTestUpdated: saveAndRender });
+  const notifyOwnerUpdated = () => {
+    if (onLiveTargetUpdated && athlete?.id && test?.id) {
+      onLiveTargetUpdated(athlete.id, test.id);
+    } else {
+      saveAndRender();
+    }
+  };
+  ensureHostLiveCaptureSync({
+    athlete,
+    test,
+    resolveLiveTarget,
+    onLiveTargetUpdated: onLiveTargetUpdated || (() => saveAndRender())
+  });
   document.getElementById("openIpadQrBtn")?.addEventListener("click", () => {
-    openHostIpadQrModal({ test, athlete, onTestUpdated: saveAndRender, onOpenCloudSettings });
+    openHostIpadQrModal({
+      test,
+      athlete,
+      resolveLiveTarget,
+      onLiveTargetUpdated: onLiveTargetUpdated || (() => saveAndRender()),
+      onTestUpdated: notifyOwnerUpdated,
+      onOpenCloudSettings
+    });
   });
 
   bindAnomalyAlertEvents(container, { test, analysis, onSaveAndRerender: saveAndRender });
@@ -1476,7 +1499,7 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
 
         onSave();
         onRefreshHeader();
-        renderDataPage({ athlete, test, labSettings, onUpdateLabEquipment, onSave, onRefreshHeader, onOpenRawInnocor, onOpenNewTestModal, onOpenCloudSettings });
+        renderDataPage({ athlete, test, labSettings, onUpdateLabEquipment, onSave, onRefreshHeader, onOpenRawInnocor, onOpenNewTestModal, onOpenCloudSettings, resolveLiveTarget, onLiveTargetUpdated });
 
         // Focus & highlight the blank intensity input on the newly inserted step so user is guided right to typing km/t or Watt!
         setTimeout(() => {

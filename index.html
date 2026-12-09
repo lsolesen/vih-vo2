@@ -19,6 +19,20 @@
   <link rel="stylesheet" href="css/feedback-print.css" media="all" />
   <!-- SheetJS for direct .xls / .xlsx Innocor workbook import (multi-sheet aware) -->
   <script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js" defer></script>
+  <script>
+    if (window.location.hash && window.location.hash.indexOf("ipad=") !== -1) {
+      document.documentElement.classList.add("is-ipad-mode");
+    }
+  </script>
+  <style>
+    html.is-ipad-mode .app-shell,
+    html.is-ipad-mode .modal-backdrop:not(.ipad-allowed-modal) {
+      display: none !important;
+    }
+    html.is-ipad-mode body {
+      background: #eef2f6 !important;
+    }
+  </style>
 </head>
 <body>
   <div class="app-shell">

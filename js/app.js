@@ -823,6 +823,28 @@ function openRawInnocorModal(customInnocor = null) {
   modal.classList.remove("hidden");
 }
 
+function resolveLiveTargetByIds(ownerAthleteId, ownerTestId) {
+  if (!ownerAthleteId || !ownerTestId) return null;
+  const ath = (state.athletes || []).find((a) => String(a.id) === String(ownerAthleteId));
+  if (!ath || !Array.isArray(ath.tests)) return null;
+  const tst = ath.tests.find((t) => String(t.id) === String(ownerTestId));
+  if (!tst) return null;
+  return { athlete: ath, test: tst };
+}
+
+function handleLiveTargetUpdated(ownerAthleteId, ownerTestId) {
+  if (!ownerAthleteId || !ownerTestId) return;
+  persist({ athleteIds: [ownerAthleteId], testId: ownerTestId });
+  const curAth = getActiveAthlete();
+  const curTest = getActiveTest();
+  if (!usersPageOpen && !labPageOpen && curAth?.id === ownerAthleteId && curTest?.id === ownerTestId) {
+    renderHeaderAndTabs();
+    if (activeSubTab === "data" && !isUserActivelyTypingInWorkspace()) {
+      renderActivePanel();
+    }
+  }
+}
+
 function renderActivePanel() {
   if (usersPageOpen || labPageOpen) return;
   const ath = getActiveAthlete();
@@ -838,7 +860,9 @@ function renderActivePanel() {
       onRefreshHeader: renderHeaderAndTabs,
       onOpenRawInnocor: openRawInnocorModal,
       onOpenNewTestModal: () => openNewTestModal(),
-      onOpenCloudSettings: () => openCloudSettingsModal("cloud")
+      onOpenCloudSettings: () => openCloudSettingsModal("cloud"),
+      resolveLiveTarget: resolveLiveTargetByIds,
+      onLiveTargetUpdated: handleLiveTargetUpdated
     });
   } else if (activeSubTab === "analysis") {
     renderAnalysisPage({ athlete: ath, test, onSave: () => { persist(); renderHeaderAndTabs(); } });
