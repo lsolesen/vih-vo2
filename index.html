@@ -72,7 +72,10 @@
         <button type="button" id="openLabPageBtn" class="btn btn-secondary btn-sm" title="Tværgående analyse på tværs af alle udøvere, tests og udstyr">
           📊 Tværanalyse
         </button>
-        <button type="button" id="openUsersPageBtn" class="btn btn-secondary btn-sm" title="Administrer udøvere, kategorier og grupper">
+        <button type="button" id="openTestsHubBtn" class="btn btn-secondary btn-sm" title="Seneste tests, filtrér på tester, status og manglende tærskler/data">
+          📋 Tests
+        </button>
+        <button type="button" id="openUsersPageBtn" class="btn btn-secondary btn-sm" title="Administrer aktive og arkiverede udøvere, kategorier og tags">
           Udøvere ⚙
         </button>
         <button
@@ -110,6 +113,11 @@
     <!-- Dedicated Users Page -->
     <section id="usersPageSection" class="users-page hidden no-print" aria-label="Udøverside">
       <div id="usersPageContent"></div>
+    </section>
+
+    <!-- Dedicated Recent Tests & Tester Hub Page -->
+    <section id="testsHubPageSection" class="users-page hidden no-print" aria-label="Testoversigt">
+      <div id="testsHubPageContent"></div>
     </section>
 
     <!-- Dedicated Cross-Athlete Lab Analytics Page -->
@@ -193,6 +201,12 @@
             <label class="checkbox-inline" style="font-weight:600;font-size:12.5px;">
               <input id="ufConsentCheckbox" type="checkbox" />
               <span>Samtykke givet til lagring (lokalt &amp; sky), analyse og sammenligning</span>
+            </label>
+          </div>
+          <div class="form-field span-2">
+            <label class="checkbox-inline" style="font-weight:600;font-size:12.5px;color:#475569;">
+              <input id="ufArchivedCheckbox" type="checkbox" />
+              <span>📦 Sæt i arkiv (skjules fra den øverste skifteboks og den aktive udøverliste)</span>
             </label>
           </div>
 

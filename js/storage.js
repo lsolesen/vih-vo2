@@ -49,7 +49,7 @@ export const DEFAULT_CATEGORIES = ["Eksempel", "Højskoleelev", "Efterskoleelev"
 
 export const DEFAULT_LAB_SETTINGS = {
   knownCategories: ["Eksempel", "Højskoleelev", "Efterskoleelev", "Ekstern", "Gymnasie"],
-  knownGroups: ["Løbepakke E2026"],
+  knownGroups: [],
   branding: {
     showLogoOnReport: true,
     customLogoDataUrl: "",
@@ -116,6 +116,7 @@ export function ensureLabSettings(state) {
     if (ath.profile.consentAcceptedAt === undefined) ath.profile.consentAcceptedAt = null;
     if (ath.profile.category === undefined) ath.profile.category = "";
     if (ath.profile.groupTag === undefined) ath.profile.groupTag = "";
+    if (ath.profile.archived === undefined) ath.profile.archived = false;
     if (ath.profile.category && !state.labSettings.knownCategories.includes(ath.profile.category.trim())) {
       state.labSettings.knownCategories.push(ath.profile.category.trim());
     }
@@ -130,7 +131,8 @@ export function ensureLabSettings(state) {
     }
   }
   state.labSettings.knownCategories = Array.from(new Set([...DEFAULT_CATEGORIES, ...(state.labSettings.knownCategories || [])])).map((s) => s.trim()).filter(Boolean);
-  state.labSettings.knownGroups = Array.from(new Set([...(DEFAULT_LAB_SETTINGS.knownGroups || []), ...(state.labSettings.knownGroups || []), ...activeAssignedTags])).map((s) => String(s || "").trim()).filter((s) => Boolean(s) && !s.includes("@"));
+  // Strictly ONLY tags currently in active use on at least one athlete!
+  state.labSettings.knownGroups = activeAssignedTags;
   if (state.labSettings.showExamples === undefined) {
     state.labSettings.showExamples = true;
   }
@@ -146,6 +148,10 @@ export function ensureLabSettings(state) {
   if (!Array.isArray(state.deletedIds.athletes)) state.deletedIds.athletes = [];
   if (!Array.isArray(state.deletedIds.tests)) state.deletedIds.tests = [];
   return state;
+}
+
+export function isArchivedAthlete(ath) {
+  return Boolean(ath?.profile?.archived);
 }
 
 export function isExampleAthlete(ath) {

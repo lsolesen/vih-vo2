@@ -1,0 +1,200 @@
+// js/views/tests-hub-view.js — Simple, fast Recent Tests list: Search by name + Filter by tester + Newest tests on top
+import { parseAthleteTags, isArchivedAthlete, findProtocolMeta } from "../storage.js";
+
+function esc(s) {
+  return String(s ?? "")
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;");
+}
+
+function formatIsoDateDk(rawDate) {
+  const s = String(rawDate || "").trim();
+  const m = s.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  return m ? `${m[3]}-${m[2]}-${m[1]}` : (s || "Ingen dato");
+}
+
+export function renderTestsHubPage({
+  state,
+  filters = {},
+  onFilterChange,
+  onOpenTestAtSubTab,
+  onCloseTestsHub
+}) {
+  const container = document.getElementById("testsHubPageContent");
+  if (!container) return;
+
+  const q = String(filters.search || "").trim().toLowerCase();
+  const testerFilter = filters.tester || "all";
+  const includeArchived = Boolean(filters.includeArchived);
+
+  const athletesPool = (state.athletes || []).filter((a) => includeArchived || !isArchivedAthlete(a));
+
+  const allEntries = [];
+  const testerCounts = new Map();
+  let unassignedTesterCount = 0;
+
+  for (const ath of athletesPool) {
+    const prof = ath.profile || {};
+    const tags = parseAthleteTags(prof);
+    const isArch = isArchivedAthlete(ath);
+
+    for (const t of ath.tests || []) {
+      const tester = String(t.equipment?.tester || "").trim();
+      if (tester) testerCounts.set(tester, (testerCounts.get(tester) || 0) + 1);
+      else unassignedTesterCount++;
+
+      const tpl = findProtocolMeta(t.modality, t.templateKey);
+      allEntries.push({
+        athleteId: ath.id,
+        athleteName: prof.name || "Udøver",
+        category: prof.category || "",
+        tags,
+        isArch,
+        test: t,
+        testId: t.id,
+        date: String(t.date || "").trim(),
+        updatedAt: Number(t.updatedAt) || Number(ath.updatedAt) || 0,
+        modality: t.modality || "running",
+        protocolLabel: tpl?.label || t.label || "Test",
+        tester
+      });
+    }
+  }
+
+  // Sort strictly newest test first (by test date DESC, then updatedAt DESC)
+  allEntries.sort((a, b) => {
+    if (a.date && b.date && a.date !== b.date) return b.date.localeCompare(a.date);
+    if (a.date && !b.date) return -1;
+    if (!a.date && b.date) return 1;
+    return (b.updatedAt || 0) - (a.updatedAt || 0);
+  });
+
+  const knownTesters = Array.from(
+    new Set([
+      ...(state.labSettings?.knownTesters || []).map((s) => String(s || "").trim()).filter(Boolean),
+      ...Array.from(testerCounts.keys())
+    ])
+  );
+
+  const filtered = allEntries.filter((e) => {
+    if (testerFilter !== "all") {
+      if (testerFilter === "__none__") {
+        if (e.tester) return false;
+      } else if (e.tester !== testerFilter) {
+        return false;
+      }
+    }
+    if (q) {
+      const hay = `${e.athleteName} ${e.test.label || ""} ${e.protocolLabel} ${e.category} ${e.tags.join(" ")} ${e.tester} ${e.date}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+
+  const rowsHtml = filtered.length
+    ? filtered.map((e) => {
+        const isCyc = e.modality === "cycling";
+        const ic = isCyc ? "🚴" : "🏃";
+        return `
+          <div class="tests-hub-row tests-hub-row-simple">
+            <div class="thub-col-date mono">
+              <strong>${esc(formatIsoDateDk(e.date))}</strong>
+            </div>
+
+            <div class="thub-col-who">
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                <button type="button" class="user-name-link thub-go-btn" data-uid="${e.athleteId}" data-tid="${e.testId}" data-sub="data" style="min-width:0;">
+                  ${esc(e.athleteName)}
+                </button>
+                <span class="thub-test-pill">${ic} ${esc(e.test.label || "Test")}</span>
+                <span class="help-text">${esc(e.protocolLabel)}</span>
+                ${e.category ? `<span class="badge badge-cat-pill" style="font-size:10.5px;">${esc(e.category)}</span>` : ""}
+                ${e.tags.map((tg) => `<span class="badge badge-tag-pill" style="font-size:10.5px;">🏷️ ${esc(tg)}</span>`).join("")}
+                ${e.isArch ? `<span class="badge badge-neutral" style="font-size:10px;">📦 Arkiv</span>` : ""}
+              </div>
+            </div>
+
+            <div class="thub-col-tester">
+              ${e.tester
+                ? `<span class="badge badge-neutral">👤 ${esc(e.tester)}</span>`
+                : `<span class="help-text">Ingen tester</span>`}
+            </div>
+
+            <div class="thub-col-actions">
+              <button type="button" class="btn btn-secondary btn-xs thub-go-btn" data-uid="${e.athleteId}" data-tid="${e.testId}" data-sub="data">Åbn test</button>
+              <button type="button" class="btn btn-ghost btn-xs thub-go-btn" data-uid="${e.athleteId}" data-tid="${e.testId}" data-sub="overview">Feedbackark</button>
+            </div>
+          </div>`;
+      }).join("")
+    : `<div class="help-text" style="padding:22px 10px;text-align:center;">Ingen tests fundet.</div>`;
+
+  container.innerHTML = `
+    <div class="card">
+      <div class="card-header">
+        <div>
+          <h2 style="margin:0;">📋 Tests (${filtered.length})</h2>
+          <p class="card-sub">Nyeste tests øverst — søg på udøverens navn eller filtrér på tester.</p>
+        </div>
+        <div class="btn-group" style="align-items:center;">
+          <label class="checkbox-inline" style="font-size:12px;font-weight:700;margin-right:6px;">
+            <input type="checkbox" id="thubIncludeArchivedChk" ${includeArchived ? "checked" : ""} />
+            Vis også arkiverede
+          </label>
+          <button type="button" id="closeTestsHubBtn" class="btn btn-ghost btn-sm" title="Luk testoversigt">✕</button>
+        </div>
+      </div>
+
+      <div class="card-body">
+        <div class="flex-between mb-12" style="gap:10px;flex-wrap:wrap;">
+          <input id="thubSearchInput" type="text" class="text-input" style="max-width:290px;" value="${esc(filters.search || "")}" placeholder="Søg på navn..." />
+
+          <div class="filter-chip-bar">
+            <button type="button" class="filter-chip thub-tester-chip ${testerFilter === "all" ? "active" : ""}" data-tester="all">Alle testere (${allEntries.length})</button>
+            ${knownTesters.map((tName) => {
+              const cnt = testerCounts.get(tName) || 0;
+              return `<button type="button" class="filter-chip thub-tester-chip ${testerFilter === tName ? "active" : ""}" data-tester="${esc(tName)}">👤 ${esc(tName)} (${cnt})</button>`;
+            }).join("")}
+            ${unassignedTesterCount > 0 ? `<button type="button" class="filter-chip thub-tester-chip ${testerFilter === "__none__" ? "active" : ""}" data-tester="__none__">Uden tester (${unassignedTesterCount})</button>` : ""}
+          </div>
+        </div>
+
+        <div class="thub-list">
+          ${rowsHtml}
+        </div>
+      </div>
+    </div>
+  `;
+
+  const emitFilter = (patch, caretPos = null) => {
+    if (onFilterChange) onFilterChange({ ...filters, ...patch }, caretPos);
+  };
+
+  const sInp = document.getElementById("thubSearchInput");
+  sInp?.addEventListener("input", (e) => {
+    emitFilter({ search: e.target.value }, e.target.selectionStart);
+  });
+
+  document.getElementById("thubIncludeArchivedChk")?.addEventListener("change", (e) => {
+    emitFilter({ includeArchived: Boolean(e.target.checked) });
+  });
+
+  document.getElementById("closeTestsHubBtn")?.addEventListener("click", () => {
+    if (onCloseTestsHub) onCloseTestsHub();
+  });
+
+  container.querySelectorAll(".thub-tester-chip").forEach((chip) => {
+    chip.addEventListener("click", () => {
+      emitFilter({ tester: chip.dataset.tester });
+    });
+  });
+
+  container.querySelectorAll(".thub-go-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      if (onOpenTestAtSubTab) {
+        onOpenTestAtSubTab(btn.dataset.uid, btn.dataset.tid, btn.dataset.sub || "data");
+      }
+    });
+  });
+}

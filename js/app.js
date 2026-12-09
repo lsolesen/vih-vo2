@@ -1,7 +1,8 @@
 import { isIpadHelperMode, initIpadHelperMode, buildFirestoreLiveCaptureRuleSnippet, cleanupExpiredLiveCaptures } from "./ipad-helper.js";
 import { installGlobalFocusGuard } from "./focus-guard.js";
 // js/app.js — Main application controller (v19: Equipment & Tester tracking, Start-Speed Wizard, Deep Single-Test Physiology & Cross-Athlete Lab Analytics)
-import { loadState, saveState, ensureLabSettings, getSeedState, resetStorageToSeed, clearStorageCompletely, createTestOption, PROTOCOLS_BY_MODALITY, parseAthleteTags, normalizeSexValue, isExampleAthlete, STATIC_DEFAULT_LOGO_CANDIDATES } from "./storage.js";
+import { loadState, saveState, ensureLabSettings, getSeedState, resetStorageToSeed, clearStorageCompletely, createTestOption, PROTOCOLS_BY_MODALITY, parseAthleteTags, normalizeSexValue, isExampleAthlete, isArchivedAthlete, areTestsSameProtocolKind, STATIC_DEFAULT_LOGO_CANDIDATES } from "./storage.js";
+import { renderTestsHubPage } from "./views/tests-hub-view.js";
 import { analyzeTest, calcTheoreticalMaxHr, calculateWizardProtocol, speedToPaceMmSs } from "./physiology.js";
 import { renderDataPage } from "./views/data-view.js";
 import { renderAnalysisPage } from "./views/analysis-view.js";
@@ -191,7 +192,7 @@ async function probeStaticDefaultLogo() {
 
   staticLogoProbeFinished = true;
   refreshBrandingSettingsPreview();
-  if (activeSubTab === "overview" && !usersPageOpen && !labPageOpen) {
+  if (activeSubTab === "overview" && !usersPageOpen && !testsHubPageOpen && !labPageOpen) {
     renderActivePanel();
   }
 }
@@ -209,6 +210,9 @@ const LAST_PAGE_VIEW_KEY = "vo2_lab_last_page_view";
 let usersPageOpen = (() => {
   try { return localStorage.getItem(LAST_PAGE_VIEW_KEY) === "users"; } catch { return false; }
 })();
+let testsHubPageOpen = (() => {
+  try { return localStorage.getItem(LAST_PAGE_VIEW_KEY) === "tests_hub"; } catch { return false; }
+})();
 let labPageOpen = (() => {
   try { return localStorage.getItem(LAST_PAGE_VIEW_KEY) === "lab"; } catch { return false; }
 })();
@@ -216,15 +220,17 @@ let labPageOpen = (() => {
 function saveLastPageView() {
   try {
     if (usersPageOpen) localStorage.setItem(LAST_PAGE_VIEW_KEY, "users");
+    else if (testsHubPageOpen) localStorage.setItem(LAST_PAGE_VIEW_KEY, "tests_hub");
     else if (labPageOpen) localStorage.setItem(LAST_PAGE_VIEW_KEY, "lab");
     else localStorage.setItem(LAST_PAGE_VIEW_KEY, "workspace");
   } catch {}
 }
 let labFilters = { modality: "running", sex: "all", gasAnalyzer: "all", lactateMeter: "all", tester: "all" };
+let testsHubFilters = { search: "", tester: "all", modality: "all", period: "all", status: "all", tag: "all", includeArchived: false };
+let usersArchiveViewOpen = false;
 let usersSearchFilter = "";
 let usersCategoryFilter = "all";
 let usersGroupFilter = "all";
-let usersTesterFilter = "all";
 let editingUserId = null;
 
 // Wizard state inside #newTestModal (supports 3-10 km race distance + Standard Max-Ramp Protocol!)
@@ -257,6 +263,10 @@ function getVisibleAthletes() {
   return showEx ? list : list.filter((a) => !isExampleAthlete(a));
 }
 
+function getActiveSelectAthletes() {
+  return getVisibleAthletes().filter((a) => !isArchivedAthlete(a));
+}
+
 function ensureExamplesPresentInState() {
   ensureLabSettings(state);
   syncDeletedIdsFromState(state);
@@ -284,7 +294,10 @@ function ensureExamplesPresentInState() {
 
 const getActiveAthlete = () => {
   const vis = getVisibleAthletes();
-  return vis.find((a) => a.id === state.activeAthleteId) || vis[0] || state.athletes[0];
+  const explicit = vis.find((a) => a.id === state.activeAthleteId);
+  if (explicit) return explicit;
+  const activeOnly = vis.filter((a) => !isArchivedAthlete(a));
+  return activeOnly[0] || vis[0] || state.athletes[0];
 };
 const getActiveTest = () => {
   const ath = getActiveAthlete();
@@ -354,7 +367,7 @@ function refreshAutocompleteDatalists() {
   fillList("knownTestersList", lab.knownTesters);
   fillList("knownMachinesList", lab.knownGasAnalyzers);
   fillList("knownMetersList", lab.knownLactateMeters);
-  const activeTags = Array.from(new Set([...(lab.knownGroups || []), ...getActiveAssignedTags()])).filter((s) => Boolean(s) && !s.includes("@"));
+  const activeTags = getActiveAssignedTags().filter((s) => Boolean(s) && !s.includes("@"));
   lab.knownGroups = activeTags;
   fillList("knownGroupsList", activeTags);
 }
@@ -389,6 +402,8 @@ function selectAthleteById(athId) {
   syncNavigationVisibility();
   if (usersPageOpen) {
     renderUsersViewNow();
+  } else if (testsHubPageOpen) {
+    renderTestsHubNow();
   } else if (labPageOpen) {
     renderLabPageNow();
   } else {
@@ -415,7 +430,7 @@ function renderAthleteDropdownMenu(filterText = "") {
   if (!menu) return;
   const raw = filterText.trim();
   const q = raw.toLowerCase();
-  const matches = getVisibleAthletes().filter((a) => {
+  const matches = getActiveSelectAthletes().filter((a) => {
     if (!q) return true;
     const p = a.profile || {};
     return `${p.name || ""} ${p.category || ""} ${p.groupTag || ""}`.toLowerCase().includes(q);
@@ -457,8 +472,9 @@ function renderAthleteDropdownMenu(filterText = "") {
 }
 
 function syncNavigationVisibility() {
-  const hidePersonNav = usersPageOpen || labPageOpen;
+  const hidePersonNav = usersPageOpen || testsHubPageOpen || labPageOpen;
   document.getElementById("usersPageSection")?.classList.toggle("hidden", !usersPageOpen);
+  document.getElementById("testsHubPageSection")?.classList.toggle("hidden", !testsHubPageOpen);
   document.getElementById("labPageSection")?.classList.toggle("hidden", !labPageOpen);
   document.getElementById("workspaceMain")?.classList.toggle("hidden", hidePersonNav);
   document.getElementById("testTabBar")?.classList.toggle("hidden", hidePersonNav);
@@ -472,6 +488,11 @@ function syncNavigationVisibility() {
     uBtn.classList.toggle("btn-primary", usersPageOpen);
     uBtn.classList.toggle("btn-secondary", !usersPageOpen);
   }
+  const tBtn = document.getElementById("openTestsHubBtn");
+  if (tBtn) {
+    tBtn.classList.toggle("btn-primary", testsHubPageOpen);
+    tBtn.classList.toggle("btn-secondary", !testsHubPageOpen);
+  }
   const lBtn = document.getElementById("openLabPageBtn");
   if (lBtn) {
     lBtn.classList.toggle("btn-primary", labPageOpen);
@@ -481,6 +502,7 @@ function syncNavigationVisibility() {
 
 function setSubTab(subName) {
   usersPageOpen = false;
+  testsHubPageOpen = false;
   labPageOpen = false;
   saveLastPageView();
   activeSubTab = subName;
@@ -507,6 +529,7 @@ function openUserFormModal(targetUserId = null) {
   const grpInp = document.getElementById("ufGroupTagInput");
   const emailInp = document.getElementById("ufEmailInput");
   const consentChk = document.getElementById("ufConsentCheckbox");
+  const archChk = document.getElementById("ufArchivedCheckbox");
   if (!modal || !nameInp) return;
 
   if (catSel) {
@@ -526,6 +549,7 @@ function openUserFormModal(targetUserId = null) {
     if (grpInp) grpInp.value = cleanTags;
     if (emailInp) emailInp.value = p.email || "";
     if (consentChk) consentChk.checked = Boolean(p.consentAccepted);
+    if (archChk) archChk.checked = Boolean(p.archived);
   } else {
     if (titleEl) titleEl.textContent = "Opret ny udøver";
     nameInp.value = "";
@@ -535,6 +559,7 @@ function openUserFormModal(targetUserId = null) {
     if (grpInp) grpInp.value = "";
     if (emailInp) emailInp.value = "";
     if (consentChk) consentChk.checked = false;
+    if (archChk) archChk.checked = false;
   }
 
   modal.classList.remove("hidden");
@@ -546,28 +571,31 @@ function renderUsersViewNow(caretPos = null) {
     state: { ...state, athletes: getVisibleAthletes() },
     activeAthlete: getActiveAthlete(),
     showExamples: state.labSettings?.showExamples !== false,
+    viewArchive: usersArchiveViewOpen,
     searchQuery: usersSearchFilter,
     categoryFilter: usersCategoryFilter,
     groupFilter: usersGroupFilter,
-    testerFilter: usersTesterFilter,
+    onToggleArchiveView: (showArch) => {
+      usersArchiveViewOpen = Boolean(showArch);
+      renderUsersViewNow();
+    },
     onSearchChange: (q, pos) => {
       usersSearchFilter = q;
       renderUsersViewNow(pos);
     },
-    onFilterBarChange: ({ category, group, tester }) => {
+    onFilterBarChange: ({ category, group }) => {
       usersCategoryFilter = category;
       usersGroupFilter = group;
-      if (tester !== undefined) usersTesterFilter = tester;
       renderUsersViewNow();
     },
     onToggleShowExamples: (checked) => {
       ensureLabSettings(state);
       state.labSettings.showExamples = Boolean(checked);
       persist();
-      const vis = getVisibleAthletes();
-      if (vis.length && !vis.some((a) => a.id === state.activeAthleteId)) {
-        state.activeAthleteId = vis[0].id;
-        state.activeTestId = vis[0].tests?.[0]?.id || "";
+      const actSel = getActiveSelectAthletes();
+      if (actSel.length && !getVisibleAthletes().some((a) => a.id === state.activeAthleteId)) {
+        state.activeAthleteId = actSel[0].id;
+        state.activeTestId = actSel[0].tests?.[0]?.id || "";
         persist();
       }
       renderHeaderAndTabs();
@@ -583,10 +611,45 @@ function renderUsersViewNow(caretPos = null) {
       }
       target.profile = { ...(target.profile || {}), ...partialProfile };
       ensureLabSettings(state);
+      // If active group filter was referencing a tag that no longer exists anywhere, reset filter to "all"
+      if (usersGroupFilter !== "all" && !(state.labSettings.knownGroups || []).includes(usersGroupFilter)) {
+        usersGroupFilter = "all";
+      }
       persist({ athleteIds: [target.id], testId: null });
       refreshAutocompleteDatalists();
       renderHeaderAndTabs();
       renderUsersViewNow();
+    },
+    onToggleArchiveAthlete: (uid) => {
+      const target = state.athletes.find((a) => a.id === uid);
+      if (!target) return;
+      if (!target.profile) target.profile = {};
+      const nextArchived = !target.profile.archived;
+      target.profile.archived = nextArchived;
+      // If we just archived the currently selected topbar athlete, switch activeAthleteId to the first non-archived athlete so topbar stays clean!
+      if (nextArchived && state.activeAthleteId === uid) {
+        const nextActive = getActiveSelectAthletes()[0];
+        if (nextActive) {
+          state.activeAthleteId = nextActive.id;
+          state.activeTestId = nextActive.tests?.[0]?.id || "";
+        }
+      }
+      persist({ athleteIds: [target.id], testId: null });
+      renderHeaderAndTabs();
+      renderUsersViewNow();
+    },
+    onJumpToAthleteTest: (uid, tid = null, openCreateModal = false) => {
+      const chosen = state.athletes.find((a) => a.id === uid);
+      if (!chosen) return;
+      state.activeAthleteId = chosen.id;
+      state.activeTestId = tid || chosen.tests?.[0]?.id || "";
+      usersPageOpen = false;
+      testsHubPageOpen = false;
+      labPageOpen = false;
+      persist(true);
+      setSubTab("data");
+      renderHeaderAndTabs();
+      if (openCreateModal) openNewTestModal();
     },
     onSelectUser: (uid) => {
       selectAthleteById(uid);
@@ -610,8 +673,8 @@ function renderUsersViewNow(caretPos = null) {
       if (remaining.length > 0) {
         state.athletes = remaining;
         if (state.activeAthleteId === uid) {
-          const vis = getVisibleAthletes();
-          const nextAth = vis[0] || remaining[0];
+          const actList = getActiveSelectAthletes();
+          const nextAth = actList[0] || getVisibleAthletes()[0] || remaining[0];
           state.activeAthleteId = nextAth.id;
           state.activeTestId = nextAth.tests?.[0]?.id || "";
         }
@@ -634,19 +697,61 @@ function renderUsersViewNow(caretPos = null) {
 
   if (caretPos !== null) {
     const inp = document.getElementById("usersPageSearchInput");
-    if (inp) {
-      inp.focus();
-      try { inp.setSelectionRange(caretPos, caretPos); } catch {}
-    }
+    if (inp) { inp.focus(); inp.setSelectionRange(caretPos, caretPos); }
   }
 }
 
 function toggleUsersPage(forceOpen = null) {
   usersPageOpen = forceOpen !== null ? forceOpen : !usersPageOpen;
-  if (usersPageOpen) labPageOpen = false;
+  if (usersPageOpen) {
+    testsHubPageOpen = false;
+    labPageOpen = false;
+  }
   saveLastPageView();
   syncNavigationVisibility();
   if (usersPageOpen) renderUsersViewNow();
+  else {
+    renderHeaderAndTabs();
+    renderActivePanel();
+  }
+}
+
+function renderTestsHubNow(caretPos = null) {
+  renderTestsHubPage({
+    state: { ...state, athletes: getVisibleAthletes() },
+    filters: testsHubFilters,
+    onFilterChange: (nextFilters, pos = null) => {
+      testsHubFilters = nextFilters;
+      renderTestsHubNow(pos);
+    },
+    onOpenTestAtSubTab: (athId, testId, subTab = "data") => {
+      state.activeAthleteId = athId;
+      state.activeTestId = testId;
+      usersPageOpen = false;
+      testsHubPageOpen = false;
+      labPageOpen = false;
+      persist(true);
+      setSubTab(subTab);
+      renderHeaderAndTabs();
+    },
+    onCloseTestsHub: () => toggleTestsHubPage(false)
+  });
+
+  if (caretPos !== null) {
+    const inp = document.getElementById("thubSearchInput");
+    if (inp) { inp.focus(); inp.setSelectionRange(caretPos, caretPos); }
+  }
+}
+
+function toggleTestsHubPage(forceOpen = null) {
+  testsHubPageOpen = forceOpen !== null ? forceOpen : !testsHubPageOpen;
+  if (testsHubPageOpen) {
+    usersPageOpen = false;
+    labPageOpen = false;
+  }
+  saveLastPageView();
+  syncNavigationVisibility();
+  if (testsHubPageOpen) renderTestsHubNow();
   else {
     renderHeaderAndTabs();
     renderActivePanel();
@@ -665,6 +770,7 @@ function renderLabPageNow() {
       state.activeAthleteId = athId;
       state.activeTestId = testId;
       labPageOpen = false;
+      testsHubPageOpen = false;
       usersPageOpen = false;
       persist(true);
       setSubTab("analysis");
@@ -676,7 +782,10 @@ function renderLabPageNow() {
 
 function toggleLabPage(forceOpen = null) {
   labPageOpen = forceOpen !== null ? forceOpen : !labPageOpen;
-  if (labPageOpen) usersPageOpen = false;
+  if (labPageOpen) {
+    usersPageOpen = false;
+    testsHubPageOpen = false;
+  }
   saveLastPageView();
   syncNavigationVisibility();
   if (labPageOpen) renderLabPageNow();
@@ -713,18 +822,15 @@ function renderHeaderAndTabs() {
 
   const metaEl = document.getElementById("athleteHeaderMeta");
   if (metaEl) {
-    const dob = ath.profile?.dob;
-    const thHr = dob ? calcTheoreticalMaxHr(dob, test?.date) : null;
     const cat = ath.profile?.category && !String(ath.profile.category).includes("@") ? ath.profile.category : "";
     const tagList = parseAthleteTags(ath.profile);
+    const isArch = isArchivedAthlete(ath);
 
-    // Render Category pill + individual Tag pills (explicitly NEVER render e-mail in a pill!)
+    // Clean topbar: ONLY Category + Active Tag pills (Sex & DOB live neatly inside the Testperson box under each test; no Theoretical MaxHR!)
     metaEl.innerHTML = `
+      ${isArch ? `<span class="badge badge-neutral header-quick-edit-pill" title="Arkiveret udøver (klik for at redigere)">📦 Arkiveret</span>` : ""}
       ${cat ? `<span class="badge badge-cat-pill header-quick-edit-pill" title="Kategori (klik for at redigere)">${esc(cat)}</span>` : ""}
       ${tagList.map((tg) => `<span class="badge badge-tag-pill header-quick-edit-pill" title="Tag (klik for at redigere)">🏷️ ${esc(tg)}</span>`).join("")}
-      ${normalizeSexValue(ath.profile?.sex) ? `<span class="badge badge-neutral">${esc(normalizeSexValue(ath.profile.sex))}</span>` : ""}
-      ${dob ? `<span class="badge badge-neutral">Født ${esc(dob)}</span>` : ""}
-      ${thHr ? `<span class="badge badge-neutral">Teor. HRmax ${thHr}</span>` : ""}
     `;
 
     metaEl.querySelectorAll(".header-quick-edit-pill").forEach((pill) => {
@@ -843,7 +949,7 @@ function handleLiveTargetUpdated(ownerAthleteId, ownerTestId) {
   persist({ athleteIds: [ownerAthleteId], testId: ownerTestId });
   const curAth = getActiveAthlete();
   const curTest = getActiveTest();
-  if (!usersPageOpen && !labPageOpen && curAth?.id === ownerAthleteId && curTest?.id === ownerTestId) {
+  if (!usersPageOpen && !testsHubPageOpen && !labPageOpen && curAth?.id === ownerAthleteId && curTest?.id === ownerTestId) {
     renderHeaderAndTabs();
     if (activeSubTab === "data" && !isUserActivelyTypingInWorkspace()) {
       renderActivePanel();
@@ -852,7 +958,7 @@ function handleLiveTargetUpdated(ownerAthleteId, ownerTestId) {
 }
 
 function renderActivePanel() {
-  if (usersPageOpen || labPageOpen) return;
+  if (usersPageOpen || testsHubPageOpen || labPageOpen) return;
   const ath = getActiveAthlete();
   const test = getActiveTest();
 
@@ -1670,6 +1776,7 @@ function mergeRemoteMetaIntoState(remoteMeta) {
     const trashTabOpen = !document.getElementById("settingsTabTrash")?.classList.contains("hidden");
     if (trashTabOpen) renderTrashTabContent();
     if (usersPageOpen) renderUsersViewNow();
+    else if (testsHubPageOpen) renderTestsHubNow();
     else if (labPageOpen) renderLabPageNow();
     else if (!isUserActivelyTypingInWorkspace()) renderActivePanel();
   }
@@ -1738,6 +1845,8 @@ function mergeRemoteAthletesIntoState(remoteAthletes) {
     renderHeaderAndTabs();
     if (usersPageOpen) {
       renderUsersViewNow();
+    } else if (testsHubPageOpen) {
+      renderTestsHubNow();
     } else if (labPageOpen) {
       renderLabPageNow();
     } else if (activeAthleteContentChanged && !isUserActivelyTypingInWorkspace()) {
@@ -1801,6 +1910,7 @@ function bindEvents() {
     if (ath) openUserFormModal(ath.id);
   });
   document.getElementById("openUsersPageBtn")?.addEventListener("click", () => toggleUsersPage());
+  document.getElementById("openTestsHubBtn")?.addEventListener("click", () => toggleTestsHubPage());
   // Cloud Sync circular icon & settings modal
   document.getElementById("openCloudModalBtn")?.addEventListener("click", () => openCloudSettingsModal());
 
@@ -1828,6 +1938,7 @@ function bindEvents() {
     }
     renderHeaderAndTabs();
     if (usersPageOpen) renderUsersViewNow();
+    else if (testsHubPageOpen) renderTestsHubNow();
     else if (labPageOpen) renderLabPageNow();
     else renderActivePanel();
   });
@@ -1975,6 +2086,7 @@ function bindEvents() {
     const rawGroupTag = document.getElementById("ufGroupTagInput")?.value.trim() || "";
     const email = (document.getElementById("ufEmailInput")?.value || "").trim();
     const consentAccepted = Boolean(document.getElementById("ufConsentCheckbox")?.checked);
+    const archived = Boolean(document.getElementById("ufArchivedCheckbox")?.checked);
     const cleanTagsArr = parseAthleteTags(rawGroupTag);
     const groupTag = cleanTagsArr.join(", ");
     if (!name) return alert("Indtast udøverens navn.");
@@ -1984,7 +2096,7 @@ function bindEvents() {
       if (ath) {
         const prevConsentAt = ath.profile?.consentAcceptedAt || null;
         const consentAcceptedAt = consentAccepted ? (prevConsentAt || new Date().toISOString()) : null;
-        ath.profile = { ...(ath.profile || {}), name: stripEmailsFromText(name) || name, sex, dob, email, consentAccepted, consentAcceptedAt, category, groupTag, tags: cleanTagsArr };
+        ath.profile = { ...(ath.profile || {}), name: stripEmailsFromText(name) || name, sex, dob, email, consentAccepted, consentAcceptedAt, archived, category, groupTag, tags: cleanTagsArr };
         // Update theoretical max HR on tests if DOB was updated
         if (dob) {
           for (const t of ath.tests || []) {
@@ -2001,7 +2113,7 @@ function bindEvents() {
       else renderActivePanel();
     } else {
       const id = `ath_${Date.now()}`;
-      state.athletes.push({ id, updatedAt: Date.now(), profile: { name: stripEmailsFromText(name) || name, sex, dob, email, consentAccepted, consentAcceptedAt: consentAccepted ? new Date().toISOString() : null, category, groupTag, tags: cleanTagsArr }, tests: [] });
+      state.athletes.push({ id, updatedAt: Date.now(), profile: { name: stripEmailsFromText(name) || name, sex, dob, email, consentAccepted, consentAcceptedAt: consentAccepted ? new Date().toISOString() : null, archived, category, groupTag, tags: cleanTagsArr }, tests: [] });
       state.activeAthleteId = id;
       state.activeTestId = "";
       persist({ athleteIds: [id], testId: null });
@@ -2138,8 +2250,12 @@ document.addEventListener("DOMContentLoaded", () => {
   probeStaticDefaultLogo();
   refreshAutocompleteDatalists();
   bindEvents();
+  syncNavigationVisibility();
   renderHeaderAndTabs();
-  renderActivePanel();
+  if (usersPageOpen) renderUsersViewNow();
+  else if (testsHubPageOpen) renderTestsHubNow();
+  else if (labPageOpen) renderLabPageNow();
+  else renderActivePanel();
   initCloudSync({
     onRemoteStateMerge: mergeRemoteAthletesIntoState,
     onRemoteMetaMerge: mergeRemoteMetaIntoState,

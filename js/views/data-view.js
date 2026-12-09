@@ -9,6 +9,13 @@ import { buildAnomalyAlertsHtml, bindAnomalyAlertEvents } from "../anomaly-banne
 
 let showExtraStepTableCols = false;
 
+function formatDobShortDk(rawDob) {
+  const iso = toIsoDateInputValue(rawDob);
+  const s = iso || String(rawDob || "").trim();
+  const m = s.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  return m ? `${m[3]}-${m[2]}-${m[1]}` : s;
+}
+
 function toIsoDateInputValue(raw) {
   const s = String(raw || "").trim();
   if (!s) return "";
@@ -147,7 +154,7 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
         <div class="max-kpi-mini">
           <span class="mk-lbl">Højeste målte puls</span>
           <span class="mk-val">${Math.round(analysis.maxHr)} bpm</span>
-          <span class="mk-sub">${esc(analysis.maxHrSource)} (Teor: ${theoHr})</span>
+          <span class="mk-sub">${esc(analysis.maxHrSource)}</span>
         </div>
         <div class="max-kpi-mini">
           <span class="mk-lbl">Max R-værdi / Laktat</span>
@@ -490,9 +497,15 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
         </div>
       </div>
 
-      <!-- Column 2: Testperson (only test-day variables: Vægt & Højde, no DOB or Theoretical MaxHR!) -->
+      <!-- Column 2: Testperson (shows M/K & Fødselsdato discreetly under the test — no Theoretical MaxHR!) -->
       <div class="field-group-box">
-        <div class="field-group-title">👤 Testperson</div>
+        <div class="field-group-title" style="justify-content:space-between;gap:6px;flex-wrap:wrap;">
+          <span>👤 Testperson</span>
+          <span class="testperson-bio-meta">
+            ${prof.sex ? `<span class="tp-bio-tag">${prof.sex === "Kvinde" ? "K" : "M"} (${esc(prof.sex)})</span>` : ""}
+            ${prof.dob ? `<span class="tp-bio-tag">Født ${esc(formatDobShortDk(prof.dob))}</span>` : ""}
+          </span>
+        </div>
         <div class="field-group-row ${!analysis.isMaxTest ? "mb-8" : ""}">
           <div class="compact-field" style="flex:1;min-width:82px;">
             <label for="cmpWeight">Vægt (kg)</label>
@@ -557,25 +570,30 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
 
     <!-- Step & Paper Lactate Entry Table -->
     <div class="${isCombined ? "combined-module-card mod-submax" : "card"}">
-      <div class="card-header">
-        <div>
-          ${isCombined ? `<span class="phase-step-pill p1" style="margin-bottom:3px;">Del 1 · Submaksimal Trappetest${isCycling ? " (uden laktatpauser)" : ""}</span>` : ""}
-          <h2 style="margin:0;">${isCombined ? `Submaksimale trin (${unit}, Laktat &amp; ${isCycling ? "GE %" : "Løbeøkonomi"})` : `Trin &amp; Papirnotater (${unit} &amp; Laktat${!isCycling && test.protocolType !== "vo2_max" && test.fixedInclinePct ? ` · ${test.fixedInclinePct}% hældning` : ""})`}</h2>
-          <p class="card-sub">${isCycling ? "Kontinuerlige watt-trin uden laktatpauser — sidste 60 sekunders steady-state VO2/puls udtrækkes automatisk ved hvert trins sluttid." : "Tast hastighed/watt og dine laktatmålinger fra papiret. Skriver du sluttid (<code>mm:ss</code>) eller rækker, udtrækkes sidste minuts VO2, VCO2, VE, RQ, puls og steady-state CV% automatisk."}</p>
-        </div>
-        <div class="btn-group">
-          <button type="button" id="openIpadQrBtn" class="btn btn-secondary btn-xs ipad-host-qr-btn ${test.liveCaptureSession?.status === "open" ? (test.liveCaptureSession?.ipadConnected ? "is-connected" : "is-waiting") : ""}" title="${test.liveCaptureSession?.status === "open" ? (test.liveCaptureSession?.ipadConnected ? "iPad forbundet live — klik for QR / Lås / Slet" : "QR-session klar — venter på scanning") : "Åbn QR-kode til Hjælper-iPad"}">
+      <div class="card-header step-card-header-stacked">
+        <div class="step-card-toprow">
+          <div style="min-width:0;flex:1;">
+            ${isCombined ? `<span class="phase-step-pill p1" style="margin-bottom:3px;">Del 1 · Submaksimal Trappetest${isCycling ? " (uden laktatpauser)" : ""}</span>` : ""}
+            <h2 style="margin:0;">${isCombined ? `Submaksimale trin (${unit}, Laktat &amp; ${isCycling ? "GE %" : "Løbeøkonomi"})` : `Trin &amp; Papirnotater (${unit} &amp; Laktat${!isCycling && test.protocolType !== "vo2_max" && test.fixedInclinePct ? ` · ${test.fixedInclinePct}% hældning` : ""})`}</h2>
+            <p class="card-sub">${isCycling ? "Kontinuerlige watt-trin uden laktatpauser — sidste 60 sekunders steady-state VO2/puls udtrækkes automatisk ved hvert trins sluttid." : "Tast hastighed/watt og dine laktatmålinger fra papiret. Skriver du sluttid (<code>mm:ss</code>) eller rækker, udtrækkes sidste minuts VO2, VCO2, VE, RQ og puls automatisk."}</p>
+          </div>
+          <button type="button" id="openIpadQrBtn" class="btn btn-secondary btn-xs ipad-host-qr-btn ipad-corner-btn ${test.liveCaptureSession?.status === "open" ? (test.liveCaptureSession?.ipadConnected ? "is-connected" : "is-waiting") : ""}" title="${test.liveCaptureSession?.status === "open" ? (test.liveCaptureSession?.ipadConnected ? "iPad forbundet live — klik for QR / Lås / Slet" : "QR-session klar — venter på scanning") : "Åbn QR-kode til Hjælper-iPad"}">
             <span class="ipad-host-dot"></span>
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><path d="M14 14h3v3h-3zM19 14h2v2h-2zM14 19h2v2h-2zM18 18h3v3h-3z"/></svg>
-            <span>iPad</span>
+            <span>iPad QR</span>
           </button>
-          <button type="button" id="pasteOldStepsBtn" class="btn btn-accent btn-sm" title="Indsæt laktat eller trindata fra Excel">Indsæt laktat / trin fra Excel</button>
-          <button type="button" id="markLastIncompleteBtn" class="btn btn-ghost btn-xs" title="Markér sidste trin som ufuldstændigt (nulstiller VO2 på trinnet, hvis VO2 ikke nåede at komme med)">⚠ Sidste trin ufuldst.</button>
-          <button type="button" id="toggleExtraStepColsBtn" class="btn ${showExtraCols ? "btn-primary" : "btn-ghost"} btn-xs" title="Vis eller skjul ekstra kolonner (Række #, VE, CV%, Økonomi/GE%)">
+        </div>
+
+        <div class="step-card-toolbar">
+          <div class="btn-group">
+            <button type="button" id="addStepBtn" class="btn btn-primary btn-sm">+ Tilføj trin</button>
+            <button type="button" id="pasteOldStepsBtn" class="btn btn-accent btn-sm" title="Indsæt laktat eller trindata fra Excel">Indsæt laktat / trin fra Excel</button>
+            <button type="button" id="recalcInnocorStepsBtn" class="btn btn-secondary btn-sm">Opdater fra Innocor</button>
+            <button type="button" id="markLastIncompleteBtn" class="btn btn-ghost btn-xs" title="Markér sidste trin som ufuldstændigt (nulstiller VO2 på trinnet, hvis VO2 ikke nåede at komme med)">⚠ Sidste trin ufuldst.</button>
+          </div>
+          <button type="button" id="toggleExtraStepColsBtn" class="btn ${showExtraCols ? "btn-primary" : "btn-ghost"} btn-xs step-cols-right-btn" title="Vis eller skjul ekstra kolonner (Række #, VE, CV%, Økonomi/GE%)">
             ${showExtraCols ? "▾ Skjul ekstra kolonner" : "▸ Flere kolonner (VE, Økon., #)"}
           </button>
-          <button type="button" id="addStepBtn" class="btn btn-primary btn-sm">+ Tilføj trin</button>
-          <button type="button" id="recalcInnocorStepsBtn" class="btn btn-secondary btn-sm">Opdater fra Innocor</button>
         </div>
       </div>
       <div class="card-body table-responsive">

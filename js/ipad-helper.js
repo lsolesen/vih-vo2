@@ -277,8 +277,8 @@ function buildSkeletonFromTest(test, athlete, labSettings = null) {
     knownCategories.unshift(prof.category);
   }
 
+  // Strictly ONLY active tags currently assigned to users (labSettings.knownGroups is synced strictly to activeAssignedTags)
   const knownGroups = Array.from(new Set([
-    ...(DEFAULT_LAB_SETTINGS.knownGroups || []),
     ...(labSettings?.knownGroups || []),
     ...existingTags
   ])).map((g) => String(g || "").trim()).filter((g) => Boolean(g) && !g.includes("@"));

@@ -1,19 +1,24 @@
 import { installGlobalFocusGuard, restorePendingFocus } from "../focus-guard.js";
-import { parseAthleteTags, normalizeSexValue } from "../storage.js";
+import { parseAthleteTags, isArchivedAthlete } from "../storage.js";
 
-// js/views/users-view.js — Clean dedicated Users page with inline Category & Group/Tag assignment + Category, Group & Tester filters
+// js/views/users-view.js — Streamlined Users & Archive page: Name + Category + Tag on left, ONE compact "X aktive tests ▾" popover button + Archive/Edit/Delete on right
+let openTestsMenuUid = null;
+
 export function renderUsersPage({
   state,
   activeAthlete,
   showExamples = true,
+  viewArchive = false,
   searchQuery = "",
   categoryFilter = "all",
   groupFilter = "all",
-  testerFilter = "all",
+  onToggleArchiveView,
   onSearchChange,
   onFilterBarChange,
   onToggleShowExamples,
   onInlineProfileUpdate,
+  onToggleArchiveAthlete,
+  onJumpToAthleteTest,
   onSelectUser,
   onOpenCreateModal,
   onOpenEditModal,
@@ -24,52 +29,30 @@ export function renderUsersPage({
   const container = document.getElementById("usersPageContent");
   if (!container) return;
 
+  const allNonExampleFiltered = state.athletes || [];
+  const activePool = allNonExampleFiltered.filter((a) => !isArchivedAthlete(a));
+  const archivedPool = allNonExampleFiltered.filter((a) => isArchivedAthlete(a));
+  const pool = viewArchive ? archivedPool : activePool;
+
   const categories = state.labSettings?.knownCategories || ["Højskoleelev", "Efterskoleelev", "Ekstern", "Gymnasie"];
-  const allGroups = Array.from(
+
+  // Strictly ONLY tags actively used on at least one user
+  const activeTagsOnly = Array.from(
     new Set(
-      (state.athletes || [])
+      allNonExampleFiltered
         .flatMap((a) => parseAthleteTags(a.profile))
         .map((g) => String(g || "").trim())
         .filter((g) => Boolean(g) && !g.includes("@"))
     )
   );
 
-  const allTesters = Array.from(
-    new Set([
-      ...(state.labSettings?.knownTesters || []).map((t) => String(t || "").trim()).filter(Boolean),
-      ...(state.athletes || []).flatMap((a) =>
-        (a.tests || []).map((t) => String(t.equipment?.tester || "").trim()).filter(Boolean)
-      )
-    ])
-  );
-  const hasAnyUnassignedTest = (state.athletes || []).some(
-    (a) => !(a.tests || []).length || (a.tests || []).some((t) => !String(t.equipment?.tester || "").trim())
-  );
-
-  const getAthleteTesters = (ath) =>
-    Array.from(
-      new Set((ath.tests || []).map((t) => String(t.equipment?.tester || "").trim()).filter(Boolean))
-    );
-
   const q = (searchQuery || "").trim().toLowerCase();
-  const filtered = (state.athletes || []).filter((a) => {
+  const filtered = pool.filter((a) => {
     const p = a.profile || {};
-    const athTesters = getAthleteTesters(a);
-
     if (categoryFilter !== "all" && (p.category || "") !== categoryFilter) return false;
     if (groupFilter !== "all" && !parseAthleteTags(p).includes(groupFilter)) return false;
-
-    if (testerFilter !== "all") {
-      if (testerFilter === "__none__") {
-        const hasUntestedOrBlank = !(a.tests || []).length || (a.tests || []).some((t) => !String(t.equipment?.tester || "").trim());
-        if (!hasUntestedOrBlank) return false;
-      } else if (!athTesters.includes(testerFilter)) {
-        return false;
-      }
-    }
-
     if (q) {
-      const hay = `${p.name || ""} ${p.email || ""} ${p.category || ""} ${p.groupTag || ""} ${athTesters.join(" ")}`.toLowerCase();
+      const hay = `${p.name || ""} ${p.email || ""} ${p.category || ""} ${p.groupTag || ""}`.toLowerCase();
       if (!hay.includes(q)) return false;
     }
     return true;
@@ -79,60 +62,113 @@ export function renderUsersPage({
     ? filtered.map((ath) => {
         const isSel = ath.id === activeAthlete?.id;
         const p = ath.profile || {};
-        const sexClean = normalizeSexValue(p.sex) || "–";
-        const lastTest = ath.tests?.[ath.tests.length - 1];
-        const lastMetrics = lastTest?.sessionMetrics
-          ? ` · Seneste måling: ${lastTest.sessionMetrics.weightKg ?? "–"} kg / ${lastTest.sessionMetrics.heightCm ?? "–"} cm`
-          : "";
-        const athTesters = getAthleteTesters(ath);
-        const testersNote = athTesters.length ? ` · Tester: ${athTesters.join(", ")}` : "";
+        const isArch = isArchivedAthlete(ath);
+        const tests = Array.isArray(ath.tests) ? ath.tests : [];
+        const testCount = tests.length;
+        const countLabel = testCount === 1 ? "1 aktiv test" : `${testCount} aktive tests`;
+        const isMenuOpen = openTestsMenuUid === ath.id && testCount > 0;
 
-        const testCount = (ath.tests || []).length;
-        const testBadgeText = testCount === 1 ? "1 aktiv test" : `${testCount} aktive tests`;
+        // Sort tests newest date first inside dropdown so latest test is right at the top
+        const sortedTests = [...tests].sort((a, b) => {
+          const da = String(a?.date || "").trim();
+          const db = String(b?.date || "").trim();
+          if (da && db && da !== db) return db.localeCompare(da);
+          return (Number(b?.testNumber) || 0) - (Number(a?.testNumber) || 0);
+        });
+
+        const testDropdownHtml = testCount === 0
+          ? `<button type="button" class="btn btn-ghost btn-xs jump-create-test-btn" data-uid="${ath.id}" title="Opret første test på ${esc(p.name || "udøver")}">+ Opret test</button>`
+          : `
+            <div class="user-tests-dd-wrap" data-dd-uid="${ath.id}">
+              <button
+                type="button"
+                class="user-tests-count-btn toggle-tests-dd-btn ${isMenuOpen ? "is-open" : ""}"
+                data-uid="${ath.id}"
+                aria-expanded="${isMenuOpen ? "true" : "false"}"
+              >
+                <span>${esc(countLabel)}</span>
+                <span class="dd-caret">▾</span>
+              </button>
+              <div class="user-tests-dd-menu ${isMenuOpen ? "" : "hidden"}" role="menu">
+                ${sortedTests.map((t, idx) => {
+                  const ic = t.modality === "cycling" ? "🚴" : "🏃";
+                  const lbl = t.label || `Test #${t.testNumber || idx + 1}`;
+                  return `
+                    <button type="button" class="user-tests-dd-item jump-test-btn" data-uid="${ath.id}" data-tid="${t.id}">
+                      <span class="utd-title">${ic} ${esc(lbl)}</span>
+                      <span class="utd-date mono">${esc(t.date || "")}</span>
+                    </button>`;
+                }).join("")}
+                <button type="button" class="user-tests-dd-item user-tests-dd-new jump-create-test-btn" data-uid="${ath.id}">
+                  <span>+ Opret ny test</span>
+                </button>
+              </div>
+            </div>`;
 
         return `
-          <div class="user-list-item ${isSel ? "active-user" : ""}" data-row-uid="${ath.id}">
-            <div style="flex:1;min-width:240px;">
-              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-                <strong style="font-size:14.5px;">${esc(p.name || "Udøver")}</strong>
-                <span class="badge ${testCount > 0 ? "badge-success" : "badge-neutral"}">${esc(testBadgeText)}</span>
-                ${p.consentAccepted ? `<span class="badge badge-success" title="Samtykke givet${p.consentAcceptedAt ? ` (${esc(String(p.consentAcceptedAt).slice(0, 10))})` : ""}">✓ Samtykke</span>` : ""}
-                <span class="help-text">${esc(sexClean)} · Født: ${esc(p.dob || "–")}${p.email ? ` · ✉️ ${esc(p.email)}` : ""}${lastMetrics}${esc(testersNote)}</span>
-              </div>
-              <div class="user-inline-tags">
-                <select class="inline-cat-select row-cat-sel" data-uid="${ath.id}" title="Tildel kategori direkte">
-                  <option value="" ${!p.category ? "selected" : ""}>+ Vælg kategori</option>
-                  ${categories.map((cat) => `<option value="${esc(cat)}" ${p.category === cat ? "selected" : ""}>${esc(cat)}</option>`).join("")}
-                </select>
-                <input
-                  type="text"
-                  list="knownGroupsList"
-                  class="inline-tag-input row-tag-inp"
-                  data-uid="${ath.id}"
-                  placeholder="+ Tags (adskil med komma)"
-                  value="${esc(parseAthleteTags(p).join(", "))}"
-                  title="Skriv eller vælg gruppe/tag (tryk Enter eller klik ud for at gemme)"
-                />
-              </div>
+          <div class="user-list-item user-list-item-slim ${isSel ? "active-user" : ""} ${isArch ? "is-archived-row" : ""}" data-row-uid="${ath.id}">
+            <!-- Left: Name + Category + Tag on ONE horizontal line -->
+            <div class="user-row-mainline">
+              <button type="button" class="user-name-link pick-user-btn" data-uid="${ath.id}" title="Åbn ${esc(p.name || "udøver")}">
+                ${esc(p.name || "Udøver")}
+              </button>
+
+              <select class="inline-cat-select row-cat-sel" data-uid="${ath.id}" title="Tildel kategori">
+                <option value="" ${!p.category ? "selected" : ""}>+ Kategori</option>
+                ${categories.map((cat) => `<option value="${esc(cat)}" ${p.category === cat ? "selected" : ""}>${esc(cat)}</option>`).join("")}
+              </select>
+
+              <input
+                type="text"
+                list="knownGroupsList"
+                class="inline-tag-input row-tag-inp"
+                data-uid="${ath.id}"
+                placeholder="+ Tag"
+                value="${esc(parseAthleteTags(p).join(", "))}"
+                title="Vælg aktivt tag eller skriv nyt tag"
+              />
+
+              ${p.consentAccepted ? `<span class="badge badge-success" style="font-size:10.5px;padding:2px 6px;" title="Samtykke givet">✓ Samtykke</span>` : ""}
+              ${isArch ? `<span class="badge badge-neutral" style="font-size:10.5px;">📦 Arkiveret</span>` : ""}
             </div>
-            <div class="btn-group">
-              <button type="button" class="btn ${isSel ? "btn-primary" : "btn-secondary"} btn-sm pick-user-btn" data-uid="${ath.id}">${isSel ? "Valgt" : "Vælg"}</button>
-              <button type="button" class="btn btn-ghost btn-sm edit-user-btn" data-uid="${ath.id}">Ret</button>
-              <button type="button" class="btn btn-danger btn-sm del-user-btn" data-uid="${ath.id}">Slet</button>
+
+            <!-- Right: ONE compact "X aktive tests ▾" dropdown button + Archive + Edit + Delete -->
+            <div class="user-row-actions">
+              ${testDropdownHtml}
+              <button
+                type="button"
+                class="btn btn-ghost btn-xs archive-user-btn"
+                data-uid="${ath.id}"
+                title="${isArch ? "Hent tilbage fra arkiv til aktiv udøverliste og øverste skifteboks" : "Sæt i arkiv (skjules fra den øverste skifteboks og den aktive liste, men alle data bevares)"}"
+              >${isArch ? "↩ Aktivér" : "📦 Arkivér"}</button>
+              <button type="button" class="btn btn-ghost btn-xs edit-user-btn" data-uid="${ath.id}">Ret</button>
+              <button type="button" class="btn btn-danger btn-xs del-user-btn" data-uid="${ath.id}">Slet</button>
             </div>
           </div>`;
       }).join("")
-    : `<p class="help-text">Ingen udøvere matcher dit filter.</p>`;
+    : `<div class="help-text" style="padding:18px 8px;text-align:center;">
+         ${viewArchive
+           ? "Arkivet er tomt (eller ingen arkiverede udøvere matcher din søgning). Klik <strong>📦 Arkivér</strong> på tidligere udøvere for at rydde op i den øverste skifteboks."
+           : "Ingen aktive udøvere matcher dit filter."}
+       </div>`;
 
   container.innerHTML = `
     <div class="card">
       <div class="card-header">
         <div>
-          <h2>Udøvere (${filtered.length} af ${state.athletes.length})</h2>
-          <p class="card-sub">Giv udøvere <strong>Kategori</strong> (f.eks. Højskoleelev, Efterskoleelev, Ekstern, Gymnasie) og <strong>Gruppe/Tag</strong> (f.eks. Løbepakke E2026) direkte på rækken.</p>
+          <h2 style="margin:0;">${viewArchive ? `📦 Arkiverede udøvere (${filtered.length})` : `Aktive udøvere (${filtered.length})`}</h2>
+          <p class="card-sub">
+            ${viewArchive
+              ? "Arkiverede personer gemmes sikkert, men fylder ikke i den øverste skifteboks under testning."
+              : "Klik på test-knappen til højre for at hoppe direkte ind på en test, eller sæt tidligere udøvere i arkiv."}
+          </p>
         </div>
         <div class="btn-group" style="align-items:center;">
-          <label class="checkbox-inline" style="font-size:12px;font-weight:700;margin-right:4px;" title="Vis eller skjul udøvere med kategori/tag Eksempel">
+          <div class="archive-mode-switch" role="group" aria-label="Skift mellem aktive og arkiv">
+            <button type="button" class="archive-mode-btn ${!viewArchive ? "active" : ""}" data-arch="0">Aktive (${activePool.length})</button>
+            <button type="button" class="archive-mode-btn ${viewArchive ? "active" : ""}" data-arch="1">📦 Arkiv (${archivedPool.length})</button>
+          </div>
+          <label class="checkbox-inline" style="font-size:12px;font-weight:700;margin:0 4px;" title="Vis eller skjul eksempel-udøvere">
             <input type="checkbox" id="usersShowExamplesToggle" ${showExamples !== false ? "checked" : ""} />
             Vis eksempler
           </label>
@@ -140,33 +176,62 @@ export function renderUsersPage({
           <button type="button" id="closeUsersPageBtn" class="btn btn-ghost btn-sm" title="Luk udøveroversigt" aria-label="Luk">✕</button>
         </div>
       </div>
+
       <div class="card-body">
         <div class="flex-between mb-12" style="gap:10px;flex-wrap:wrap;">
-          <input id="usersPageSearchInput" type="text" class="text-input" style="max-width:300px;" value="${esc(searchQuery)}" placeholder="Søg på navn, kategori, tag eller tester..." />
+          <input id="usersPageSearchInput" type="text" class="text-input" style="max-width:280px;" value="${esc(searchQuery)}" placeholder="Søg på navn, kategori eller tag..." />
 
           <div class="filter-chip-bar">
             <button type="button" class="filter-chip cat-f-chip ${categoryFilter === "all" ? "active" : ""}" data-cat="all">Alle</button>
             ${categories.map((cat) => `<button type="button" class="filter-chip cat-f-chip ${categoryFilter === cat ? "active" : ""}" data-cat="${esc(cat)}">${esc(cat)}</button>`).join("")}
 
-            ${allGroups.length ? `
-              <select id="usersGroupFilterSel" class="inline-cat-select" style="margin-left:4px;" title="Filtrér på gruppe / tag">
-                <option value="all" ${groupFilter === "all" ? "selected" : ""}>Alle grupper/tags</option>
-                ${allGroups.map((g) => `<option value="${esc(g)}" ${groupFilter === g ? "selected" : ""}>🏷️ ${esc(g)}</option>`).join("")}
+            ${activeTagsOnly.length ? `
+              <select id="usersGroupFilterSel" class="inline-cat-select" style="margin-left:4px;" title="Filtrér på aktivt tag">
+                <option value="all" ${groupFilter === "all" ? "selected" : ""}>Alle aktive tags (${activeTagsOnly.length})</option>
+                ${activeTagsOnly.map((g) => `<option value="${esc(g)}" ${groupFilter === g ? "selected" : ""}>🏷️ ${esc(g)}</option>`).join("")}
               </select>
             ` : ""}
-
-            <select id="usersTesterFilterSel" class="inline-cat-select" style="margin-left:2px;" title="Filtrér på hvem der har testet udøveren">
-              <option value="all" ${testerFilter === "all" ? "selected" : ""}>Alle testere</option>
-              ${allTesters.map((tName) => `<option value="${esc(tName)}" ${testerFilter === tName ? "selected" : ""}>👤 ${esc(tName)}</option>`).join("")}
-              ${hasAnyUnassignedTest ? `<option value="__none__" ${testerFilter === "__none__" ? "selected" : ""}>Uden angivet tester</option>` : ""}
-            </select>
           </div>
         </div>
 
-        <div style="display:flex;flex-direction:column;gap:8px;">${listHtml}</div>
+        <div style="display:flex;flex-direction:column;gap:6px;">${listHtml}</div>
       </div>
     </div>
   `;
+
+  // Close open tests dropdown when clicking anywhere outside `.user-tests-dd-wrap`
+  if (!window.__vo2UserTestsDdDocBound) {
+    window.__vo2UserTestsDdDocBound = true;
+    document.addEventListener("click", (ev) => {
+      if (!openTestsMenuUid) return;
+      if (ev.target?.closest?.(".user-tests-dd-wrap")) return;
+      openTestsMenuUid = null;
+      document.querySelectorAll(".user-tests-dd-menu").forEach((m) => m.classList.add("hidden"));
+      document.querySelectorAll(".toggle-tests-dd-btn").forEach((b) => b.classList.remove("is-open"));
+    });
+  }
+
+  container.querySelectorAll(".toggle-tests-dd-btn").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const uid = btn.dataset.uid;
+      const wrap = btn.closest(".user-tests-dd-wrap");
+      const menu = wrap?.querySelector(".user-tests-dd-menu");
+      const willOpen = openTestsMenuUid !== uid || menu?.classList.contains("hidden");
+
+      // Close all others first
+      document.querySelectorAll(".user-tests-dd-menu").forEach((m) => m.classList.add("hidden"));
+      document.querySelectorAll(".toggle-tests-dd-btn").forEach((b) => b.classList.remove("is-open"));
+
+      if (willOpen && menu) {
+        openTestsMenuUid = uid;
+        menu.classList.remove("hidden");
+        btn.classList.add("is-open");
+      } else {
+        openTestsMenuUid = null;
+      }
+    });
+  });
 
   const sInp = document.getElementById("usersPageSearchInput");
   sInp?.addEventListener("input", (e) => {
@@ -174,19 +239,21 @@ export function renderUsersPage({
     onSearchChange(e.target.value, pos);
   });
 
+  container.querySelectorAll(".archive-mode-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      openTestsMenuUid = null;
+      if (onToggleArchiveView) onToggleArchiveView(btn.dataset.arch === "1");
+    });
+  });
+
   container.querySelectorAll(".cat-f-chip").forEach((btn) => {
-    btn.addEventListener("click", () => onFilterBarChange({ category: btn.dataset.cat, group: groupFilter, tester: testerFilter }));
+    btn.addEventListener("click", () => onFilterBarChange({ category: btn.dataset.cat, group: groupFilter }));
   });
 
   document.getElementById("usersGroupFilterSel")?.addEventListener("change", (e) => {
-    onFilterBarChange({ category: categoryFilter, group: e.target.value, tester: testerFilter });
+    onFilterBarChange({ category: categoryFilter, group: e.target.value });
   });
 
-  document.getElementById("usersTesterFilterSel")?.addEventListener("change", (e) => {
-    onFilterBarChange({ category: categoryFilter, group: groupFilter, tester: e.target.value });
-  });
-
-  // Inline 1-click Category & Group/Tag updates directly on each athlete row!
   container.querySelectorAll(".row-cat-sel").forEach((sel) => {
     sel.addEventListener("change", () => {
       onInlineProfileUpdate(sel.dataset.uid, { category: sel.value });
@@ -202,6 +269,27 @@ export function renderUsersPage({
         e.preventDefault();
         inp.blur();
       }
+    });
+  });
+
+  container.querySelectorAll(".archive-user-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      openTestsMenuUid = null;
+      if (onToggleArchiveAthlete) onToggleArchiveAthlete(btn.dataset.uid);
+    });
+  });
+
+  container.querySelectorAll(".jump-test-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      openTestsMenuUid = null;
+      if (onJumpToAthleteTest) onJumpToAthleteTest(btn.dataset.uid, btn.dataset.tid);
+    });
+  });
+
+  container.querySelectorAll(".jump-create-test-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      openTestsMenuUid = null;
+      if (onJumpToAthleteTest) onJumpToAthleteTest(btn.dataset.uid, null, true);
     });
   });
 
