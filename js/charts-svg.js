@@ -1,6 +1,7 @@
+import { isMaskOffOrSpikeSample } from "./innocor-parser.js";
 // js/charts-svg.js — Reusable SVG graphs matching your spreadsheet charts (with optional faded previous-test overlays on Lactate+HR and HR+VO2!)
 
-export function svgLactateAndHrChart(steps, unit, lt1, lt2, { width = 580, height = 270, prevTests = [] } = {}) {
+export function svgLactateAndHrChart(steps, unit, lt1, lt2, { width = 580, height = 270, prevTests = [], interactive = false } = {}) {
   const valid = (steps || []).filter((s) => !s.isIncomplete && Number.isFinite(Number(s.intensity)));
   if (!valid.length) return `<p class="help-text">Indtast trin med intensitet for at se kurven.</p>`;
 
@@ -11,7 +12,7 @@ export function svgLactateAndHrChart(steps, unit, lt1, lt2, { width = 580, heigh
     }))
     .filter((pt) => pt.validSteps.length > 0);
 
-  const padL = 44, padR = 46, padT = 24, padB = 36;
+  const padL = 44, padR = 46, padT = 26, padB = 36;
   const pw = width - padL - padR, ph = height - padT - padB;
 
   const allStepsForScale = [...valid, ...prevValidList.flatMap((pt) => pt.validSteps)];
@@ -21,7 +22,7 @@ export function svgLactateAndHrChart(steps, unit, lt1, lt2, { width = 580, heigh
   const lacts = allStepsForScale.map((s) => Number(s.lactate)).filter((v) => Number.isFinite(v));
   const maxLac = Math.ceil(Math.max(6, ...(lacts.length ? lacts : [6])) * 1.12);
 
-  const hrs = allStepsForScale.map((s) => Number(s.hr)).filter((v) => Number.isFinite(v) && v > 0);
+  const hrs = allStepsForScale.map((s) => Number(s.hr)).filter((v) => Number(v) && v > 0);
   const minHr = 0;
   const maxHr = Math.max(220, ...(hrs.length ? hrs : [200]));
 
@@ -40,14 +41,29 @@ export function svgLactateAndHrChart(steps, unit, lt1, lt2, { width = 580, heigh
     `;
   }).join("");
 
-  const thBar = (th, lbl, isFaded = false) => {
+  const thBar = (th, lbl, isFaded = false, thKey = "") => {
     if (!th || typeof th.intensity !== "number" || !Number.isFinite(th.intensity)) return "";
     const cx = xPos(th.intensity);
-    if (cx < padL - 4 || cx > width - padR + 4) return "";
+    if (cx < padL - 6 || cx > width - padR + 6) return "";
     if (isFaded) {
       return `
         <rect x="${(cx - 4.5).toFixed(1)}" y="${padT}" width="9" height="${ph}" fill="#cbd5e1" fill-opacity="0.32" />
         <text x="${cx.toFixed(1)}" y="${padT + 21}" text-anchor="middle" font-size="8.5" font-weight="700" fill="#94a3b8">${lbl}</text>
+      `;
+    }
+    if (interactive && thKey) {
+      const col = thKey === "lt1" ? "#0284c7" : "#d97706";
+      const valTxt = unit === "km/t" ? th.intensity.toFixed(1) : String(Math.round(th.intensity));
+      const pillTxt = `${lbl} · ${valTxt}`;
+      const pillW = Math.max(46, pillTxt.length * 5.6 + 10);
+      const pillX = Math.max(padL, Math.min(width - padR - pillW, cx - pillW / 2));
+      return `
+        <g class="lt-drag-group" data-th-drag="${thKey}" style="cursor:ew-resize;">
+          <rect data-th-drag="${thKey}" x="${(cx - 9).toFixed(1)}" y="${padT}" width="18" height="${ph}" fill="${col}" fill-opacity="0.16" />
+          <line data-th-drag="${thKey}" x1="${cx.toFixed(1)}" y1="${padT}" x2="${cx.toFixed(1)}" y2="${padT + ph}" stroke="${col}" stroke-width="2" stroke-dasharray="4 2" />
+          <rect data-th-drag="${thKey}" x="${pillX.toFixed(1)}" y="${(padT - 17).toFixed(1)}" width="${pillW.toFixed(1)}" height="16" rx="5" fill="${col}" />
+          <text data-th-drag="${thKey}" x="${(pillX + pillW / 2).toFixed(1)}" y="${(padT - 5.5).toFixed(1)}" text-anchor="middle" font-size="9" font-weight="800" fill="#ffffff" style="pointer-events:none;">${pillTxt}</text>
+        </g>
       `;
     }
     return `
@@ -62,11 +78,10 @@ export function svgLactateAndHrChart(steps, unit, lt1, lt2, { width = 580, heigh
       return typeof y === "number" && Number.isFinite(y) ? `${xPos(Number(s.intensity)).toFixed(1)},${yFn(y).toFixed(1)}` : null;
     }).filter(Boolean);
     return pts.length >= 2
-      ? `<polyline fill="none" stroke="${color}" stroke-width="${strokeWidth}" stroke-opacity="${opacity}" ${dash ? `stroke-dasharray="${dash}"` : ""} points="${pts.join(" ")}" />`
+      ? `<polyline fill="none" stroke="${color}" stroke-width="${strokeWidth}" stroke-opacity="${opacity}" ${dash ? `stroke-dasharray="${dash}"` : ""} style="pointer-events:none;" points="${pts.join(" ")}" />`
       : "";
   };
 
-  // Faded comparison overlays from earlier tests
   const prevOverlaysSvg = prevValidList.map((pt) => {
     const pDots = pt.validSteps.map((s) => {
       const x = xPos(Number(s.intensity));
@@ -97,12 +112,12 @@ export function svgLactateAndHrChart(steps, unit, lt1, lt2, { width = 580, heigh
     const hr = Number(s.hr);
     let out = "";
     if (Number.isFinite(hr) && hr > 0) {
-      out += `<rect x="${(x - 3).toFixed(1)}" y="${(yHr(hr) - 3).toFixed(1)}" width="6" height="6" fill="#b91c1c" />`;
+      out += `<rect x="${(x - 3).toFixed(1)}" y="${(yHr(hr) - 3).toFixed(1)}" width="6" height="6" fill="#b91c1c" style="pointer-events:none;" />`;
     }
     if (Number.isFinite(lac)) {
       const yl = yLac(lac);
-      out += `<circle cx="${x.toFixed(1)}" cy="${yl.toFixed(1)}" r="4.2" fill="#2563eb" stroke="#fff" stroke-width="1.2" />`;
-      out += `<text x="${x.toFixed(1)}" y="${(yl - 7).toFixed(1)}" text-anchor="middle" font-size="9.5" font-weight="700" fill="#1d4ed8">${lac.toFixed(1)}</text>`;
+      out += `<circle cx="${x.toFixed(1)}" cy="${yl.toFixed(1)}" r="4.2" fill="#2563eb" stroke="#fff" stroke-width="1.2" style="pointer-events:none;" />`;
+      out += `<text x="${x.toFixed(1)}" y="${(yl - 7).toFixed(1)}" text-anchor="middle" font-size="9.5" font-weight="700" fill="#1d4ed8" style="pointer-events:none;">${lac.toFixed(1)}</text>`;
     }
     return out;
   }).join("");
@@ -116,18 +131,24 @@ export function svgLactateAndHrChart(steps, unit, lt1, lt2, { width = 580, heigh
     `;
   }).join("");
 
+  const interactiveAttrs = interactive
+    ? `id="lactateHrInteractiveSvg" data-min-x="${minX}" data-max-x="${maxX}" data-pad-l="${padL}" data-pad-r="${padR}" data-pad-t="${padT}" data-plot-h="${ph}" data-width="${width}" style="cursor:crosshair;touch-action:none;"`
+    : "";
+
   return `
-    <svg viewBox="0 0 ${width} ${height}" class="svg-chart" role="img" aria-label="Puls og laktat i løbet af testen">
+    <svg ${interactiveAttrs} viewBox="0 0 ${width} ${height}" class="svg-chart" role="img" aria-label="Puls og laktat i løbet af testen">
+      ${interactive ? `<rect data-th-bg="1" x="${padL}" y="${padT}" width="${pw}" height="${ph}" fill="transparent" />` : ""}
       ${gridLines}
       ${prevOverlaysSvg}
-      ${thBar(lt1, "LT1", false)}
-      ${thBar(lt2, "LT2", false)}
-      <line x1="${padL}" y1="${padT}" x2="${padL}" y2="${padT + ph}" stroke="#64748b" />
-      <line x1="${padL}" y1="${padT + ph}" x2="${width - padR}" y2="${padT + ph}" stroke="#64748b" />
-      <line x1="${width - padR}" y1="${padT}" x2="${width - padR}" y2="${padT + ph}" stroke="#64748b" />
       ${polyFor(valid, (s) => (Number(s.hr) > 0 ? Number(s.hr) : null), yHr, "#b91c1c", 2.4, 1)}
       ${polyFor(valid, (s) => Number(s.lactate), yLac, "#2563eb", 2.4, 1)}
       ${dots}
+      ${thBar(lt1, "LT1", false, "lt1")}
+      ${thBar(lt2, "LT2", false, "lt2")}
+      ${interactive ? `<line id="ltChartHoverLine" x1="0" y1="${padT}" x2="0" y2="${padT + ph}" stroke="#475569" stroke-width="1.2" stroke-dasharray="2 2" style="display:none;pointer-events:none;" />` : ""}
+      <line x1="${padL}" y1="${padT}" x2="${padL}" y2="${padT + ph}" stroke="#64748b" style="pointer-events:none;" />
+      <line x1="${padL}" y1="${padT + ph}" x2="${width - padR}" y2="${padT + ph}" stroke="#64748b" style="pointer-events:none;" />
+      <line x1="${width - padR}" y1="${padT}" x2="${width - padR}" y2="${padT + ph}" stroke="#64748b" style="pointer-events:none;" />
       ${xTicks}
       <text x="${padL + pw / 2}" y="${height - 1}" text-anchor="middle" font-size="9.5" font-weight="600" fill="#475569">Intensitet (${unit})</text>
     </svg>`;
@@ -304,7 +325,7 @@ export function svgHighResMaxGasChart(test, maxRampAnalysis, { width = 640, heig
       if (zoomed.length >= 6) baseSeries = zoomed;
     }
   }
-  const rawSeries = baseSeries.filter((r) => typeof r.vo2Lmin === "number" && r.vo2Lmin > 0.2);
+  const rawSeries = baseSeries.filter((r, idx) => typeof r.vo2Lmin === "number" && r.vo2Lmin > 0.2 && !isMaskOffOrSpikeSample(r, idx, baseSeries));
   const stages = (maxRampAnalysis?.stages || []).filter((st) => !st.isIncomplete && typeof st.vo2Lmin === "number");
 
   // Use high-resolution 10s Innocor series whenever available (>= 6 points)
@@ -860,15 +881,31 @@ export function svgInnocorTimeline(innocor, steps = [], maxData = null, options 
   const pw = width - padL - padR, ph = height - padT - padB;
   const n = series.length;
 
-  const maxVo2 = Math.max(4, ...series.map((s) => s.vo2Lmin || 0)) * 1.08;
-  const maxHr = Math.max(205, ...series.map((s) => s.hr || 0));
+  const spikeIdxSet = new Set();
+  series.forEach((pt, idx) => {
+    if (isMaskOffOrSpikeSample(pt, idx, series)) spikeIdxSet.add(idx);
+  });
+  const cleanVo2Vals = series
+    .filter((pt, idx) => !spikeIdxSet.has(idx) && typeof pt.vo2Lmin === "number" && pt.vo2Lmin > 0)
+    .map((pt) => pt.vo2Lmin);
+  const maxVo2 = Math.max(4, ...(cleanVo2Vals.length ? cleanVo2Vals : [5])) * 1.1;
+  const maxHr = Math.max(205, ...series.map((s) => (s.hr && s.hr < 240 ? s.hr : 0)));
 
   const xSeq = (seq) => padL + ((seq - 1) / Math.max(1, n - 1)) * pw;
   const rowStepPx = pw / Math.max(1, n - 1);
-  const yVo2 = (v) => padT + ph - (v / maxVo2) * ph;
-  const yHr = (v) => padT + ph - (v / maxHr) * ph;
+  const yVo2 = (v) => padT + ph - (Math.min(maxVo2, Math.max(0, v)) / maxVo2) * ph;
+  const yHr = (v) => padT + ph - (Math.min(maxHr, Math.max(0, v)) / maxHr) * ph;
 
-  const vo2Pts = series.filter((s) => typeof s.vo2Lmin === "number").map((s) => `${xSeq(s.seqRow).toFixed(1)},${yVo2(s.vo2Lmin).toFixed(1)}`).join(" ");
+  // Omit extreme mask-off spike points from the main VO2 polyline and mark them subtly at the top border instead!
+  const vo2Pts = series
+    .filter((s, idx) => typeof s.vo2Lmin === "number" && !spikeIdxSet.has(idx))
+    .map((s) => `${xSeq(s.seqRow).toFixed(1)},${yVo2(s.vo2Lmin).toFixed(1)}`)
+    .join(" ");
+  const spikeMarkersSvg = series
+    .map((s, idx) => (spikeIdxSet.has(idx) && (s.vo2Lmin || 0) > maxVo2 * 0.85
+      ? `<circle cx="${xSeq(s.seqRow).toFixed(1)}" cy="${(padT + 4).toFixed(1)}" r="3" fill="#f59e0b" stroke="#92400e" stroke-width="1"><title>Ignoreret maske-spike (#${s.seqRow}: ${s.vo2Lmin?.toFixed(1)} L/min)</title></circle>`
+      : ""))
+    .join("");
   const hrPts = series.filter((s) => typeof s.hr === "number" && s.hr > 0).map((s) => `${xSeq(s.seqRow).toFixed(1)},${yHr(s.hr).toFixed(1)}`).join(" ");
 
   const renderStepBoxGroup = (stepList, prefix, isMaxStyle) => {
@@ -957,6 +994,7 @@ export function svgInnocorTimeline(innocor, steps = [], maxData = null, options 
       <line x1="${padL}" y1="${padT + ph / 2}" x2="${width - padR}" y2="${padT + ph / 2}" stroke="#e2e8f0" />
       <line x1="${padL}" y1="${padT + ph}" x2="${width - padR}" y2="${padT + ph}" stroke="#94a3b8" />
       <polyline fill="none" stroke="#0f5c8a" stroke-width="2" style="pointer-events:none;" points="${vo2Pts}" />
+      ${spikeMarkersSvg}
       ${hrPts ? `<polyline fill="none" stroke="#dc2626" stroke-width="1.5" stroke-opacity="0.82" style="pointer-events:none;" points="${hrPts}" />` : ""}
       ${stepBoxes}
       ${extraMaxBoxes}

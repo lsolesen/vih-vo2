@@ -12,6 +12,8 @@
   <link rel="manifest" href="manifest.json" />
   <link rel="icon" type="image/svg+xml" href="assets/pwa-icon.svg" />
   <link rel="apple-touch-icon" href="assets/pwa-icon.svg" />
+  <link rel="preconnect" href="https://www.gstatic.com" crossorigin />
+  <link rel="preconnect" href="https://firestore.googleapis.com" crossorigin />
   <link rel="stylesheet" href="css/base.css" />
   <link rel="stylesheet" href="css/layout.css" />
   <link rel="stylesheet" href="css/components.css" />
@@ -102,12 +104,12 @@
       <button type="button" id="compareModeTabBtn" class="tab-pill tab-pill-compare hidden">Sammenlign tests</button>
     </nav>
 
-    <!-- ROW 3: Workflow Sub-navigation in exact practical order -->
+    <!-- ROW 3: Prominent Workflow Sub-navigation -->
     <nav id="subNavBar" class="sub-nav-bar no-print" aria-label="Testens arbejdsgang">
-      <button type="button" class="sub-nav-btn active" data-subtab="data">1. Data &amp; Innocor</button>
-      <button type="button" class="sub-nav-btn" data-subtab="analysis">2. Kurver &amp; Tærskelanalyse</button>
-      <button type="button" class="sub-nav-btn" data-subtab="zones">3. Træningszoner</button>
-      <button type="button" class="sub-nav-btn" data-subtab="overview">4. Overblik &amp; Feedbackark (PDF / Foto)</button>
+      <button type="button" class="sub-nav-btn active" data-subtab="data"><span class="snav-ico" aria-hidden="true">📊</span><span>Data</span></button>
+      <button type="button" class="sub-nav-btn" data-subtab="analysis"><span class="snav-ico" aria-hidden="true">📈</span><span>Analyse</span></button>
+      <button type="button" class="sub-nav-btn" data-subtab="zones"><span class="snav-ico" aria-hidden="true">🎯</span><span>Træningszoner</span></button>
+      <button type="button" class="sub-nav-btn" data-subtab="overview"><span class="snav-ico" aria-hidden="true">📄</span><span>Testrapport</span></button>
     </nav>
 
     <!-- Dedicated Users Page -->
@@ -394,13 +396,21 @@
           </div>
         </div>
 
-        <div class="form-field mt-16">
-          <label for="jsonTransferArea">Rå JSON-data (kopiér / indsæt til flytning)</label>
-          <textarea id="jsonTransferArea" rows="6" class="text-input mono-textarea"></textarea>
-          <div class="mt-8 flex-between" style="flex-wrap:wrap;gap:8px;">
-            <button type="button" id="applyPastedJsonBtn" class="btn btn-primary btn-sm">Indlæs fra tekstfelt</button>
-            <button type="button" id="closeBackupTabBtn" class="btn btn-secondary btn-sm">Luk</button>
+        <details id="rawJsonTransferDetails" class="cloud-details-card mt-16">
+          <summary class="cloud-details-summary">
+            <span>📝 Rå JSON-tekst (vis eller indsæt manuelt)</span>
+            <span class="help-text">Klik for at åbne</span>
+          </summary>
+          <div class="form-field mt-8">
+            <textarea id="jsonTransferArea" rows="6" class="text-input mono-textarea" placeholder="Indsæt JSON her eller åbn for at se aktuel rå JSON..."></textarea>
+            <div class="mt-8 flex-between" style="flex-wrap:wrap;gap:8px;">
+              <button type="button" id="applyPastedJsonBtn" class="btn btn-primary btn-sm">Indlæs fra tekstfelt</button>
+            </div>
           </div>
+        </details>
+
+        <div class="flex-end mt-12">
+          <button type="button" id="closeBackupTabBtn" class="btn btn-secondary btn-sm">Luk</button>
         </div>
       </div>
 
@@ -456,38 +466,92 @@
 
       <!-- TAB: CLOUD-SYNKRONISERING -->
       <div id="settingsTabCloud" class="modal-body hidden">
-        <div style="background:#f0f7fc;border:1px solid #bcd8ec;border-radius:10px;padding:12px 14px;margin-bottom:14px;">
-          <label class="checkbox-inline" style="font-size:14px;font-weight:700;color:#0f1d2d;">
-            <input type="checkbox" id="cloudEnableToggle" />
-            Slå Firebase Cloud-synkronisering til
-          </label>
-          <div class="help-text mt-4">
-            Når det er slået til, synkroniseres udøvere og tests mellem computere/enheder via dit eget Firebase Firestore-projekt.
+        <!-- Visual Live Connection & Ping Telemetry Card -->
+        <div id="cloudVisualHero" class="cloud-hero-card is-local mb-12">
+          <div class="cloud-hero-top">
+            <div class="cloud-hero-status-left">
+              <span id="cloudHeroBeacon" class="cloud-beacon"></span>
+              <div>
+                <div class="cloud-hero-title-row">
+                  <strong id="cloudHeroHeadline" class="cloud-hero-title">Kun lokal lagring</strong>
+                  <span id="cloudHeroProjectBadge" class="cloud-meta-chip hidden"></span>
+                </div>
+                <div id="cloudHeroSubtext" class="cloud-hero-sub">Slå Firebase Cloud til nedenfor for live-synkronisering og iPad QR.</div>
+              </div>
+            </div>
+
+            <div class="cloud-hero-actions">
+              <button type="button" id="cloudPingNowBtn" class="btn btn-secondary btn-xs cloud-ping-btn" title="Mål aktuel svartid (round-trip ping) mod Firestore-serveren">
+                ⚡ Test Ping
+              </button>
+              <button type="button" id="cloudPushNowBtn" class="btn btn-secondary btn-xs" title="Skub alle lokale udøvere og tests til skyen nu">
+                🔄 Synkronisér nu
+              </button>
+            </div>
           </div>
+
+          <div class="cloud-telemetry-grid">
+            <div class="cloud-tele-tile">
+              <div class="cloud-tele-lbl">Ping / Svartid</div>
+              <div class="cloud-tele-val-row">
+                <span id="cloudTelePingVal" class="cloud-tele-val mono">–</span>
+                <span id="cloudTelePingQuality" class="cloud-ping-quality"></span>
+              </div>
+              <div id="cloudPingSparkBars" class="cloud-spark-bars" aria-hidden="true"></div>
+            </div>
+
+            <div class="cloud-tele-tile">
+              <div class="cloud-tele-lbl">Sky-database</div>
+              <div id="cloudTeleDocsVal" class="cloud-tele-val mono">–</div>
+              <div id="cloudTeleWorkspaceSub" class="cloud-tele-sub">Ingen aktiv forbindelse</div>
+            </div>
+
+            <div class="cloud-tele-tile">
+              <div class="cloud-tele-lbl">Sidst synkroniseret</div>
+              <div id="cloudTeleLastSyncVal" class="cloud-tele-val mono">–</div>
+              <div id="cloudTeleConnectSpeedSub" class="cloud-tele-sub">Afventer</div>
+            </div>
+
+            <div class="cloud-tele-tile">
+              <div class="cloud-tele-lbl">Netværksprotokol</div>
+              <div id="cloudTeleTransportVal" class="cloud-tele-val" style="font-size:13px;">Hurtig Auto</div>
+              <div id="cloudTeleTransportSub" class="cloud-tele-sub">WebChannel / HTTP2</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Master Cloud Switch + Fast Transport Toggle -->
+        <div class="cloud-switch-row mb-12">
+          <label class="checkbox-inline" style="font-size:13.5px;font-weight:800;color:#0f1d2d;">
+            <input type="checkbox" id="cloudEnableToggle" />
+            <span>Aktivér Firebase Cloud-synkronisering</span>
+          </label>
+
+          <label class="checkbox-inline" style="font-size:12px;font-weight:600;color:#475569;" title="Slå KUN til hvis dit skole-WiFi blokerer hurtig WebChannel (QUIC/404-fejl). Normalt er Auto hurtigst!">
+            <input type="checkbox" id="cloudForceLongPollingToggle" />
+            <span>Stabil firewall-tilstand (Long-Polling)</span>
+          </label>
         </div>
 
         <div class="form-grid-2 mb-12">
           <div class="form-field">
             <label for="cloudWorkspaceInput">Workspace / Lab-ID</label>
             <input id="cloudWorkspaceInput" type="text" class="text-input" placeholder="f.eks. vih-testcenter-2026" />
-            <span class="help-text">Alle computere med samme Workspace-ID deler data.</span>
+            <span class="help-text">Enheder med samme Workspace-ID deler udøvere.</span>
           </div>
-          <div class="form-field">
-            <label for="cloudAllowedEmailsInput">Tilladte Google-konti (valgfrit)</label>
-            <input id="cloudAllowedEmailsInput" type="text" class="text-input" placeholder="f.eks. træner1@skole.dk, træner2@skole.dk" />
-            <span class="help-text">Komma-separeret liste. Tom = alle tilladte brugere i projektet.</span>
-          </div>
-        </div>
 
-        <div class="form-field mb-12">
-          <label class="checkbox-inline" style="font-weight:700;">
-            <input type="checkbox" id="cloudRequireAuthToggle" />
-            Kræv Google-login (anbefales til delte computere / skoler)
-          </label>
+          <div class="form-field">
+            <label for="cloudRequireAuthToggle">Adgang &amp; Google-login</label>
+            <label class="checkbox-inline" style="font-weight:700;height:36px;padding:0 10px;background:#f8fafc;border:1px solid var(--border-color);border-radius:7px;">
+              <input type="checkbox" id="cloudRequireAuthToggle" />
+              <span style="font-size:12.5px;">Kræv Google-login (delte PC'er)</span>
+            </label>
+            <span class="help-text">Uden krav om login forbinder appen direkte (~3× hurtigere opstart).</span>
+          </div>
         </div>
 
         <div id="cloudAuthBox" class="hidden" style="background:#f8fafc;border:1px solid var(--border-color);border-radius:8px;padding:10px 12px;margin-bottom:12px;">
-          <div class="flex-between" style="gap:8px;flex-wrap:wrap;">
+          <div class="flex-between mb-8" style="gap:8px;flex-wrap:wrap;">
             <div>
               <div style="font-size:12.5px;font-weight:700;">Google-konto status</div>
               <div id="cloudAuthUserText" class="help-text">Ikke logget ind</div>
@@ -497,30 +561,41 @@
               <button type="button" id="cloudGoogleSignOutBtn" class="btn btn-ghost btn-sm">Log ud</button>
             </div>
           </div>
+          <div class="form-field">
+            <label for="cloudAllowedEmailsInput" style="font-size:11.5px;">Tilladte Google-konti (valgfrit, komma-separeret)</label>
+            <input id="cloudAllowedEmailsInput" type="text" class="text-input" placeholder="f.eks. træner1@skole.dk, træner2@skole.dk" />
+          </div>
         </div>
 
-        <div class="form-field mb-12">
-          <label for="cloudFirebaseConfigInput">Firebase Web App Konfiguration (JSON eller JS-objekt)</label>
-          <textarea id="cloudFirebaseConfigInput" rows="6" class="text-input mono-textarea" placeholder='{
+        <!-- Collapsible / Clean Firebase Config Section (auto-opens if not configured yet!) -->
+        <details id="cloudConfigDetailsBox" class="cloud-details-card mb-10">
+          <summary class="cloud-details-summary">
+            <span>🔑 Firebase Web App Konfiguration</span>
+            <span id="cloudConfigParsedPill" class="badge badge-neutral">Ikke indsat</span>
+          </summary>
+          <div style="padding-top:10px;">
+            <textarea id="cloudFirebaseConfigInput" rows="5" class="text-input mono-textarea" placeholder='{
   "apiKey": "...",
   "authDomain": "...",
   "projectId": "...",
-  "storageBucket": "...",
-  "messagingSenderId": "...",
   "appId": "..."
 }'></textarea>
-          <span class="help-text">Findes i Firebase Console → Projektindstillinger → Dine apps → Web-app.</span>
-        </div>
+            <span class="help-text">Indsæt enten hele kodeblokken eller JSON fra Firebase Console → Projektindstillinger → Dine apps → Web-app.</span>
+          </div>
+        </details>
 
-        <details style="margin-bottom:12px;background:#f8fafc;border:1px solid var(--border-color);border-radius:8px;padding:8px 12px;">
-          <summary style="cursor:pointer;font-size:12px;font-weight:700;">Vis anbefalede Firestore sikkerhedsregler</summary>
-          <pre id="cloudRulesPreview" class="mono-textarea mt-8" style="font-size:11px;background:#fff;padding:8px;border-radius:6px;overflow:auto;"></pre>
+        <details class="cloud-details-card mb-12">
+          <summary class="cloud-details-summary">
+            <span>🛡️ Vis anbefalede Firestore sikkerhedsregler</span>
+            <button type="button" id="copyCloudRulesQuickBtn" class="btn btn-ghost btn-xs" style="padding:2px 8px;font-size:11px;">📋 Kopiér</button>
+          </summary>
+          <pre id="cloudRulesPreview" class="mono-textarea mt-8" style="font-size:11px;background:#fff;padding:8px;border-radius:6px;overflow:auto;max-height:170px;"></pre>
         </details>
 
         <div class="flex-between" style="gap:8px;flex-wrap:wrap;">
-          <button type="button" id="cloudPushNowBtn" class="btn btn-secondary btn-sm">Synkronisér nu</button>
+          <span class="help-text" id="cloudFooterPerfHint">💡 Tip: Auto-protokol uden Google-login giver hurtigst opstart.</span>
           <div class="btn-group">
-            <button type="button" id="cancelCloudModalBtn" class="btn btn-ghost btn-sm">Annullér</button>
+            <button type="button" id="cancelCloudModalBtn" class="btn btn-ghost btn-sm">Luk</button>
             <button type="button" id="saveCloudConfigBtn" class="btn btn-primary btn-sm">Gem &amp; Forbind</button>
           </div>
         </div>

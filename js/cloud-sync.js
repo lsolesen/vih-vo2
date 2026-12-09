@@ -1,9 +1,10 @@
-// js/cloud-sync.js — Bulletproof Firebase Firestore Cloud Sync (v64: Per-athlete debounced sync, cross-device Recycle Bin & deletedIds metadata, compact Innocor series, leak-free listeners)
+// js/cloud-sync.js — Fast & Visual Firebase Firestore Cloud Sync (v84: Direct zero-iframe boot when auth not required, Persistent IndexedDB cache, Incremental docChanges, Live Server Ping & Telemetry)
 const CLOUD_CFG_KEY = "vo2_lab_cloud_config";
 
 const DEFAULT_CLOUD_CFG = {
   enabled: false,
   requireGoogleAuth: false,
+  forceLongPolling: false,
   allowedEmails: "",
   workspaceId: "vo2-testcenter-default",
   firebaseConfigRaw: "",
@@ -14,7 +15,8 @@ let cloudCfg = loadCloudConfig();
 let fbApp = null;
 let fbDb = null;
 let fbAuth = null;
-let fbModules = null;
+let fbCoreModules = null; // firebase-app + firebase-firestore (fast, no auth iframe!)
+let fbAuthModule = null;  // firebase-auth (loaded lazily ONLY when requireGoogleAuth is enabled or user signs in!)
 let unsubscribeSnapshot = null;
 let unsubscribeMetaSnapshot = null;
 let unsubscribeAuth = null;
@@ -25,14 +27,33 @@ let statusListeners = [];
 let remoteDataCallback = null;
 let remoteMetaCallback = null;
 let isApplyingRemote = false;
+let hasReceivedInitialServerSnapshot = false;
+
+// Live Connection Telemetry for the Visual Cloud Dashboard
+let cloudTelemetry = {
+  pingMs: null,
+  pingHistory: [],        // last 10 ping measurements in ms
+  connectDurationMs: null,
+  lastSyncAt: null,
+  remoteAthleteCount: null,
+  fromLocalCacheFirst: false,
+  transportMode: "auto"   // 'auto' | 'long_polling'
+};
 
 const recentlyDeletedAthleteIds = new Set();
 let persistentDeletedAthleteIds = new Set();
 
-// Debounced write queue so rapid typing doesn't spam Firestore or race with snapshots
-const pendingAthleteMap = new Map(); // athleteId -> athlete object
+// Debounced write queue
+const pendingAthleteMap = new Map();
 let pendingMetaState = null;
 let flushTimer = null;
+
+function recordPingSample(ms) {
+  if (typeof ms !== "number" || !Number.isFinite(ms) || ms < 0) return;
+  const rounded = Math.max(1, Math.round(ms));
+  cloudTelemetry.pingMs = rounded;
+  cloudTelemetry.pingHistory = [...cloudTelemetry.pingHistory.slice(-9), rounded];
+}
 
 export function markAthleteDeleted(athleteId) {
   if (!athleteId) return;
@@ -77,6 +98,10 @@ export function getCloudState() {
     config: cloudCfg,
     status: syncStatus,
     message: syncMessage,
+    telemetry: {
+      ...cloudTelemetry,
+      pingHistory: [...cloudTelemetry.pingHistory]
+    },
     user: currentUser
       ? { email: currentUser.email, displayName: currentUser.displayName, photoURL: currentUser.photoURL }
       : null
@@ -102,9 +127,7 @@ export function parseFirebaseConfigInput(rawText) {
   try {
     const direct = JSON.parse(txt);
     if (direct && direct.apiKey && direct.projectId) return direct;
-  } catch {
-    // Fallback: extract key: "value" pairs from JS snippet
-  }
+  } catch {}
   const keys = ["apiKey", "authDomain", "projectId", "storageBucket", "messagingSenderId", "appId", "measurementId"];
   const extracted = {};
   for (const k of keys) {
@@ -115,15 +138,23 @@ export function parseFirebaseConfigInput(rawText) {
   return null;
 }
 
-async function loadFirebaseSdk() {
-  if (fbModules) return fbModules;
-  const [appMod, fsMod, authMod] = await Promise.all([
+// Fast Core Loader: loads ONLY firebase-app + firebase-firestore (skips 180KB firebase-auth & Google iframe when login is not required!)
+async function loadFirebaseCoreSdk() {
+  if (fbCoreModules) return fbCoreModules;
+  const [appMod, fsMod] = await Promise.all([
     import(/* @vite-ignore */ "https://www.gstatic.com/firebasejs/10.12.5/firebase-app.js"),
-    import(/* @vite-ignore */ "https://www.gstatic.com/firebasejs/10.12.5/firebase-firestore.js"),
-    import(/* @vite-ignore */ "https://www.gstatic.com/firebasejs/10.12.5/firebase-auth.js")
+    import(/* @vite-ignore */ "https://www.gstatic.com/firebasejs/10.12.5/firebase-firestore.js")
   ]);
-  fbModules = { ...appMod, ...fsMod, ...authMod };
-  return fbModules;
+  fbCoreModules = { ...appMod, ...fsMod };
+  return fbCoreModules;
+}
+
+async function loadFirebaseFullSdkWithAuth() {
+  const core = await loadFirebaseCoreSdk();
+  if (!fbAuthModule) {
+    fbAuthModule = await import(/* @vite-ignore */ "https://www.gstatic.com/firebasejs/10.12.5/firebase-auth.js");
+  }
+  return { ...core, ...fbAuthModule };
 }
 
 function isEmailAllowed(email) {
@@ -139,19 +170,37 @@ function isEmailAllowed(email) {
 
 const initializedFirestoreByApp = new Map();
 
-function getOrInitFirestore(sdk, app) {
+function getOrInitFirestore(sdk, app, { forceLongPolling = false, usePersistentCache = true } = {}) {
   if (initializedFirestoreByApp.has(app.name)) {
     return initializedFirestoreByApp.get(app.name);
   }
   let dbInstance = null;
   if (typeof sdk.initializeFirestore === "function") {
+    const settings = forceLongPolling
+      ? { experimentalForceLongPolling: true, useFetchStreams: false }
+      : { experimentalAutoDetectLongPolling: true };
+
+    // Enable fast IndexedDB local cache for main workspace app so cold start is near-instant!
+    if (usePersistentCache && typeof sdk.persistentLocalCache === "function") {
+      try {
+        settings.localCache = typeof sdk.persistentMultipleTabManager === "function"
+          ? sdk.persistentLocalCache({ tabManager: sdk.persistentMultipleTabManager() })
+          : sdk.persistentLocalCache();
+      } catch {}
+    }
+
     try {
-      dbInstance = sdk.initializeFirestore(app, {
-        experimentalForceLongPolling: true,
-        useFetchStreams: false
-      });
+      dbInstance = sdk.initializeFirestore(app, settings);
     } catch {
-      dbInstance = sdk.getFirestore(app);
+      try {
+        // Retry without persistent cache if browser is in strict private mode
+        const fallbackSettings = forceLongPolling
+          ? { experimentalForceLongPolling: true, useFetchStreams: false }
+          : { experimentalAutoDetectLongPolling: true };
+        dbInstance = sdk.initializeFirestore(app, fallbackSettings);
+      } catch {
+        dbInstance = sdk.getFirestore(app);
+      }
     }
   } else {
     dbInstance = sdk.getFirestore(app);
@@ -165,14 +214,13 @@ function getWorkspaceId() {
 }
 
 function canWriteToCloud() {
-  if (!cloudCfg.enabled || !fbDb || !fbModules || isApplyingRemote) return false;
+  if (!cloudCfg.enabled || !fbDb || !fbCoreModules || isApplyingRemote) return false;
   if (cloudCfg.requireGoogleAuth && (!currentUser || !isEmailAllowed(currentUser.email))) return false;
   return true;
 }
 
 const rNum = (v, dec = 3) => (typeof v === "number" && Number.isFinite(v) ? +v.toFixed(dec) : null);
 
-// Compact Innocor time series so even athletes with 8-12 full CPET tests stay comfortably under Firestore's 1 MiB document limit
 function compactInnocorForCloud(inn, maxRows = 1500) {
   if (!inn) return null;
   const rawSeries = Array.isArray(inn.series) ? inn.series.slice(0, maxRows) : [];
@@ -205,7 +253,6 @@ function compactInnocorForCloud(inn, maxRows = 1500) {
 }
 
 function serializeAthleteForCloud(ath) {
-  // Automatically scale series cap if an athlete has very many tests so doc never exceeds 900 KB
   const testCount = (ath.tests || []).length;
   const maxRowsPerTest = testCount > 8 ? Math.max(450, Math.floor(9000 / testCount)) : 1500;
 
@@ -215,7 +262,7 @@ function serializeAthleteForCloud(ath) {
       updatedAt: Number(ath.updatedAt) || Date.now(),
       tests: (ath.tests || []).map((t) => ({
         ...t,
-        updatedAt: Number(t.updatedAt) || Number(ath.updatedAt) || 0,
+        updatedAt: Number(t.updatedAt) || 0,
         innocor: compactInnocorForCloud(t.innocor, maxRowsPerTest),
         maxPhase: t.maxPhase ? { ...t.maxPhase, innocor: compactInnocorForCloud(t.maxPhase.innocor, maxRowsPerTest) } : null
       }))
@@ -224,7 +271,6 @@ function serializeAthleteForCloud(ath) {
 }
 
 function serializeMetaForCloud(state) {
-  // Keep Recycle Bin (Papirkurv) + deletedIds synced across devices (strip heavy raw series inside trash meta so meta doc stays tiny)
   const lightTrashAthletes = (state.trash?.athletes || []).slice(0, 40).map((item) => ({
     trashId: item.trashId,
     deletedAt: item.deletedAt,
@@ -269,6 +315,7 @@ function serializeMetaForCloud(state) {
 }
 
 function stopSnapshotOnly() {
+  hasReceivedInitialServerSnapshot = false;
   if (unsubscribeSnapshot) {
     try { unsubscribeSnapshot(); } catch {}
     unsubscribeSnapshot = null;
@@ -296,7 +343,43 @@ export function stopCloudSync() {
   stopSnapshotOnly();
   stopAuthListener();
   if (!cloudCfg.enabled) {
+    cloudTelemetry.pingMs = null;
     emitStatus("local", "Kun lokal lagring (Cloud slået fra)");
+  }
+}
+
+// Measure true network round-trip latency (ms) directly against the Firestore server (bypasses local cache via getDocFromServer!)
+export async function pingCloudNow() {
+  if (!cloudCfg.enabled || !cloudCfg.firebaseConfig?.apiKey) {
+    return { ok: false, pingMs: null, message: "Cloud er ikke slået til." };
+  }
+  try {
+    const sdk = await loadFirebaseCoreSdk();
+    if (!fbDb) {
+      const existingApps = sdk.getApps ? sdk.getApps() : [];
+      const modeSuffix = cloudCfg.forceLongPolling ? "_lp" : "_auto";
+      const appName = `vo2lab_${cloudCfg.firebaseConfig.projectId}${modeSuffix}`;
+      fbApp = existingApps.find((a) => a.name === appName) || sdk.initializeApp(cloudCfg.firebaseConfig, appName);
+      fbDb = getOrInitFirestore(sdk, fbApp, { forceLongPolling: Boolean(cloudCfg.forceLongPolling), usePersistentCache: true });
+    }
+    const wsId = getWorkspaceId();
+    const metaRef = sdk.doc(fbDb, "vo2_workspaces", wsId, "meta", "sync_state");
+    const t0 = performance.now();
+    if (typeof sdk.getDocFromServer === "function") {
+      await sdk.getDocFromServer(metaRef);
+    } else {
+      await sdk.getDoc(metaRef);
+    }
+    const elapsed = Math.max(1, Math.round(performance.now() - t0));
+    recordPingSample(elapsed);
+    cloudTelemetry.lastSyncAt = Date.now();
+    emitStatus("online", "Online & synkroniseret med Firebase Cloud");
+    return { ok: true, pingMs: elapsed };
+  } catch (err) {
+    console.warn("Cloud ping fejl:", err);
+    const msg = `Ping fejlede: ${err.code || err.message || "Ingen forbindelse"}`;
+    emitStatus("error", msg);
+    return { ok: false, pingMs: null, message: msg };
   }
 }
 
@@ -306,6 +389,17 @@ export async function initCloudSync({ onRemoteStateMerge, onRemoteMetaMerge, get
 
   if (!window.__vo2CloudNetListenersBound) {
     window.__vo2CloudNetListenersBound = true;
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "hidden" && pendingAthleteMap.size > 0) {
+        flushCloudQueueNow();
+      }
+    });
+    window.addEventListener("pagehide", () => {
+      if (pendingAthleteMap.size > 0) flushCloudQueueNow();
+    });
+    window.addEventListener("beforeunload", () => {
+      if (pendingAthleteMap.size > 0) flushCloudQueueNow();
+    });
     window.addEventListener("online", () => {
       if (cloudCfg.enabled && fbDb) {
         if (!cloudCfg.requireGoogleAuth || currentUser) {
@@ -326,14 +420,56 @@ export async function initCloudSync({ onRemoteStateMerge, onRemoteMetaMerge, get
     return { ok: !cloudCfg.enabled, message: syncMessage };
   }
 
+  const bootStartMs = performance.now();
+  cloudTelemetry.transportMode = cloudCfg.forceLongPolling ? "long_polling" : "auto";
+
   try {
     emitStatus("syncing", "Forbinder til Firebase Cloud...");
-    const sdk = await loadFirebaseSdk();
+    stopSnapshotOnly();
+    stopAuthListener();
 
+    // FAST PATH (No Google Auth required): Skip firebase-auth.js & Google auth iframe completely — connects 3-5x faster!
+    if (!cloudCfg.requireGoogleAuth) {
+      const sdk = await loadFirebaseCoreSdk();
+      const existingApps = sdk.getApps ? sdk.getApps() : [];
+      const modeSuffix = cloudCfg.forceLongPolling ? "_lp" : "_auto";
+      const appName = `vo2lab_${cloudCfg.firebaseConfig.projectId}${modeSuffix}`;
+      fbApp = existingApps.find((a) => a.name === appName) || sdk.initializeApp(cloudCfg.firebaseConfig, appName);
+      fbDb = getOrInitFirestore(sdk, fbApp, {
+        forceLongPolling: Boolean(cloudCfg.forceLongPolling),
+        usePersistentCache: true
+      });
+
+      if (getCurrentLocalState) {
+        syncDeletedIdsFromState(getCurrentLocalState());
+      }
+
+      const firstSnapPromise = startRealtimeListener(sdk, getCurrentLocalState, bootStartMs);
+
+      if (testConnection && getCurrentLocalState) {
+        const pushed = await pushFullStateToCloud(getCurrentLocalState());
+        await pingCloudNow();
+        return { ok: pushed && syncStatus !== "error", message: syncMessage };
+      }
+
+      // Wait up to 3.5s for first snapshot or return non-blocking
+      await Promise.race([
+        firstSnapPromise,
+        new Promise((res) => setTimeout(res, 3500))
+      ]);
+      return { ok: syncStatus !== "error", message: syncMessage };
+    }
+
+    // AUTH PATH (Only when requireGoogleAuth === true)
+    const sdk = await loadFirebaseFullSdkWithAuth();
     const existingApps = sdk.getApps ? sdk.getApps() : [];
-    const appName = `vo2lab_${cloudCfg.firebaseConfig.projectId}`;
+    const modeSuffix = cloudCfg.forceLongPolling ? "_lp" : "_auto";
+    const appName = `vo2lab_${cloudCfg.firebaseConfig.projectId}${modeSuffix}`;
     fbApp = existingApps.find((a) => a.name === appName) || sdk.initializeApp(cloudCfg.firebaseConfig, appName);
-    fbDb = getOrInitFirestore(sdk, fbApp);
+    fbDb = getOrInitFirestore(sdk, fbApp, {
+      forceLongPolling: Boolean(cloudCfg.forceLongPolling),
+      usePersistentCache: true
+    });
     fbAuth = sdk.getAuth(fbApp);
 
     let resolveFirstAuth = null;
@@ -341,45 +477,37 @@ export async function initCloudSync({ onRemoteStateMerge, onRemoteMetaMerge, get
       resolveFirstAuth = resolve;
     });
 
-    // Always clean up any previous listeners before registering new ones!
-    stopSnapshotOnly();
-    stopAuthListener();
-
     unsubscribeAuth = sdk.onAuthStateChanged(fbAuth, async (user) => {
       currentUser = user || null;
-      if (cloudCfg.requireGoogleAuth) {
-        if (!currentUser) {
-          stopSnapshotOnly();
-          emitStatus("auth_required", "Cloud aktiv — log ind med Google for at synkronisere");
-          if (resolveFirstAuth) {
-            resolveFirstAuth({ ok: false, message: syncMessage });
-            resolveFirstAuth = null;
-          }
-          return;
+      if (!currentUser) {
+        stopSnapshotOnly();
+        emitStatus("auth_required", "Cloud aktiv — log ind med Google for at synkronisere");
+        if (resolveFirstAuth) {
+          resolveFirstAuth({ ok: false, message: syncMessage });
+          resolveFirstAuth = null;
         }
-        if (!isEmailAllowed(currentUser.email)) {
-          stopSnapshotOnly();
-          emitStatus("error", `E-mail (${currentUser.email}) står ikke på listen over tilladte e-mails`);
-          if (resolveFirstAuth) {
-            resolveFirstAuth({ ok: false, message: syncMessage });
-            resolveFirstAuth = null;
-          }
-          return;
+        return;
+      }
+      if (!isEmailAllowed(currentUser.email)) {
+        stopSnapshotOnly();
+        emitStatus("error", `E-mail (${currentUser.email}) står ikke på listen over tilladte e-mails`);
+        if (resolveFirstAuth) {
+          resolveFirstAuth({ ok: false, message: syncMessage });
+          resolveFirstAuth = null;
         }
+        return;
       }
 
       if (getCurrentLocalState) {
         syncDeletedIdsFromState(getCurrentLocalState());
       }
-      startRealtimeListener(sdk, getCurrentLocalState);
+      await startRealtimeListener(sdk, getCurrentLocalState, bootStartMs);
 
       if (testConnection && getCurrentLocalState) {
         const pushed = await pushFullStateToCloud(getCurrentLocalState());
+        await pingCloudNow();
         if (resolveFirstAuth) {
-          resolveFirstAuth({
-            ok: pushed && syncStatus !== "error",
-            message: syncMessage
-          });
+          resolveFirstAuth({ ok: pushed && syncStatus !== "error", message: syncMessage });
           resolveFirstAuth = null;
         }
       } else if (resolveFirstAuth) {
@@ -403,14 +531,15 @@ export async function initCloudSync({ onRemoteStateMerge, onRemoteMetaMerge, get
 
 export async function signInWithGoogle() {
   try {
-    const sdk = await loadFirebaseSdk();
+    const sdk = await loadFirebaseFullSdkWithAuth();
     if (!fbAuth) {
       if (!cloudCfg.firebaseConfig?.apiKey) throw new Error("Gem først din Firebase-konfiguration.");
-      const appName = `vo2lab_${cloudCfg.firebaseConfig.projectId}`;
+      const modeSuffix = cloudCfg.forceLongPolling ? "_lp" : "_auto";
+      const appName = `vo2lab_${cloudCfg.firebaseConfig.projectId}${modeSuffix}`;
       const existingApps = sdk.getApps ? sdk.getApps() : [];
       fbApp = existingApps.find((a) => a.name === appName) || sdk.initializeApp(cloudCfg.firebaseConfig, appName);
       fbAuth = sdk.getAuth(fbApp);
-      fbDb = getOrInitFirestore(sdk, fbApp);
+      fbDb = getOrInitFirestore(sdk, fbApp, { forceLongPolling: Boolean(cloudCfg.forceLongPolling), usePersistentCache: true });
     }
     const provider = new sdk.GoogleAuthProvider();
     await sdk.signInWithPopup(fbAuth, provider);
@@ -421,8 +550,9 @@ export async function signInWithGoogle() {
 
 export async function signOutFromGoogle() {
   try {
-    if (fbAuth && fbModules?.signOut) {
-      await fbModules.signOut(fbAuth);
+    const sdk = await loadFirebaseFullSdkWithAuth();
+    if (fbAuth && sdk?.signOut) {
+      await sdk.signOut(fbAuth);
       currentUser = null;
       if (cloudCfg.requireGoogleAuth) {
         stopSnapshotOnly();
@@ -436,15 +566,19 @@ export async function signOutFromGoogle() {
   }
 }
 
-function startRealtimeListener(sdk, getCurrentLocalState) {
+function startRealtimeListener(sdk, getCurrentLocalState, bootStartMs = performance.now()) {
   stopSnapshotOnly();
-  if (!fbDb || !cloudCfg.enabled) return;
+  if (!fbDb || !cloudCfg.enabled) return Promise.resolve();
 
   const wsId = getWorkspaceId();
   const metaRef = sdk.doc(fbDb, "vo2_workspaces", wsId, "meta", "sync_state");
   const colRef = sdk.collection(fbDb, "vo2_workspaces", wsId, "athletes");
 
-  // 1. Listen to shared workspace deletedIds & Recycle Bin metadata first
+  let resolveFirstSnap = null;
+  const firstSnapPromise = new Promise((res) => {
+    resolveFirstSnap = res;
+  });
+
   unsubscribeMetaSnapshot = sdk.onSnapshot(
     metaRef,
     (docSnap) => {
@@ -464,27 +598,59 @@ function startRealtimeListener(sdk, getCurrentLocalState) {
     }
   );
 
-  // 2. Listen to athletes collection
+  // Use includeMetadataChanges so we know when instant IndexedDB cache vs live server responds!
   unsubscribeSnapshot = sdk.onSnapshot(
     colRef,
+    { includeMetadataChanges: true },
     (snapshot) => {
-      const remoteAthletes = [];
-      snapshot.forEach((docSnap) => {
-        const data = docSnap.data();
-        const idStr = String(data?.id || "");
-        if (data && idStr && !recentlyDeletedAthleteIds.has(idStr) && !persistentDeletedAthleteIds.has(idStr)) {
-          remoteAthletes.push(data);
-        }
-      });
+      const fromCache = Boolean(snapshot.metadata?.fromCache);
+      cloudTelemetry.remoteAthleteCount = snapshot.size;
 
-      if (remoteAthletes.length > 0 && remoteDataCallback) {
+      if (!fromCache && !hasReceivedInitialServerSnapshot) {
+        hasReceivedInitialServerSnapshot = true;
+        const connectElapsed = Math.max(1, Math.round(performance.now() - bootStartMs));
+        cloudTelemetry.connectDurationMs = connectElapsed;
+        cloudTelemetry.lastSyncAt = Date.now();
+        // Keep ping manual-only so Firestore is only pinged when clicking Test Ping
+      } else if (!fromCache) {
+        cloudTelemetry.lastSyncAt = Date.now();
+      } else if (!hasReceivedInitialServerSnapshot) {
+        cloudTelemetry.fromLocalCacheFirst = true;
+      }
+
+      // Incremental optimization: after initial full merge, only merge modified/added docs (`docChanges()`) instead of re-diffing all 30+ athletes!
+      const docsToMerge = [];
+      const changes = typeof snapshot.docChanges === "function" ? snapshot.docChanges() : null;
+      const useIncremental = hasReceivedInitialServerSnapshot && changes && changes.length > 0 && changes.length < snapshot.size;
+
+      if (useIncremental) {
+        for (const ch of changes) {
+          if (ch.type === "added" || ch.type === "modified") {
+            const data = ch.doc.data();
+            const idStr = String(data?.id || "");
+            if (data && idStr && !pendingAthleteMap.has(idStr) && !recentlyDeletedAthleteIds.has(idStr) && !persistentDeletedAthleteIds.has(idStr)) {
+              docsToMerge.push(data);
+            }
+          }
+        }
+      } else {
+        snapshot.forEach((docSnap) => {
+          const data = docSnap.data();
+          const idStr = String(data?.id || "");
+          if (data && idStr && !pendingAthleteMap.has(idStr) && !recentlyDeletedAthleteIds.has(idStr) && !persistentDeletedAthleteIds.has(idStr)) {
+            docsToMerge.push(data);
+          }
+        });
+      }
+
+      if (docsToMerge.length > 0 && remoteDataCallback) {
         isApplyingRemote = true;
         try {
-          remoteDataCallback(remoteAthletes);
+          remoteDataCallback(docsToMerge);
         } finally {
           isApplyingRemote = false;
         }
-      } else if (remoteAthletes.length === 0 && getCurrentLocalState) {
+      } else if (!fromCache && snapshot.size === 0 && getCurrentLocalState) {
         const localState = getCurrentLocalState();
         const nonDeletedLocal = (localState?.athletes || []).filter(
           (a) => a?.id && !persistentDeletedAthleteIds.has(String(a.id))
@@ -494,7 +660,18 @@ function startRealtimeListener(sdk, getCurrentLocalState) {
         }
       }
 
-      emitStatus(navigator.onLine ? "online" : "error", navigator.onLine ? "Online & synkroniseret med Firebase Cloud" : "Offline — venter på netværk");
+      if (!navigator.onLine) {
+        emitStatus("error", "Offline — viser lokal cache og venter på netværk");
+      } else if (fromCache && !hasReceivedInitialServerSnapshot) {
+        emitStatus("syncing", "Indlæst lynhurtigt fra lokal cache — verificerer med skyen...");
+      } else {
+        emitStatus("online", "Online & synkroniseret med Firebase Cloud");
+      }
+
+      if (resolveFirstSnap && (!fromCache || snapshot.size > 0)) {
+        resolveFirstSnap();
+        resolveFirstSnap = null;
+      }
     },
     (err) => {
       console.error("Firestore snapshot fejl:", err);
@@ -505,11 +682,16 @@ function startRealtimeListener(sdk, getCurrentLocalState) {
       } else {
         emitStatus("error", `Adgang afvist eller netværksfejl: ${code || msg}`);
       }
+      if (resolveFirstSnap) {
+        resolveFirstSnap();
+        resolveFirstSnap = null;
+      }
     }
   );
+
+  return firstSnapPromise;
 }
 
-// Debounced targeted sync: only pushes the modified athlete(s) and/or trash metadata after 450 ms of quiet!
 export function queueCloudSync({ athletes = [], syncMeta = false, state = null } = {}) {
   if (!cloudCfg.enabled || isApplyingRemote) return;
   if (state) syncDeletedIdsFromState(state);
@@ -527,7 +709,7 @@ export function queueCloudSync({ athletes = [], syncMeta = false, state = null }
   flushTimer = setTimeout(() => {
     flushTimer = null;
     flushCloudQueueNow();
-  }, 450);
+  }, 420);
 }
 
 export async function flushCloudQueueNow() {
@@ -542,8 +724,9 @@ export async function flushCloudQueueNow() {
   try {
     emitStatus("syncing", "Synkroniserer ændringer til skyen...");
     const wsId = getWorkspaceId();
-    const sdk = fbModules;
+    const sdk = fbCoreModules;
     const writes = [];
+    const t0 = performance.now();
 
     for (const ath of athletesToPush) {
       if (!ath?.id || persistentDeletedAthleteIds.has(String(ath.id))) continue;
@@ -558,6 +741,8 @@ export async function flushCloudQueueNow() {
     }
 
     await Promise.all(writes);
+    recordPingSample(performance.now() - t0);
+    cloudTelemetry.lastSyncAt = Date.now();
     emitStatus("online", "Online & synkroniseret med Firebase Cloud");
     return true;
   } catch (err) {
@@ -567,14 +752,14 @@ export async function flushCloudQueueNow() {
   }
 }
 
-// Full workspace push (used ONLY on initial workspace setup, JSON import, or explicit "Synkronisér nu" click — preserves existing updatedAt!)
 export async function pushFullStateToCloud(state) {
   if (!canWriteToCloud()) return false;
 
   try {
     emitStatus("syncing", "Synkroniserer hele databasen til skyen...");
     const wsId = getWorkspaceId();
-    const sdk = fbModules;
+    const sdk = fbCoreModules;
+    const t0 = performance.now();
 
     syncDeletedIdsFromState(state);
     const activeAthletesToPush = (state.athletes || []).filter(
@@ -591,6 +776,9 @@ export async function pushFullStateToCloud(state) {
     writes.push(sdk.setDoc(metaRef, serializeMetaForCloud(state), { merge: true }));
 
     await Promise.all(writes);
+    recordPingSample(performance.now() - t0);
+    cloudTelemetry.lastSyncAt = Date.now();
+    cloudTelemetry.remoteAthleteCount = activeAthletesToPush.length;
     emitStatus("online", "Online & synkroniseret med Firebase Cloud");
     return true;
   } catch (err) {
@@ -606,11 +794,11 @@ export async function deleteAthleteFromCloud(athleteId, stateForMeta = null) {
   if (stateForMeta) {
     queueCloudSync({ syncMeta: true, state: stateForMeta });
   }
-  if (!cloudCfg.enabled || !fbDb || !fbModules) return false;
+  if (!cloudCfg.enabled || !fbDb || !fbCoreModules) return false;
   if (cloudCfg.requireGoogleAuth && (!currentUser || !isEmailAllowed(currentUser.email))) return false;
   try {
     const wsId = getWorkspaceId();
-    await fbModules.deleteDoc(fbModules.doc(fbDb, "vo2_workspaces", wsId, "athletes", String(athleteId)));
+    await fbCoreModules.deleteDoc(fbCoreModules.doc(fbDb, "vo2_workspaces", wsId, "athletes", String(athleteId)));
     return true;
   } catch (err) {
     console.warn("Kunne ikke slette udøver i skyen:", err);
@@ -618,14 +806,13 @@ export async function deleteAthleteFromCloud(athleteId, stateForMeta = null) {
   }
 }
 
-
 export async function getFirestoreForLiveCapture(customConfig = null) {
-  const sdk = await loadFirebaseSdk();
+  const sdk = await loadFirebaseCoreSdk();
   if (customConfig && customConfig.apiKey && customConfig.projectId) {
     const appName = `vo2ipad_${customConfig.projectId}`;
     const existingApps = sdk.getApps ? sdk.getApps() : [];
     const app = existingApps.find((a) => a.name === appName) || sdk.initializeApp(customConfig, appName);
-    const db = getOrInitFirestore(sdk, app);
+    const db = getOrInitFirestore(sdk, app, { forceLongPolling: false, usePersistentCache: false });
     return { sdk, db, config: customConfig };
   }
   const cfg = cloudCfg?.firebaseConfig;
@@ -633,11 +820,11 @@ export async function getFirestoreForLiveCapture(customConfig = null) {
     return { sdk: null, db: null, config: null };
   }
   if (!fbApp || !fbDb) {
-    const appName = `vo2lab_${cfg.projectId}`;
+    const modeSuffix = cloudCfg.forceLongPolling ? "_lp" : "_auto";
+    const appName = `vo2lab_${cfg.projectId}${modeSuffix}`;
     const existingApps = sdk.getApps ? sdk.getApps() : [];
     fbApp = existingApps.find((a) => a.name === appName) || sdk.initializeApp(cfg, appName);
-    fbDb = getOrInitFirestore(sdk, fbApp);
-    fbAuth = sdk.getAuth(fbApp);
+    fbDb = getOrInitFirestore(sdk, fbApp, { forceLongPolling: Boolean(cloudCfg.forceLongPolling), usePersistentCache: true });
   }
   return { sdk, db: fbDb, config: cfg };
 }

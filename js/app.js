@@ -11,7 +11,7 @@ import { renderOverviewReportPage } from "./views/overview-report-view.js";
 import { renderComparePage } from "./views/compare-view.js";
 import { renderUsersPage } from "./views/users-view.js";
 import { renderLabAnalyticsPage } from "./views/lab-analytics-view.js";
-import { initCloudSync, getCloudState, saveCloudConfig, parseFirebaseConfigInput, onCloudStatusChange, pushFullStateToCloud, queueCloudSync, deleteAthleteFromCloud, unmarkAthleteDeleted, syncDeletedIdsFromState, signInWithGoogle, signOutFromGoogle, stopCloudSync } from "./cloud-sync.js";
+import { initCloudSync, getCloudState, saveCloudConfig, parseFirebaseConfigInput, onCloudStatusChange, pushFullStateToCloud, queueCloudSync, deleteAthleteFromCloud, unmarkAthleteDeleted, syncDeletedIdsFromState, signInWithGoogle, signOutFromGoogle, stopCloudSync, pingCloudNow } from "./cloud-sync.js";
 
 let state = ensureLabSettings(loadState());
 
@@ -217,6 +217,91 @@ let labPageOpen = (() => {
   try { return localStorage.getItem(LAST_PAGE_VIEW_KEY) === "lab"; } catch { return false; }
 })();
 
+let isRestoringPopState = false;
+
+function buildCurrentNavSnapshot() {
+  const page = usersPageOpen ? "users" : testsHubPageOpen ? "tests_hub" : labPageOpen ? "lab" : "workspace";
+  return {
+    vo2Nav: true,
+    page,
+    subTab: activeSubTab || "data",
+    athleteId: state.activeAthleteId || "",
+    testId: state.activeTestId || "",
+    usersArchive: Boolean(usersArchiveViewOpen)
+  };
+}
+
+function isSameNavSnapshot(a, b) {
+  if (!a || !b) return false;
+  return (
+    a.page === b.page &&
+    a.subTab === b.subTab &&
+    a.athleteId === b.athleteId &&
+    a.testId === b.testId &&
+    Boolean(a.usersArchive) === Boolean(b.usersArchive)
+  );
+}
+
+function pushBrowserNavHistory(replace = false) {
+  if (isRestoringPopState || isIpadHelperMode()) return;
+  try {
+    const snap = buildCurrentNavSnapshot();
+    if (!replace && isSameNavSnapshot(window.history.state, snap)) return;
+    if (replace) window.history.replaceState(snap, "");
+    else window.history.pushState(snap, "");
+  } catch {}
+}
+
+function installBrowserBackNavigation() {
+  if (isIpadHelperMode()) return;
+  pushBrowserNavHistory(true);
+
+  window.addEventListener("popstate", (ev) => {
+    if (isIpadHelperMode()) return;
+
+    // Close any open modal overlay cleanly if one was open
+    document.querySelectorAll(".modal-backdrop:not(.hidden)").forEach((m) => m.classList.add("hidden"));
+
+    const snap = ev.state;
+    if (!snap || !snap.vo2Nav) return;
+
+    isRestoringPopState = true;
+    try {
+      if (snap.athleteId && (state.athletes || []).some((a) => a.id === snap.athleteId)) {
+        state.activeAthleteId = snap.athleteId;
+      }
+      const ath = getActiveAthlete();
+      if (snap.testId && ath?.tests?.some((t) => t.id === snap.testId)) {
+        state.activeTestId = snap.testId;
+      } else if (ath) {
+        state.activeTestId = ath.tests?.[0]?.id || "";
+      }
+
+      usersPageOpen = snap.page === "users";
+      testsHubPageOpen = snap.page === "tests_hub";
+      labPageOpen = snap.page === "lab";
+      usersArchiveViewOpen = Boolean(snap.usersArchive);
+      activeSubTab = snap.subTab || "data";
+
+      saveLastPageView();
+      persist(true);
+      syncNavigationVisibility();
+      renderHeaderAndTabs();
+
+      document.querySelectorAll(".sub-nav-btn").forEach((b) => b.classList.toggle("active", b.dataset.subtab === activeSubTab));
+      document.getElementById("compareModeTabBtn")?.classList.toggle("active", activeSubTab === "compare");
+      document.querySelectorAll(".sub-panel").forEach((p) => p.classList.toggle("active", p.id === `subtab-${activeSubTab}`));
+
+      if (usersPageOpen) renderUsersViewNow();
+      else if (testsHubPageOpen) renderTestsHubNow();
+      else if (labPageOpen) renderLabPageNow();
+      else renderActivePanel();
+    } finally {
+      isRestoringPopState = false;
+    }
+  });
+}
+
 function saveLastPageView() {
   try {
     if (usersPageOpen) localStorage.setItem(LAST_PAGE_VIEW_KEY, "users");
@@ -224,6 +309,7 @@ function saveLastPageView() {
     else if (labPageOpen) localStorage.setItem(LAST_PAGE_VIEW_KEY, "lab");
     else localStorage.setItem(LAST_PAGE_VIEW_KEY, "workspace");
   } catch {}
+  pushBrowserNavHistory();
 }
 let labFilters = { modality: "running", sex: "all", gasAnalyzer: "all", lactateMeter: "all", tester: "all" };
 let testsHubFilters = { search: "", tester: "all", modality: "all", period: "all", status: "all", tag: "all", includeArchived: false };
@@ -334,6 +420,16 @@ function persist(options = false) {
   refreshAutocompleteDatalists();
   updateTrashCountBadge();
 
+  if (opts.pushAll) {
+    for (const a of state.athletes || []) {
+      if (!a.updatedAt) a.updatedAt = now;
+      for (const t of a.tests || []) {
+        if (!t.updatedAt) t.updatedAt = Number(a.updatedAt) || now;
+      }
+    }
+    saveState(state);
+  }
+
   if (!opts.skipCloud) {
     if (opts.pushAll) {
       pushFullStateToCloud(state);
@@ -393,12 +489,23 @@ function updateLabEquipmentFromTest(updates = {}, pinAsDefault = false) {
   persist();
 }
 
+function commitActiveWorkspaceInput() {
+  const el = document.activeElement;
+  if (!el || el === document.body) return;
+  const tag = (el.tagName || "").toUpperCase();
+  if ((tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") && document.getElementById("workspaceMain")?.contains(el)) {
+    try { el.blur(); } catch {}
+  }
+}
+
 function selectAthleteById(athId) {
+  commitActiveWorkspaceInput();
   const chosen = state.athletes.find((a) => a.id === athId);
   if (!chosen) return;
   state.activeAthleteId = chosen.id;
   state.activeTestId = chosen.tests?.[0]?.id || "";
   persist(true);
+  pushBrowserNavHistory();
   syncNavigationVisibility();
   if (usersPageOpen) {
     renderUsersViewNow();
@@ -500,7 +607,27 @@ function syncNavigationVisibility() {
   }
 }
 
+const SUBNAV_TAB_LABELS = {
+  data: { ico: "📊", label: "Data" },
+  analysis: { ico: "📈", label: "Analyse" },
+  zones: { ico: "🎯", label: "Træningszoner" },
+  overview: { ico: "📄", label: "Testrapport" }
+};
+
+function ensureSubNavMenuLabels() {
+  document.querySelectorAll("#subNavBar .sub-nav-btn").forEach((btn) => {
+    const meta = SUBNAV_TAB_LABELS[btn.dataset.subtab];
+    if (!meta) return;
+    const expectedHtml = `<span class="snav-ico" aria-hidden="true">${meta.ico}</span><span>${meta.label}</span>`;
+    if (btn.innerHTML.trim() !== expectedHtml) {
+      btn.innerHTML = expectedHtml;
+    }
+  });
+}
+
 function setSubTab(subName) {
+  commitActiveWorkspaceInput();
+  ensureSubNavMenuLabels();
   usersPageOpen = false;
   testsHubPageOpen = false;
   labPageOpen = false;
@@ -577,6 +704,7 @@ function renderUsersViewNow(caretPos = null) {
     groupFilter: usersGroupFilter,
     onToggleArchiveView: (showArch) => {
       usersArchiveViewOpen = Boolean(showArch);
+      pushBrowserNavHistory();
       renderUsersViewNow();
     },
     onSearchChange: (q, pos) => {
@@ -702,6 +830,7 @@ function renderUsersViewNow(caretPos = null) {
 }
 
 function toggleUsersPage(forceOpen = null) {
+  commitActiveWorkspaceInput();
   usersPageOpen = forceOpen !== null ? forceOpen : !usersPageOpen;
   if (usersPageOpen) {
     testsHubPageOpen = false;
@@ -724,6 +853,21 @@ function renderTestsHubNow(caretPos = null) {
       testsHubFilters = nextFilters;
       renderTestsHubNow(pos);
     },
+    onAssignTesterToTest: (athId, testId, testerName) => {
+      const targetAth = (state.athletes || []).find((a) => a.id === athId);
+      const targetTest = (targetAth?.tests || []).find((t) => t.id === testId);
+      const cleanName = String(testerName || "").trim();
+      if (!targetAth || !targetTest || !cleanName) return;
+      if (!targetTest.equipment) targetTest.equipment = {};
+      targetTest.equipment.tester = cleanName;
+      ensureLabSettings(state);
+      state.labSettings.lastTester = cleanName;
+      if (!state.labSettings.knownTesters.includes(cleanName)) {
+        state.labSettings.knownTesters.push(cleanName);
+      }
+      persist({ athleteIds: [targetAth.id], testId: targetTest.id });
+      renderTestsHubNow();
+    },
     onOpenTestAtSubTab: (athId, testId, subTab = "data") => {
       state.activeAthleteId = athId;
       state.activeTestId = testId;
@@ -744,6 +888,7 @@ function renderTestsHubNow(caretPos = null) {
 }
 
 function toggleTestsHubPage(forceOpen = null) {
+  commitActiveWorkspaceInput();
   testsHubPageOpen = forceOpen !== null ? forceOpen : !testsHubPageOpen;
   if (testsHubPageOpen) {
     usersPageOpen = false;
@@ -781,6 +926,7 @@ function renderLabPageNow() {
 }
 
 function toggleLabPage(forceOpen = null) {
+  commitActiveWorkspaceInput();
   labPageOpen = forceOpen !== null ? forceOpen : !labPageOpen;
   if (labPageOpen) {
     usersPageOpen = false;
@@ -858,6 +1004,7 @@ function renderHeaderAndTabs() {
         state.activeTestId = el.parentElement.dataset.tid;
         persist(true);
         setSubTab(activeSubTab === "compare" ? "data" : activeSubTab);
+        pushBrowserNavHistory();
         renderHeaderAndTabs();
       });
     });
@@ -1336,6 +1483,29 @@ function confirmCreateTestFromModal() {
 // ==============================================================================
 // CLOUD SYNC UI & REALTIME MERGE
 // ==============================================================================
+function formatTimeHhMmSs(ts) {
+  if (!ts) return "–";
+  const d = new Date(ts);
+  if (isNaN(d.getTime())) return "–";
+  return d.toLocaleTimeString("da-DK", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+}
+
+function updateCloudConfigParsedBadge(rawInputText = null) {
+  const pill = document.getElementById("cloudConfigParsedPill");
+  if (!pill) return;
+  const raw = rawInputText !== null
+    ? rawInputText
+    : (document.getElementById("cloudFirebaseConfigInput")?.value ?? getCloudState()?.config?.firebaseConfigRaw ?? "");
+  const parsed = parseFirebaseConfigInput(raw) || (rawInputText === null ? getCloudState()?.config?.firebaseConfig : null);
+  if (parsed?.projectId) {
+    pill.className = "badge badge-success";
+    pill.textContent = `✓ ${parsed.projectId}`;
+  } else {
+    pill.className = "badge badge-warning";
+    pill.textContent = "Mangler konfiguration";
+  }
+}
+
 function updateCloudUiIndicator(cloudSnap) {
   const dot = document.getElementById("cloudStatusDot");
   const btn = document.getElementById("openCloudModalBtn");
@@ -1344,24 +1514,28 @@ function updateCloudUiIndicator(cloudSnap) {
   const loginBtn = document.getElementById("cloudGoogleSignInBtn");
   const logoutBtn = document.getElementById("cloudGoogleSignOutBtn");
 
+  const st = cloudSnap.status || "local";
+  const isErr = st === "error";
+  const isOn = st === "online";
+  const isSync = st === "syncing" || st === "auth_required";
+  const cleanMsg = stripEmailsFromText(cloudSnap.message);
+
   if (dot) {
     dot.className = "cloud-status-dot";
-    if (cloudSnap.status === "online") dot.classList.add("online");
-    else if (cloudSnap.status === "syncing" || cloudSnap.status === "auth_required") dot.classList.add("syncing");
-    else if (cloudSnap.status === "error") dot.classList.add("error");
+    if (isOn) dot.classList.add("online");
+    else if (isSync) dot.classList.add("syncing");
+    else if (isErr) dot.classList.add("error");
   }
   if (btn) {
-    const cleanMsg = stripEmailsFromText(cloudSnap.message);
     btn.title = `${cleanMsg} — Klik for Generelle indstillinger (Cloud & Logo)`;
-    btn.classList.toggle("is-online", cloudSnap.status === "online");
-    btn.classList.toggle("is-error", cloudSnap.status === "error");
+    btn.classList.toggle("is-online", isOn);
+    btn.classList.toggle("is-error", isErr);
   }
   if (banner) {
-    const isErr = cloudSnap.status === "error";
-    const isOn = cloudSnap.status === "online";
-    const icon = isOn ? "🟢" : isErr ? "🔴" : cloudSnap.status === "local" ? "⚪" : "🟠";
+    const icon = isOn ? "🟢" : isErr ? "🔴" : st === "local" ? "⚪" : "🟠";
+    const pingSuffix = isOn && cloudSnap.telemetry?.pingMs ? ` · ${cloudSnap.telemetry.pingMs} ms` : "";
     banner.className = `cloud-status-pill ${isOn ? "st-online" : isErr ? "st-error" : "st-local"}`;
-    banner.textContent = `${icon} ${stripEmailsFromText(cloudSnap.message)}`;
+    banner.textContent = `${icon} ${cleanMsg}${pingSuffix}`;
   }
   if (signedInTxt) {
     signedInTxt.textContent = cloudSnap.user?.email
@@ -1372,6 +1546,122 @@ function updateCloudUiIndicator(cloudSnap) {
     loginBtn.classList.toggle("hidden", Boolean(cloudSnap.user));
     logoutBtn.classList.toggle("hidden", !cloudSnap.user);
   }
+
+  // Update Visual Cloud Dashboard inside #settingsTabCloud
+  const hero = document.getElementById("cloudVisualHero");
+  if (hero) {
+    hero.className = `cloud-hero-card mb-12 ${isOn ? "is-online" : isErr ? "is-error" : isSync ? "is-syncing" : "is-local"}`;
+    const headline = document.getElementById("cloudHeroHeadline");
+    const subtext = document.getElementById("cloudHeroSubtext");
+    const projBadge = document.getElementById("cloudHeroProjectBadge");
+    const pingValEl = document.getElementById("cloudTelePingVal");
+    const pingQualEl = document.getElementById("cloudTelePingQuality");
+    const sparkEl = document.getElementById("cloudPingSparkBars");
+    const docsValEl = document.getElementById("cloudTeleDocsVal");
+    const wsSubEl = document.getElementById("cloudTeleWorkspaceSub");
+    const lastSyncEl = document.getElementById("cloudTeleLastSyncVal");
+    const connSpdEl = document.getElementById("cloudTeleConnectSpeedSub");
+    const transValEl = document.getElementById("cloudTeleTransportVal");
+    const transSubEl = document.getElementById("cloudTeleTransportSub");
+
+    const cfg = cloudSnap.config || {};
+    const tel = cloudSnap.telemetry || {};
+    const projId = cfg.firebaseConfig?.projectId || "";
+
+    if (headline) {
+      headline.textContent = isOn
+        ? "Forbundet til Firebase Cloud"
+        : isErr
+        ? "Forbindelsesfejl"
+        : st === "auth_required"
+        ? "Afventer Google-login"
+        : st === "syncing"
+        ? "Synkroniserer med skyen..."
+        : "Kun lokal lagring";
+    }
+    if (subtext) {
+      subtext.textContent = cleanMsg;
+    }
+    if (projBadge) {
+      if (projId && cfg.enabled) {
+        projBadge.textContent = projId;
+        projBadge.classList.remove("hidden");
+      } else {
+        projBadge.classList.add("hidden");
+      }
+    }
+
+    // Tile 1: Ping + quality pill + mini latency sparkbars
+    const pMs = tel.pingMs;
+    if (pingValEl) {
+      pingValEl.textContent = typeof pMs === "number" && cfg.enabled ? `${pMs} ms` : (cfg.enabled ? "Klar" : "–");
+    }
+    if (pingQualEl) {
+      if (typeof pMs === "number" && cfg.enabled) {
+        if (pMs <= 140) {
+          pingQualEl.className = "cloud-ping-quality q-fast";
+          pingQualEl.textContent = "Lynhurtig";
+        } else if (pMs <= 350) {
+          pingQualEl.className = "cloud-ping-quality q-good";
+          pingQualEl.textContent = "Stabil";
+        } else {
+          pingQualEl.className = "cloud-ping-quality q-slow";
+          pingQualEl.textContent = "Høj svartid";
+        }
+      } else {
+        pingQualEl.className = "cloud-ping-quality";
+        pingQualEl.textContent = cfg.enabled ? "Klik Test Ping" : "";
+      }
+    }
+    if (sparkEl) {
+      const hist = Array.isArray(tel.pingHistory) && tel.pingHistory.length ? tel.pingHistory : [];
+      if (!hist.length || !cfg.enabled) {
+        sparkEl.innerHTML = Array.from({ length: 8 }, () => `<span class="c-spark-bar is-idle" style="height:28%;"></span>`).join("");
+      } else {
+        const padded = [...Array(Math.max(0, 8 - hist.length)).fill(null), ...hist.slice(-8)];
+        sparkEl.innerHTML = padded.map((val) => {
+          if (val === null) return `<span class="c-spark-bar is-idle" style="height:24%;"></span>`;
+          // Visual height: faster ping = taller green signal bar, or proportional latency bar with clear color!
+          const pct = Math.max(25, Math.min(100, Math.round(100 - Math.min(500, val) * 0.13)));
+          const colCls = val <= 160 ? "is-fast" : val <= 360 ? "is-med" : "is-slow";
+          return `<span class="c-spark-bar ${colCls}" style="height:${pct}%;" title="${val} ms"></span>`;
+        }).join("");
+      }
+    }
+
+    // Tile 2: Remote athlete count & Workspace ID
+    if (docsValEl) {
+      docsValEl.textContent = typeof tel.remoteAthleteCount === "number" && cfg.enabled
+        ? `${tel.remoteAthleteCount} udøvere`
+        : "–";
+    }
+    if (wsSubEl) {
+      wsSubEl.textContent = cfg.enabled ? `Lab: ${cfg.workspaceId || "vo2-testcenter-default"}` : "Slået fra";
+    }
+
+    // Tile 3: Last synced timestamp & initial connect speed
+    if (lastSyncEl) {
+      lastSyncEl.textContent = tel.lastSyncAt && cfg.enabled ? formatTimeHhMmSs(tel.lastSyncAt) : "–";
+    }
+    if (connSpdEl) {
+      if (cfg.enabled && tel.connectDurationMs) {
+        connSpdEl.textContent = `Opstart: ${(tel.connectDurationMs / 1000).toFixed(2)}s${tel.fromLocalCacheFirst ? " (lyn-cache)" : ""}`;
+      } else {
+        connSpdEl.textContent = cfg.enabled ? "Live lytter aktiv" : "Kun localStorage";
+      }
+    }
+
+    // Tile 4: Transport mode
+    const isForcedLp = Boolean(cfg.forceLongPolling);
+    if (transValEl) {
+      transValEl.textContent = isForcedLp ? "Long-Polling" : "Hurtig Auto";
+    }
+    if (transSubEl) {
+      transSubEl.textContent = isForcedLp ? "Firewall-sikret HTTP" : "WebChannel + Lokal Cache";
+    }
+  }
+
+  updateCloudConfigParsedBadge();
 }
 
 function updateFirestoreRulesPreview() {
@@ -1557,8 +1847,14 @@ function switchGeneralSettingsTab(tabName) {
   document.getElementById("settingsTabTrash")?.classList.toggle("hidden", validTab !== "trash");
 
   if (validTab === "backup") {
+    const rawDetails = document.getElementById("rawJsonTransferDetails");
     const jsonAreaEl = document.getElementById("jsonTransferArea");
-    if (jsonAreaEl) jsonAreaEl.value = JSON.stringify(state, null, 2);
+    if (rawDetails && !rawDetails.open && jsonAreaEl) {
+      jsonAreaEl.value = "";
+    }
+  } else if (validTab === "cloud") {
+    // Instantaneous UI update — Firestore ping ONLY runs when user explicitly clicks "⚡ Test Ping"!
+    updateCloudUiIndicator(getCloudState());
   } else if (validTab === "trash") {
     renderTrashTabContent();
   }
@@ -1604,18 +1900,25 @@ function openCloudSettingsModal(defaultTab = null) {
   updateTrashCountBadge();
 
   const enToggle = document.getElementById("cloudEnableToggle");
+  const lpToggle = document.getElementById("cloudForceLongPollingToggle");
   const reqToggle = document.getElementById("cloudRequireAuthToggle");
   const wsInp = document.getElementById("cloudWorkspaceInput");
   const emailsInp = document.getElementById("cloudAllowedEmailsInput");
   const fbInp = document.getElementById("cloudFirebaseConfigInput");
   const authBox = document.getElementById("cloudAuthBox");
+  const cfgDetails = document.getElementById("cloudConfigDetailsBox");
 
   if (enToggle) enToggle.checked = Boolean(cfg.enabled);
+  if (lpToggle) lpToggle.checked = Boolean(cfg.forceLongPolling);
   if (reqToggle) reqToggle.checked = Boolean(cfg.requireGoogleAuth);
   if (wsInp) wsInp.value = cfg.workspaceId || "vo2-testcenter-default";
   if (emailsInp) emailsInp.value = cfg.allowedEmails || "";
   if (fbInp) fbInp.value = cfg.firebaseConfigRaw || (cfg.firebaseConfig ? JSON.stringify(cfg.firebaseConfig, null, 2) : "");
   if (authBox) authBox.classList.toggle("hidden", !cfg.requireGoogleAuth);
+  if (cfgDetails) {
+    // Collapse raw config code block automatically once valid config is saved so UI stays super sleek!
+    cfgDetails.open = !Boolean(cfg.firebaseConfig?.projectId);
+  }
 
   updateCloudUiIndicator(snap);
   updateFirestoreRulesPreview();
@@ -1640,6 +1943,67 @@ function stripTimestampsForComparison(ath) {
   return JSON.stringify(copy);
 }
 
+function mergeStepsPreservingMeasurements(primarySteps = [], secondarySteps = []) {
+  if (!Array.isArray(primarySteps) || !primarySteps.length) {
+    return Array.isArray(secondarySteps) ? secondarySteps : [];
+  }
+  if (!Array.isArray(secondarySteps) || !secondarySteps.length) {
+    return primarySteps;
+  }
+
+  const usedSecIds = new Set();
+  const merged = primarySteps.map((ps, idx) => {
+    let sec = ps?.id ? secondarySteps.find((s) => s?.id === ps.id) : null;
+    if (!sec && secondarySteps[idx]) {
+      const pInt = Number(ps?.intensity);
+      const sInt = Number(secondarySteps[idx]?.intensity);
+      if (!Number.isFinite(pInt) || !Number.isFinite(sInt) || Math.abs(pInt - sInt) < 0.01) {
+        sec = secondarySteps[idx];
+      }
+    }
+    if (!sec) return ps;
+    if (sec.id) usedSecIds.add(sec.id);
+
+    const out = { ...ps };
+    if ((out.lactate === null || out.lactate === undefined) && sec.lactate !== null && sec.lactate !== undefined && !out.lactateCleared) {
+      out.lactate = sec.lactate;
+    }
+    if ((out.hr === null || out.hr === undefined) && sec.hr !== null && sec.hr !== undefined && !out.hrCleared) {
+      out.hr = sec.hr;
+    }
+    if (!out.endTime && sec.endTime && !out.endCleared) out.endTime = sec.endTime;
+    if (!out.startTime && sec.startTime && !out.startCleared) out.startTime = sec.startTime;
+    if (out.vo2Lmin === null && typeof sec.vo2Lmin === "number") {
+      out.fromRow = out.fromRow ?? sec.fromRow;
+      out.toRow = out.toRow ?? sec.toRow;
+      out.vo2Lmin = sec.vo2Lmin;
+      out.vco2Lmin = out.vco2Lmin ?? sec.vco2Lmin;
+      out.veLmin = out.veLmin ?? sec.veLmin;
+      out.rf = out.rf ?? sec.rf;
+      out.rq = out.rq ?? sec.rq;
+      out.cvVo2Pct = out.cvVo2Pct ?? sec.cvVo2Pct;
+    }
+    return out;
+  });
+
+  if (secondarySteps.length > primarySteps.length) {
+    for (let k = primarySteps.length; k < secondarySteps.length; k++) {
+      const extra = secondarySteps[k];
+      if (extra && (!extra.id || !usedSecIds.has(extra.id)) && extra.lactate !== null && extra.lactate !== undefined) {
+        merged.push({ ...extra });
+      }
+    }
+  }
+  return merged;
+}
+
+function countRecordedLactates(t) {
+  if (!t) return 0;
+  const stepLacs = (t.steps || []).filter((s) => typeof s?.lactate === "number" && Number.isFinite(s.lactate)).length;
+  const maxLac = typeof t.maxData?.lactate === "number" && Number.isFinite(t.maxData.lactate) ? 1 : 0;
+  return stepLacs + maxLac;
+}
+
 function mergeTestListsSmart(localTests = [], remoteTests = [], deletedTestIdsSet = new Set()) {
   const byId = new Map();
   for (const lt of localTests || []) {
@@ -1659,11 +2023,50 @@ function mergeTestListsSmart(localTests = [], remoteTests = [], deletedTestIdsSe
       const locMpLen = existing.maxPhase?.innocor?.series?.length || 0;
       const remMpLen = rt.maxPhase?.innocor?.series?.length || 0;
       const bestMpInnocor = locMpLen >= remMpLen ? (existing.maxPhase?.innocor || rt.maxPhase?.innocor || null) : (rt.maxPhase?.innocor || existing.maxPhase?.innocor || null);
+
       const lTime = Number(existing.updatedAt) || 0;
       const rTime = Number(rt.updatedAt) || 0;
-      const winner = (rTime > lTime || (rTime === lTime && remoteSeriesLen > localSeriesLen)) ? { ...existing, ...rt } : { ...rt, ...existing };
+      const lLacCnt = countRecordedLactates(existing);
+      const rLacCnt = countRecordedLactates(rt);
+
+      const remoteWins =
+        rTime > lTime ||
+        (rTime === lTime && (rLacCnt > lLacCnt || (rLacCnt === lLacCnt && remoteSeriesLen > localSeriesLen)));
+
+      const primary = remoteWins ? rt : existing;
+      const secondary = remoteWins ? existing : rt;
+
+      const winner = {
+        ...secondary,
+        ...primary,
+        steps: mergeStepsPreservingMeasurements(primary.steps, secondary.steps),
+        sessionMetrics: {
+          ...(secondary.sessionMetrics || {}),
+          ...(primary.sessionMetrics || {}),
+          weightKg: primary.sessionMetrics?.weightKg ?? secondary.sessionMetrics?.weightKg ?? null,
+          heightCm: primary.sessionMetrics?.heightCm ?? secondary.sessionMetrics?.heightCm ?? null,
+          measuredMaxHr: primary.sessionMetrics?.measuredMaxHr ?? secondary.sessionMetrics?.measuredMaxHr ?? null,
+          borgPeak: primary.sessionMetrics?.borgPeak ?? secondary.sessionMetrics?.borgPeak ?? null
+        },
+        maxData: {
+          ...(secondary.maxData || {}),
+          ...(primary.maxData || {}),
+          lactate: primary.maxData?.lactate ?? secondary.maxData?.lactate ?? null
+        },
+        manualLt1: primary.manualLt1?.enabled ? primary.manualLt1 : (secondary.manualLt1?.enabled ? secondary.manualLt1 : (primary.manualLt1 || secondary.manualLt1)),
+        manualLt2: primary.manualLt2?.enabled ? primary.manualLt2 : (secondary.manualLt2?.enabled ? secondary.manualLt2 : (primary.manualLt2 || secondary.manualLt2)),
+        coachFeedback: String(primary.coachFeedback || "").trim() ? primary.coachFeedback : (secondary.coachFeedback || "")
+      };
+
       if (winner.maxPhase || bestMpInnocor) {
-        winner.maxPhase = { ...(existing.maxPhase || {}), ...(rt.maxPhase || {}), ...(winner.maxPhase || {}), innocor: bestMpInnocor };
+        const pMp = primary.maxPhase || {};
+        const sMp = secondary.maxPhase || {};
+        winner.maxPhase = {
+          ...sMp,
+          ...pMp,
+          steps: mergeStepsPreservingMeasurements(pMp.steps, sMp.steps),
+          innocor: bestMpInnocor
+        };
       }
       winner.updatedAt = Math.max(lTime, rTime);
       winner.innocor = bestInnocor;
@@ -2015,8 +2418,42 @@ function bindEvents() {
 
   document.getElementById("cloudGoogleSignOutBtn")?.addEventListener("click", () => signOutFromGoogle());
 
+  document.getElementById("cloudFirebaseConfigInput")?.addEventListener("input", (e) => {
+    updateCloudConfigParsedBadge(e.target.value);
+  });
+
+  document.getElementById("copyCloudRulesQuickBtn")?.addEventListener("click", (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const txt = document.getElementById("cloudRulesPreview")?.textContent || "";
+    if (txt) {
+      navigator.clipboard?.writeText(txt);
+      const b = document.getElementById("copyCloudRulesQuickBtn");
+      if (b) {
+        b.textContent = "✓ Kopieret";
+        setTimeout(() => { b.textContent = "📋 Kopiér"; }, 1800);
+      }
+    }
+  });
+
+  document.getElementById("cloudPingNowBtn")?.addEventListener("click", async () => {
+    const btn = document.getElementById("cloudPingNowBtn");
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = "⚡ Pinger...";
+    }
+    const res = await pingCloudNow();
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = res.ok && res.pingMs ? `⚡ ${res.pingMs} ms` : "⚡ Test Ping";
+      setTimeout(() => { if (btn) btn.textContent = "⚡ Test Ping"; }, 2200);
+    }
+  });
+
   document.getElementById("saveCloudConfigBtn")?.addEventListener("click", async () => {
+    const saveBtn = document.getElementById("saveCloudConfigBtn");
     const enabled = Boolean(document.getElementById("cloudEnableToggle")?.checked);
+    const forceLongPolling = Boolean(document.getElementById("cloudForceLongPollingToggle")?.checked);
     const requireGoogleAuth = Boolean(document.getElementById("cloudRequireAuthToggle")?.checked);
     const workspaceId = document.getElementById("cloudWorkspaceInput")?.value.trim() || "vo2-testcenter-default";
     const allowedEmails = document.getElementById("cloudAllowedEmailsInput")?.value.trim() || "";
@@ -2024,17 +2461,25 @@ function bindEvents() {
     const parsedFb = parseFirebaseConfigInput(rawFb);
 
     if (enabled && !parsedFb) {
+      const cfgDetails = document.getElementById("cloudConfigDetailsBox");
+      if (cfgDetails) cfgDetails.open = true;
       updateCloudUiIndicator({
         ...getCloudState(),
         status: "error",
         message: "Kunne ikke læse Firebase Konfigurationen — tjek at apiKey og projectId er med."
       });
       document.getElementById("cloudFirebaseConfigInput")?.focus();
-      return; // Keep modal open so user sees the error and can fix it
+      return;
+    }
+
+    if (saveBtn) {
+      saveBtn.disabled = true;
+      saveBtn.textContent = "Forbinder...";
     }
 
     saveCloudConfig({
       enabled,
+      forceLongPolling,
       requireGoogleAuth,
       workspaceId,
       allowedEmails,
@@ -2042,33 +2487,48 @@ function bindEvents() {
       firebaseConfig: parsedFb
     });
 
-    if (enabled) {
-      const connRes = await initCloudSync({
-        onRemoteStateMerge: mergeRemoteAthletesIntoState,
-        onRemoteMetaMerge: mergeRemoteMetaIntoState,
-        getCurrentLocalState: () => state,
-        testConnection: true
-      });
-      const latest = getCloudState();
-      if (!connRes?.ok || latest.status === "error") {
-        // Keep modal open on error so the user clearly sees the error status pill and can fix Rules/config/login!
-        updateCloudUiIndicator({
-          ...latest,
-          status: "error",
-          message: latest.message || connRes?.message || "Kunne ikke oprette forbindelse til Firebase Cloud"
+    try {
+      if (enabled) {
+        const connRes = await initCloudSync({
+          onRemoteStateMerge: mergeRemoteAthletesIntoState,
+          onRemoteMetaMerge: mergeRemoteMetaIntoState,
+          getCurrentLocalState: () => state,
+          testConnection: true
         });
-        return;
+        const latest = getCloudState();
+        if (!connRes?.ok || latest.status === "error") {
+          updateCloudUiIndicator({
+            ...latest,
+            status: "error",
+            message: latest.message || connRes?.message || "Kunne ikke oprette forbindelse til Firebase Cloud"
+          });
+          return;
+        }
+      } else {
+        stopCloudSync();
       }
-    } else {
-      stopCloudSync();
+      closeCloudM();
+    } finally {
+      if (saveBtn) {
+        saveBtn.disabled = false;
+        saveBtn.textContent = "Gem & Forbind";
+      }
     }
-    closeCloudM();
   });
 
   document.getElementById("cloudPushNowBtn")?.addEventListener("click", async () => {
+    const pushBtn = document.getElementById("cloudPushNowBtn");
+    if (pushBtn) {
+      pushBtn.disabled = true;
+      pushBtn.textContent = "🔄 Synkroniserer...";
+    }
     const ok = await pushFullStateToCloud(state);
-    if (ok) alert("Alle lokale udøvere og tests er nu skubbet til Firebase Cloud!");
-    else alert("Kunne ikke skubbe data endnu — tjek at Cloud er slået til og forbundet (og evt. logget ind med Google).");
+    if (pushBtn) {
+      pushBtn.disabled = false;
+      pushBtn.textContent = ok ? "✓ Synkroniseret!" : "⚠️ Fejl";
+      setTimeout(() => { if (pushBtn) pushBtn.textContent = "🔄 Synkronisér nu"; }, 2200);
+    }
+    if (!ok) alert("Kunne ikke skubbe data endnu — tjek at Cloud er slået til og forbundet.");
   });
 
   document.getElementById("openLabPageBtn")?.addEventListener("click", () => toggleLabPage());
@@ -2164,10 +2624,27 @@ function bindEvents() {
     if (ja) ja.value = s;
     const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([s], { type: "application/json" })); a.download = `vo2-lab-backup-${new Date().toISOString().slice(0, 10)}.json`; a.click();
   });
-  document.getElementById("copyJsonBtn")?.addEventListener("click", () => {
-    const ja = getJsonArea();
-    if (!ja) return;
-    ja.value = JSON.stringify(state, null, 2); ja.select(); document.execCommand("copy"); alert("JSON kopieret.");
+  document.getElementById("rawJsonTransferDetails")?.addEventListener("toggle", (e) => {
+    if (e.target.open) {
+      const ja = getJsonArea();
+      if (ja && !ja.value) ja.value = JSON.stringify(state, null, 2);
+    }
+  });
+
+  document.getElementById("copyJsonBtn")?.addEventListener("click", async () => {
+    const rawStr = JSON.stringify(state, null, 2);
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(rawStr);
+    } else {
+      const ja = getJsonArea();
+      if (ja) { ja.value = rawStr; ja.select(); document.execCommand("copy"); }
+    }
+    const b = document.getElementById("copyJsonBtn");
+    if (b) {
+      const prev = b.textContent;
+      b.textContent = "✓ JSON kopieret!";
+      setTimeout(() => { b.textContent = prev; }, 1800);
+    }
   });
   const importJson = (raw) => {
     try {
@@ -2244,12 +2721,14 @@ document.addEventListener("DOMContentLoaded", () => {
   });
 
   installGlobalFocusGuard();
+  installBrowserBackNavigation();
   onCloudStatusChange(updateCloudUiIndicator);
   updateCloudUiIndicator(getCloudState());
   ensureExamplesPresentInState();
   probeStaticDefaultLogo();
   refreshAutocompleteDatalists();
   bindEvents();
+  ensureSubNavMenuLabels();
   syncNavigationVisibility();
   renderHeaderAndTabs();
   if (usersPageOpen) renderUsersViewNow();

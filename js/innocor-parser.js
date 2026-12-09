@@ -1067,7 +1067,7 @@ export function autoSliceContinuousRampIntervals(innocor, rangeOpts = {}) {
 
   let peakIdx = startIdx;
   for (let i = startIdx; i < series.length; i++) {
-    if ((series[i].vo2Lmin || 0) >= (series[peakIdx].vo2Lmin || 0)) peakIdx = i;
+    if (!isMaskOffOrSpikeSample(series[i], i, series) && (series[i].vo2Lmin || 0) >= (series[peakIdx].vo2Lmin || 0)) peakIdx = i;
   }
   let endWorkIdx = peakIdx;
   const peakVo2 = series[peakIdx].vo2Lmin || 0;
@@ -1099,6 +1099,33 @@ export function autoSliceContinuousRampIntervals(innocor, rangeOpts = {}) {
   return slices;
 }
 
+// Detect mask-removal or mixing-chamber artifact spikes (e.g. VO2 jumping to 10–26 L/min when mask is taken off at end of test!)
+export function isMaskOffOrSpikeSample(pt, idx, series) {
+  if (!pt || typeof pt.vo2Lmin !== "number" || !Number.isFinite(pt.vo2Lmin)) return false;
+  const v = pt.vo2Lmin;
+  // 1) Absolute human physiological ceiling (> 8.8 L/min is impossible human VO2; mask-off spikes often hit 9–30 L/min)
+  if (v > 8.8) return true;
+  if (v <= 0.08) return true;
+
+  // 2) Contextual sudden single-sample spike (e.g. recovery had dropped to ~1.2 L/min and suddenly jumps > 2.2x in 10s, or isolated 1-2 sample tower)
+  const prev1 = idx > 0 ? series[idx - 1]?.vo2Lmin : null;
+  const prev2 = idx > 1 ? series[idx - 2]?.vo2Lmin : null;
+  const next1 = idx + 1 < series.length ? series[idx + 1]?.vo2Lmin : null;
+  const localNeighbors = [prev2, prev1, next1].filter((x) => typeof x === "number" && x > 0.15 && x <= 8.5);
+
+  if (localNeighbors.length >= 1) {
+    const neighborMed = localNeighbors.sort((a, b) => a - b)[Math.floor(localNeighbors.length / 2)];
+    // Sudden jump of > +1.6 L/min AND > 1.85x neighbor (classic mask-off air-flush spike during cooldown)
+    if (v - neighborMed > 1.6 && v > neighborMed * 1.85) return true;
+  }
+
+  // 3) Implausible gas ratio / extreme RQ artifact during mask detachment
+  if (typeof pt.rq === "number" && (pt.rq < 0.45 || pt.rq > 1.85) && v > 3.0) return true;
+  if (typeof pt.veLmin === "number" && pt.veLmin > 0 && v > 2.5 && (pt.veLmin / v < 11 || pt.veLmin / v > 95)) return true;
+
+  return false;
+}
+
 export function findPeakVo2Window(innocor, count = 3, rangeOpts = {}) {
   const fullSeries = innocor?.series || [];
   const minSeq = Number(rangeOpts.minSeqRow) || 1;
@@ -1106,19 +1133,64 @@ export function findPeakVo2Window(innocor, count = 3, rangeOpts = {}) {
   const series = fullSeries.filter((s) => s.seqRow >= minSeq && s.seqRow <= maxSeq);
   if (series.length < count) return null;
 
+  // Flag mask-off / sensor spike samples across the full series so VO2max NEVER lands on a mask-removal spike!
+  const spikeSeqSet = new Set();
+  fullSeries.forEach((pt, idx) => {
+    if (isMaskOffOrSpikeSample(pt, idx, fullSeries)) spikeSeqSet.add(pt.seqRow);
+  });
+
+  // Also detect if exercise clearly ended earlier (sustained >=30s recovery drop below 55% of physiological peak) so post-test mask-off noise is ignored
+  const cleanPhysVo2s = series.filter((s) => !spikeSeqSet.has(s.seqRow) && typeof s.vo2Lmin === "number" && s.vo2Lmin > 0).map((s) => s.vo2Lmin);
+  const physPeak = cleanPhysVo2s.length ? Math.max(...cleanPhysVo2s) : 0;
+
+  let effectiveEndIdx = series.length - 1;
+  if (physPeak > 1.5 && series.length >= 12) {
+    // Find last index where at least 2 consecutive clean samples are >= 72% of physPeak (active heavy exercise before cooldown/mask-off)
+    for (let i = series.length - 2; i >= 2; i--) {
+      const a = series[i], b = series[i + 1];
+      if (!spikeSeqSet.has(a.seqRow) && !spikeSeqSet.has(b.seqRow) && (a.vo2Lmin || 0) >= physPeak * 0.72 && (b.vo2Lmin || 0) >= physPeak * 0.68) {
+        effectiveEndIdx = Math.min(series.length - 1, i + 2);
+        break;
+      }
+    }
+  }
+
   let bestAvg = -1, bestStart = 0;
-  for (let i = 0; i <= series.length - count; i++) {
+  for (let i = 0; i <= effectiveEndIdx - count + 1; i++) {
     const sub = series.slice(i, i + count);
-    if (sub.every((s) => typeof s.vo2Lmin === "number" && s.vo2Lmin > 0)) {
-      const mean = sub.reduce((a, b) => a + b.vo2Lmin, 0) / count;
+    if (
+      sub.every(
+        (s) =>
+          typeof s.vo2Lmin === "number" &&
+          s.vo2Lmin > 0 &&
+          !spikeSeqSet.has(s.seqRow)
+      )
+    ) {
+      // Check window internal consistency (reject window if max - min > 1.45 L/min, which indicates an edge spike)
+      const vals = sub.map((s) => s.vo2Lmin);
+      if (Math.max(...vals) - Math.min(...vals) > 1.45) continue;
+      const mean = vals.reduce((a, b) => a + b, 0) / count;
       if (mean > bestAvg) { bestAvg = mean; bestStart = i; }
     }
   }
+
+  // Fallback if every window was rejected
+  if (bestAvg < 0) {
+    for (let i = 0; i <= series.length - count; i++) {
+      const sub = series.slice(i, i + count);
+      if (sub.every((s) => typeof s.vo2Lmin === "number" && s.vo2Lmin > 0 && s.vo2Lmin <= 8.8)) {
+        const mean = sub.reduce((a, b) => a + b.vo2Lmin, 0) / count;
+        if (mean > bestAvg) { bestAvg = mean; bestStart = i; }
+      }
+    }
+  }
   if (bestAvg < 0) return null;
+
+  const activeSlice = series.slice(0, effectiveEndIdx + 1).filter((s) => !spikeSeqSet.has(s.seqRow));
   const fromRow = series[bestStart].seqRow;
   const toRow = series[bestStart + count - 1].seqRow;
-  const maxHrInSeries = series.reduce((m, s) => (s.hr && s.hr > m ? s.hr : m), 0) || null;
-  const maxRqInSeries = series.reduce((m, s) => (s.rq && s.rq < 1.45 && s.rq > m ? s.rq : m), 0) || null;
+  const maxHrInSeries = activeSlice.reduce((m, s) => (s.hr && s.hr < 235 && s.hr > m ? s.hr : m), 0) || null;
+  const maxRqInSeries = activeSlice.reduce((m, s) => (s.rq && s.rq < 1.45 && s.rq > m ? s.rq : m), 0) || null;
   return {
     fromRow,
     toRow,

@@ -5,6 +5,7 @@ import { analyzeTest, analyzeFatigueAndRecovery, toFiniteNum } from "../physiolo
 import { svgLactateAndHrChart, svgHrAndVo2Chart, svgWassermanChart, svgFatChoAreaChart, svgVentilationRfChart, svgMaxTestMultiDevelopmentChart, svgHighResMaxGasChart, svgCyclingPowerProfileChart, buildTaylorTrafficLightsHtml } from "../charts-svg.js";
 
 let activeCombinedAnalysisSubTab = "submax";
+let visualThresholdClickTarget = null; // null | "lt1" | "lt2"
 import { buildAnomalyAlertsHtml, bindAnomalyAlertEvents } from "../anomaly-banner.js";
 
 export function renderAnalysisPage({ athlete, test, onSave }) {
@@ -77,19 +78,38 @@ export function renderAnalysisPage({ athlete, test, onSave }) {
     ${combinedSubTabsBarHtml}
     ${buildAnomalyAlertsHtml(test, analysis)}
     <div class="analysis-top-grid mb-16">
-      <!-- Left: Main Lactate & HR Curve with shaded LT1 & LT2 bars -->
+      <!-- Left: Main Lactate & HR Curve with interactive visual LT1 & LT2 placement & dragging -->
       <div class="chart-card">
-        <div class="chart-header">
+        <div class="chart-header" style="align-items:flex-start;gap:10px;flex-wrap:wrap;">
           <div>
             <h2 class="chart-title">Puls og laktat i løbet af testen</h2>
-            <span class="help-text">Grå søjler markerer dine valgte LT1 og LT2. Alle målinger er markeret med punkt og værdi.</span>
+            <span id="ltVisualGuideHint" class="help-text">
+              ${visualThresholdClickTarget === "lt1"
+                ? `<strong style="color:#0284c7;">🎯 Klik på kurven herunder for at placere LT1</strong> (eller træk direkte i søjlen)`
+                : visualThresholdClickTarget === "lt2"
+                ? `<strong style="color:#d97706;">🎯 Klik på kurven herunder for at placere LT2</strong> (eller træk direkte i søjlen)`
+                : `Træk direkte i <strong>LT1</strong> / <strong>LT2</strong> på grafen — eller vælg <em>Sæt på graf</em> til højre og klik på kurven.`}
+            </span>
           </div>
-          <div class="chart-legend">
-            <span class="legend-item"><span class="legend-swatch" style="background:#2563eb"></span>Laktat (mmol/L)</span>
-            <span class="legend-item"><span class="legend-swatch" style="background:#b91c1c"></span>Puls (bpm)</span>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-left:auto;">
+            <div class="lt-visual-pick-bar" role="group" aria-label="Placér tærskel visuelt på grafen">
+              <button type="button" class="lt-vis-btn is-lt1 ${visualThresholdClickTarget === "lt1" ? "active" : ""}" data-vis-th="lt1" title="Klik her og derefter på grafen for at placere LT1">
+                🎯 Sæt LT1 på graf
+              </button>
+              <button type="button" class="lt-vis-btn is-lt2 ${visualThresholdClickTarget === "lt2" ? "active" : ""}" data-vis-th="lt2" title="Klik her og derefter på grafen for at placere LT2">
+                🎯 Sæt LT2 på graf
+              </button>
+            </div>
+            <div class="chart-legend">
+              <span class="legend-item"><span class="legend-swatch" style="background:#2563eb"></span>Laktat</span>
+              <span class="legend-item"><span class="legend-swatch" style="background:#b91c1c"></span>Puls</span>
+            </div>
           </div>
         </div>
-        ${svgLactateAndHrChart(steps, unit, analysis.lt1, analysis.lt2, { width: 620, height: 295 })}
+
+        <div id="ltVisualChartWrap" class="lt-visual-chart-wrap">
+          ${svgLactateAndHrChart(steps, unit, analysis.lt1, analysis.lt2, { width: 620, height: 295, interactive: true })}
+        </div>
 
         <div class="coach-insight-box mt-12">
           <strong>Hjælp til tolkning af graferne:</strong>
@@ -99,19 +119,24 @@ export function renderAnalysisPage({ athlete, test, onSave }) {
         </div>
       </div>
 
-      <!-- Right: Visual guidance + Quick Calculation Table + Intensity-driven LT1 & LT2 -->
+      <!-- Right: Visual guidance + Quick Calculation Table + Direct Maxtest/ModDmax switch + LT1 & LT2 inputs -->
       <div class="card">
-        <div class="card-header">
+        <div class="card-header" style="flex-wrap:wrap;gap:8px;">
           <div>
-            <h2>Fastlæggelse af LT1 &amp; LT2</h2>
+            <h2 style="margin:0;">Fastlæggelse af LT1 &amp; LT2</h2>
           </div>
-          <span class="badge ${analysis.isMaxStepTest ? "badge-success" : "badge-neutral"}">
-            ${analysis.isCombinedTest ? (isCycling ? "Kombineret (Del 1: Submax uden pauser)" : "Kombineret (Del 1: Submax trappe)") : (analysis.isMaxStepTest ? "Trappetest til Max" : (analysis.isMaxTest ? "Max Rampetest" : "Submax trappetest"))}
-          </span>
+          ${analysis.isCombinedTest ? `
+            <span class="badge badge-neutral">${isCycling ? "Kombineret (Del 1: Submax)" : "Kombineret (Del 1: Submax trappe)"}</span>
+          ` : `
+            <div class="maxtest-inline-switch" role="group" aria-label="Skift mellem Submax og Trappetest til Max (ModDmax)" title="Markér om trappetesten blev kørt til udmattelse/max — ModDmax vises kun på Maxtest">
+              <button type="button" class="maxtest-sw-btn ${!test.isMaxTest ? "active" : ""}" data-set-max="0">Submax</button>
+              <button type="button" class="maxtest-sw-btn ${test.isMaxTest ? "active is-max" : ""}" data-set-max="1">✓ Maxtest (ModDmax)</button>
+            </div>
+          `}
         </div>
         <div class="card-body">
           <div style="background:#f0f7fc;border-left:4px solid #0f5c8a;border-radius:6px;padding:9px 12px;margin-bottom:12px;font-size:12.3px;color:#0f1d2d;line-height:1.45;">
-            Lav først en visuel vurdering af laktatkurven. <strong>LT1</strong> er første gang, der observeres en stigning på laktatkurven. <strong>LT2</strong> er et markant knæk på kurven. Støt dig derefter til beregningerne.
+            Lav først en visuel vurdering af laktatkurven. <strong>LT1</strong> er første gang, der observeres en stigning på laktatkurven. <strong>LT2</strong> er et markant knæk på kurven. Du kan både <strong>klikke/trække på grafen</strong> og skrive tallet direkte nedenfor.
           </div>
           ${lacNoticeHtml}
 
@@ -128,23 +153,22 @@ export function renderAnalysisPage({ athlete, test, onSave }) {
           </table>
 
           <div class="divider"></div>
-          <div class="flex-between mb-8">
-            <h3 style="font-size:13px;margin:0;">Manuelt fastsat LT1 &amp; LT2 (skriv ${unit} — puls, laktat og VO2 udregnes automatisk)</h3>
-            <button type="button" id="clearManualThresholdsBtn" class="btn btn-ghost btn-xs">Ryd LT1 &amp; LT2</button>
+          <div class="mb-8">
+            <h3 style="font-size:13px;margin:0;">Fastsat LT1 &amp; LT2 (skriv ${unit} eller sæt på grafen)</h3>
           </div>
 
           <div class="grid-2col">
-            <div style="background:#f8fafc;border:1px solid #cbd5e1;border-radius:8px;padding:10px 12px;">
+            <div class="lt-entry-box is-lt1-box">
               <div class="flex-between mb-8">
                 <strong>LT1 (Aerob tærskel)</strong>
-                <span class="badge badge-neutral">${esc(analysis.lt1?.source || "Ikke sat")}</span>
+                <span class="badge ${analysis.lt1 ? "badge-success" : "badge-neutral"}">${esc(analysis.lt1?.source || "Ikke sat")}</span>
               </div>
-              <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
-                <div class="compact-field" style="flex:0 0 92px;">
-                  <label>Intensitet (${unit})</label>
-                  <input id="manLt1Int" type="number" step="0.1" class="compact-input" style="width:100%;font-size:14px;" placeholder="${unit}" value="${test.manualLt1?.enabled && test.manualLt1?.intensity !== null && test.manualLt1?.intensity !== undefined ? test.manualLt1.intensity : ""}" />
+              <div class="lt-entry-row">
+                <div class="compact-field lt-int-field">
+                  <label for="manLt1Int" class="unit-nowrap">Intensitet (${unit})</label>
+                  <input id="manLt1Int" type="number" step="${isCycling ? "1" : "0.1"}" class="compact-input" style="width:100%;font-size:14px;font-weight:700;" placeholder="${unit}" value="${test.manualLt1?.enabled && test.manualLt1?.intensity !== null && test.manualLt1?.intensity !== undefined ? test.manualLt1.intensity : ""}" />
                 </div>
-                <div style="display:flex;gap:12px;font-size:12px;padding-top:12px;">
+                <div class="lt-derived-metrics">
                   <div><span class="help-text">Puls:</span><br/><strong>${analysis.lt1?.hr ? `${Math.round(analysis.lt1.hr)} bpm` : "–"}</strong></div>
                   <div><span class="help-text">Laktat:</span><br/><strong>${analysis.lt1?.lactate !== null && analysis.lt1?.lactate !== undefined ? `${Number(analysis.lt1.lactate).toFixed(1)} mM` : "–"}</strong></div>
                   <div><span class="help-text">VO2:</span><br/><strong>${analysis.lt1?.vo2 ? `${analysis.lt1.vo2.toFixed(2)} L` : "–"}</strong></div>
@@ -152,17 +176,17 @@ export function renderAnalysisPage({ athlete, test, onSave }) {
               </div>
             </div>
 
-            <div style="background:#f8fafc;border:1px solid #cbd5e1;border-radius:8px;padding:10px 12px;">
+            <div class="lt-entry-box is-lt2-box">
               <div class="flex-between mb-8">
                 <strong>LT2 (Anaerob tærskel)</strong>
-                <span class="badge badge-neutral">${esc(analysis.lt2?.source || "Ikke sat")}</span>
+                <span class="badge ${analysis.lt2 ? "badge-warning" : "badge-neutral"}">${esc(analysis.lt2?.source || "Ikke sat")}</span>
               </div>
-              <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
-                <div class="compact-field" style="flex:0 0 92px;">
-                  <label>Intensitet (${unit})</label>
-                  <input id="manLt2Int" type="number" step="0.1" class="compact-input" style="width:100%;font-size:14px;" placeholder="${unit}" value="${test.manualLt2?.enabled && test.manualLt2?.intensity !== null && test.manualLt2?.intensity !== undefined ? test.manualLt2.intensity : ""}" />
+              <div class="lt-entry-row">
+                <div class="compact-field lt-int-field">
+                  <label for="manLt2Int" class="unit-nowrap">Intensitet (${unit})</label>
+                  <input id="manLt2Int" type="number" step="${isCycling ? "1" : "0.1"}" class="compact-input" style="width:100%;font-size:14px;font-weight:700;" placeholder="${unit}" value="${test.manualLt2?.enabled && test.manualLt2?.intensity !== null && test.manualLt2?.intensity !== undefined ? test.manualLt2.intensity : ""}" />
                 </div>
-                <div style="display:flex;gap:12px;font-size:12px;padding-top:12px;">
+                <div class="lt-derived-metrics">
                   <div><span class="help-text">Puls:</span><br/><strong>${analysis.lt2?.hr ? `${Math.round(analysis.lt2.hr)} bpm` : "–"}</strong></div>
                   <div><span class="help-text">Laktat:</span><br/><strong>${analysis.lt2?.lactate !== null && analysis.lt2?.lactate !== undefined ? `${Number(analysis.lt2.lactate).toFixed(1)} mM` : "–"}</strong></div>
                   <div><span class="help-text">VO2:</span><br/><strong>${analysis.lt2?.vo2 ? `${analysis.lt2.vo2.toFixed(2)} L` : "–"}</strong></div>
@@ -283,6 +307,154 @@ export function renderAnalysisPage({ athlete, test, onSave }) {
   bindAnomalyAlertEvents(container, { test, analysis, onSaveAndRerender: rerender });
   container.querySelectorAll(".analysis-subtab-btn").forEach((b) => b.addEventListener("click", () => { activeCombinedAnalysisSubTab = b.dataset.csub; rerender(); }));
 
+  // Direct Submax vs Maxtest (ModDmax) switcher right inside Fastlæggelse af LT1 & LT2!
+  container.querySelectorAll(".maxtest-sw-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const wantMax = btn.dataset.setMax === "1";
+      if (Boolean(test.isMaxTest) === wantMax) return;
+      test.isMaxTest = wantMax;
+      if (wantMax) {
+        test.protocolType = "vo2_submax_to_max";
+        test.templateKey = isCycling ? "cycle_step_to_max" : "run_submax_to_max";
+      } else {
+        test.protocolType = "submax_vo2";
+        test.templateKey = isCycling ? "cycle_submax_step" : "run_submax_cutoff";
+      }
+      rerender();
+    });
+  });
+
+  // Toggle visual click-to-place LT1 / LT2 buttons
+  container.querySelectorAll(".lt-vis-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const target = btn.dataset.visTh;
+      visualThresholdClickTarget = visualThresholdClickTarget === target ? null : target;
+      rerender();
+    });
+  });
+
+  // Interactive Drag & Click-to-Place LT1 / LT2 directly on the Lactate & HR SVG Chart!
+  (() => {
+    const wrap = document.getElementById("ltVisualChartWrap");
+    if (!wrap) return;
+
+    const roundIntensityForModality = (rawVal) => {
+      return isCycling ? Math.round(rawVal) : +(Math.round(rawVal * 10) / 10).toFixed(1);
+    };
+
+    const clientXToIntensity = (svgEl, clientX) => {
+      const rect = svgEl.getBoundingClientRect();
+      const padL = Number(svgEl.dataset.padL);
+      const padR = Number(svgEl.dataset.padR);
+      const vbW = Number(svgEl.dataset.width);
+      const minX = Number(svgEl.dataset.minX);
+      const maxX = Number(svgEl.dataset.maxX);
+      const spanX = (maxX - minX) || 1;
+      const relX = ((clientX - rect.left) / Math.max(1, rect.width)) * vbW;
+      const pw = Math.max(1, vbW - padL - padR);
+      const clampedX = Math.max(padL, Math.min(vbW - padR, relX));
+      const val = minX + ((clampedX - padL) / pw) * spanX;
+      return {
+        intensity: roundIntensityForModality(val),
+        relX,
+        inPlot: relX >= padL - 6 && relX <= vbW - padR + 6
+      };
+    };
+
+    const applyThresholdIntensity = (which, val, label = "Sat på graf") => {
+      if (which === "lt1") {
+        test.manualLt1 = { enabled: true, intensity: val, methodLabel: label, hr: null, lactate: null };
+      } else {
+        test.manualLt2 = { enabled: true, intensity: val, methodLabel: label, hr: null, lactate: null };
+      }
+    };
+
+    let dragTh = null; // null | { which: 'lt1' | 'lt2', moved: false }
+
+    wrap.addEventListener("pointerdown", (e) => {
+      const svgEl = document.getElementById("lactateHrInteractiveSvg");
+      if (!svgEl) return;
+      const dragKey = e.target?.dataset?.thDrag;
+      const { intensity, inPlot } = clientXToIntensity(svgEl, e.clientX);
+
+      if (dragKey === "lt1" || dragKey === "lt2") {
+        e.preventDefault();
+        try { wrap.setPointerCapture(e.pointerId); } catch {}
+        dragTh = { which: dragKey, pointerId: e.pointerId, moved: false };
+        return;
+      }
+
+      if (!inPlot) return;
+
+      // Direct click on graph background:
+      // 1) If user toggled "🎯 Sæt LT1 på graf" or "🎯 Sæt LT2 på graf", place that threshold!
+      // 2) Otherwise, if LT1 isn't set yet, place LT1; else if LT2 isn't set yet, place LT2!
+      let targetWhich = visualThresholdClickTarget;
+      if (!targetWhich) {
+        if (!test.manualLt1?.enabled) targetWhich = "lt1";
+        else if (!test.manualLt2?.enabled) targetWhich = "lt2";
+      }
+
+      if (targetWhich) {
+        e.preventDefault();
+        applyThresholdIntensity(targetWhich, intensity, "Sat på graf");
+        // Auto-advance convenience: after placing LT1 via button, if LT2 is still unset, offer LT2 next, otherwise exit placement mode
+        if (visualThresholdClickTarget === "lt1" && !test.manualLt2?.enabled) {
+          visualThresholdClickTarget = "lt2";
+        } else {
+          visualThresholdClickTarget = null;
+        }
+        rerender();
+      }
+    });
+
+    wrap.addEventListener("pointermove", (e) => {
+      const svgEl = document.getElementById("lactateHrInteractiveSvg");
+      if (!svgEl) return;
+      const { intensity, relX, inPlot } = clientXToIntensity(svgEl, e.clientX);
+
+      if (!dragTh) {
+        const hl = document.getElementById("ltChartHoverLine");
+        if (hl) {
+          if (inPlot && (visualThresholdClickTarget || !test.manualLt1?.enabled || !test.manualLt2?.enabled)) {
+            hl.setAttribute("x1", relX.toFixed(1));
+            hl.setAttribute("x2", relX.toFixed(1));
+            hl.style.display = "block";
+          } else {
+            hl.style.display = "none";
+          }
+        }
+        return;
+      }
+
+      dragTh.moved = true;
+      applyThresholdIntensity(dragTh.which, intensity, "Sat på graf");
+      const inp = document.getElementById(dragTh.which === "lt1" ? "manLt1Int" : "manLt2Int");
+      if (inp) inp.value = String(intensity);
+      const liveLt1 = dragTh.which === "lt1" ? { intensity } : analysis.lt1;
+      const liveLt2 = dragTh.which === "lt2" ? { intensity } : analysis.lt2;
+      wrap.innerHTML = svgLactateAndHrChart(steps, unit, liveLt1, liveLt2, { width: 620, height: 295, interactive: true });
+    });
+
+    const endDrag = () => {
+      if (!dragTh) return;
+      const wasMoved = dragTh.moved;
+      dragTh = null;
+      if (wasMoved) {
+        visualThresholdClickTarget = null;
+        rerender();
+      }
+    };
+    wrap.addEventListener("pointerup", endDrag);
+    wrap.addEventListener("pointercancel", () => { dragTh = null; });
+    wrap.addEventListener("pointerleave", () => {
+      if (!dragTh) {
+        const hl = document.getElementById("ltChartHoverLine");
+        if (hl) hl.style.display = "none";
+      }
+    });
+  })();
+
   document.getElementById("manLt1Int")?.addEventListener("change", (e) => {
     const i = numOrNull(e.target.value);
     const valid = i !== null && i > 0;
@@ -294,12 +466,6 @@ export function renderAnalysisPage({ athlete, test, onSave }) {
     const i = numOrNull(e.target.value);
     const valid = i !== null && i > 0;
     test.manualLt2 = { enabled: valid, intensity: valid ? i : null, methodLabel: "Manuelt sat", hr: null, lactate: null };
-    rerender();
-  });
-
-  document.getElementById("clearManualThresholdsBtn")?.addEventListener("click", () => {
-    test.manualLt1 = { enabled: false, intensity: null, lactate: null, hr: null };
-    test.manualLt2 = { enabled: false, intensity: null, lactate: null, hr: null };
     rerender();
   });
 

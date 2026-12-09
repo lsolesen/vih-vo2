@@ -497,61 +497,92 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
         </div>
       </div>
 
-      <!-- Column 2: Testperson (shows M/K & Fødselsdato discreetly under the test — no Theoretical MaxHR!) -->
+      <!-- Column 2: Testperson (Vægt & Højde øverst · Køn & Fødselsdato lækkert nedenunder; redigérbar dato hvis tom!) -->
       <div class="field-group-box">
-        <div class="field-group-title" style="justify-content:space-between;gap:6px;flex-wrap:wrap;">
+        <div class="field-group-title">
           <span>👤 Testperson</span>
-          <span class="testperson-bio-meta">
-            ${prof.sex ? `<span class="tp-bio-tag">${prof.sex === "Kvinde" ? "K" : "M"} (${esc(prof.sex)})</span>` : ""}
-            ${prof.dob ? `<span class="tp-bio-tag">Født ${esc(formatDobShortDk(prof.dob))}</span>` : ""}
-          </span>
         </div>
-        <div class="field-group-row ${!analysis.isMaxTest ? "mb-8" : ""}">
-          <div class="compact-field" style="flex:1;min-width:82px;">
+        <div class="field-group-row mb-8">
+          <div class="compact-field" style="flex:1;min-width:78px;">
             <label for="cmpWeight">Vægt (kg)</label>
-            <input id="cmpWeight" type="number" step="0.1" class="compact-input" style="width:100%;" value="${sm.weightKg ?? ""}" />
+            <input id="cmpWeight" type="number" step="0.1" class="compact-input" style="width:100%;" placeholder="kg" value="${sm.weightKg ?? ""}" />
           </div>
-          <div class="compact-field" style="flex:1;min-width:82px;">
+          <div class="compact-field" style="flex:1;min-width:78px;">
             <label for="cmpHeight">Højde (cm)</label>
-            <input id="cmpHeight" type="number" step="0.5" class="compact-input" style="width:100%;" value="${sm.heightCm ?? ""}" />
+            <input id="cmpHeight" type="number" step="0.5" class="compact-input" style="width:100%;" placeholder="cm" value="${sm.heightCm ?? ""}" />
+          </div>
+          ${!analysis.isMaxTest ? `
+            <div class="compact-field" style="flex:1;min-width:86px;">
+              <label for="cmpMeasHr">Kendt HRmax</label>
+              <input id="cmpMeasHr" type="number" step="1" class="compact-input" style="width:100%;" placeholder="bpm" value="${sm.measuredMaxHr ?? ""}" />
+            </div>
+          ` : ""}
+        </div>
+
+        <!-- Clean Profile Sub-Row underneath: Køn & Fødselsdato (editable date input right away when empty!) -->
+        <div class="tp-under-row">
+          <div class="tp-under-item">
+            <span class="tp-under-lbl">Køn</span>
+            <select id="cmpSexInline" class="tp-sex-select" title="Skift køn på udøveren">
+              <option value="Mand" ${prof.sex !== "Kvinde" ? "selected" : ""}>♂ Mand</option>
+              <option value="Kvinde" ${prof.sex === "Kvinde" ? "selected" : ""}>♀ Kvinde</option>
+            </select>
+          </div>
+
+          <div class="tp-under-item" style="flex:1;min-width:136px;">
+            <span class="tp-under-lbl">Fødselsdato</span>
+            ${prof.dob && !test._editingDobInline ? `
+              <div class="tp-dob-filled">
+                <span class="mono">🎂 ${esc(formatDobShortDk(prof.dob))}</span>
+                <button type="button" id="cmpEditDobToggleBtn" class="tp-dob-edit-btn" title="Ret fødselsdato">✎</button>
+              </div>
+            ` : `
+              <input
+                id="cmpDob"
+                type="date"
+                class="compact-input tp-dob-input"
+                value="${esc(toIsoDateInputValue(prof.dob))}"
+                title="Indtast udøverens fødselsdato"
+              />
+            `}
           </div>
         </div>
-        ${!analysis.isMaxTest ? `
-          <div class="field-group-row">
-            <div class="compact-field" style="flex:1;">
-              <label for="cmpMeasHr">Kendt Maxpuls (bpm)</label>
-              <input id="cmpMeasHr" type="number" step="1" class="compact-input" style="width:100%;" placeholder="Valgfri (bpm)" value="${sm.measuredMaxHr ?? ""}" />
-            </div>
-          </div>
-        ` : ""}
       </div>
 
-      <!-- Column 3: Udstyr & Tester -->
+      <!-- Column 3: Udstyr & Tester (all 3 use unified searchable dropdowns showing ALL previously used machines, meters & testers!) -->
       <div class="field-group-box">
         <div class="field-group-title" style="justify-content:space-between;">
           <span>🔬 Udstyr &amp; Tester</span>
           <button type="button" id="pinDefaultEquipBtn" class="btn btn-ghost btn-xs" style="padding:1px 6px;font-size:10.5px;text-transform:none;" title="Gem iltmaskine og laktatmåler som standard for nye tests">★ Sæt som standard</button>
         </div>
         <div class="field-group-row mb-8">
-          <div class="compact-field" style="flex:1;min-width:105px;">
+          <div class="compact-field" style="flex:1;min-width:112px;">
             <label for="cmpGasAnalyzer">Iltmaskine</label>
-            <input id="cmpGasAnalyzer" type="text" list="knownMachinesList" class="compact-input" style="width:100%;" placeholder="f.eks. Innocor" value="${esc(test.equipment?.gasAnalyzer ?? labSettings?.defaultGasAnalyzer ?? "Innocor")}" />
+            <div class="equip-combo-wrap" id="gasComboWrap">
+              <input id="cmpGasAnalyzer" type="text" autocomplete="off" class="compact-input tester-combo-input" placeholder="Vælg iltmaskine..." value="${esc(test.equipment?.gasAnalyzer ?? labSettings?.defaultGasAnalyzer ?? "Innocor")}" />
+              <button type="button" class="tester-combo-chevron" data-combo-toggle="gas" aria-label="Vis alle iltmaskiner" title="Vis alle iltmaskiner">▾</button>
+              <div id="gasComboMenu" class="tester-combo-menu hidden" role="listbox"></div>
+            </div>
           </div>
-          <div class="compact-field" style="flex:1;min-width:110px;">
+          <div class="compact-field" style="flex:1;min-width:118px;">
             <label for="cmpLactateMeter">Laktatmåler</label>
-            <input id="cmpLactateMeter" type="text" list="knownMetersList" class="compact-input" style="width:100%;" placeholder="f.eks. Lactate Pro 2" value="${esc(test.equipment?.lactateMeter ?? labSettings?.defaultLactateMeter ?? "Lactate Pro 2")}" />
+            <div class="equip-combo-wrap" id="meterComboWrap">
+              <input id="cmpLactateMeter" type="text" autocomplete="off" class="compact-input tester-combo-input" placeholder="Vælg laktatmåler..." value="${esc(test.equipment?.lactateMeter ?? labSettings?.defaultLactateMeter ?? "Lactate Pro 2")}" />
+              <button type="button" class="tester-combo-chevron" data-combo-toggle="meter" aria-label="Vis alle laktatmålere" title="Vis alle laktatmålere">▾</button>
+              <div id="meterComboMenu" class="tester-combo-menu hidden" role="listbox"></div>
+            </div>
           </div>
         </div>
         <div class="field-group-row">
           <div class="compact-field" style="flex:1;width:100%;">
             <label for="cmpTester">Tester</label>
-            <div class="tester-combo-wrap" id="testerComboWrap">
+            <div class="equip-combo-wrap tester-combo-wrap" id="testerComboWrap">
               <input
                 id="cmpTester"
                 type="text"
                 autocomplete="off"
                 class="compact-input tester-combo-input"
-                placeholder="Søg eller tilføj tester..."
+                placeholder="Vælg eller tilføj tester..."
                 value="${esc(test.equipment?.tester ?? labSettings?.lastTester ?? "")}"
               />
               <button type="button" id="testerComboToggleBtn" class="tester-combo-chevron" aria-label="Åbn liste over testere" title="Vælg eller tilføj tester">▾</button>
@@ -657,7 +688,17 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
     ${peakWattHtml}
   `;
 
+  let liveKeystrokeSaveTimer = null;
+  const queueQuietLiveSave = () => {
+    if (liveKeystrokeSaveTimer) clearTimeout(liveKeystrokeSaveTimer);
+    liveKeystrokeSaveTimer = setTimeout(() => {
+      liveKeystrokeSaveTimer = null;
+      onSave();
+    }, 180);
+  };
+
   const saveAndRender = () => {
+    if (liveKeystrokeSaveTimer) { clearTimeout(liveKeystrokeSaveTimer); liveKeystrokeSaveTimer = null; }
     onSave();
     onRefreshHeader();
     renderDataPage({ athlete, test, labSettings, onUpdateLabEquipment, onSave, onRefreshHeader, onOpenRawInnocor, onOpenNewTestModal, onOpenCloudSettings, resolveLiveTarget, onLiveTargetUpdated });
@@ -731,14 +772,37 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
   });
   document.getElementById("cmpWeight")?.addEventListener("change", (e) => { test.sessionMetrics.weightKg = numOrNull(e.target.value); saveAndRender(); });
   document.getElementById("cmpHeight")?.addEventListener("change", (e) => { test.sessionMetrics.heightCm = numOrNull(e.target.value); saveAndRender(); });
-  document.getElementById("cmpDob")?.addEventListener("change", (e) => {
+  document.getElementById("cmpSexInline")?.addEventListener("change", (e) => {
     if (athlete) {
+      if (!athlete.profile) athlete.profile = {};
+      athlete.profile.sex = e.target.value;
+    }
+    saveAndRender();
+  });
+
+  document.getElementById("cmpEditDobToggleBtn")?.addEventListener("click", () => {
+    test._editingDobInline = true;
+    renderDataPage({ athlete, test, labSettings, onUpdateLabEquipment, onSave, onRefreshHeader, onOpenRawInnocor, onOpenNewTestModal, onOpenCloudSettings, resolveLiveTarget, onLiveTargetUpdated });
+    setTimeout(() => document.getElementById("cmpDob")?.focus(), 20);
+  });
+
+  document.getElementById("cmpDob")?.addEventListener("change", (e) => {
+    delete test._editingDobInline;
+    if (athlete) {
+      if (!athlete.profile) athlete.profile = {};
       athlete.profile.dob = e.target.value;
       const th = calcTheoreticalMaxHr(e.target.value, test.date);
       if (th) test.sessionMetrics.estMaxHr = th;
     }
     saveAndRender();
   });
+  document.getElementById("cmpDob")?.addEventListener("blur", () => {
+    if (test._editingDobInline) {
+      delete test._editingDobInline;
+      renderDataPage({ athlete, test, labSettings, onUpdateLabEquipment, onSave, onRefreshHeader, onOpenRawInnocor, onOpenNewTestModal, onOpenCloudSettings, resolveLiveTarget, onLiveTargetUpdated });
+    }
+  });
+
   document.getElementById("cmpEstHr")?.addEventListener("change", (e) => { test.sessionMetrics.estMaxHr = numOrNull(e.target.value); saveAndRender(); });
   document.getElementById("cmpMeasHr")?.addEventListener("change", (e) => { test.sessionMetrics.measuredMaxHr = numOrNull(e.target.value); saveAndRender(); });
   document.getElementById("cmpBorg")?.addEventListener("change", (e) => { test.sessionMetrics.borgPeak = numOrNull(e.target.value); saveAndRender(); });
@@ -750,127 +814,204 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
       tester: labSettings?.lastTester || ""
     };
   }
-  document.getElementById("cmpGasAnalyzer")?.addEventListener("change", (e) => {
-    test.equipment.gasAnalyzer = e.target.value.trim();
-    if (onUpdateLabEquipment) onUpdateLabEquipment({ gasAnalyzer: test.equipment.gasAnalyzer }, false);
-    saveAndRender();
-  });
-  document.getElementById("cmpLactateMeter")?.addEventListener("change", (e) => {
-    test.equipment.lactateMeter = e.target.value.trim();
-    if (onUpdateLabEquipment) onUpdateLabEquipment({ lactateMeter: test.equipment.lactateMeter }, false);
-    saveAndRender();
-  });
+
   document.getElementById("toggleExtraStepColsBtn")?.addEventListener("click", () => {
     showExtraStepTableCols = !showExtraStepTableCols;
     renderDataPage({ athlete, test, labSettings, onUpdateLabEquipment, onSave, onRefreshHeader, onOpenRawInnocor, onOpenNewTestModal, onOpenCloudSettings, resolveLiveTarget, onLiveTargetUpdated });
   });
 
-  // Searchable Tester Combo Dropdown (select existing tester or "+ Tilføj ny tester" in one clean control!)
-  (() => {
-    const tWrap = document.getElementById("testerComboWrap");
-    const tInp = document.getElementById("cmpTester");
-    const tToggle = document.getElementById("testerComboToggleBtn");
-    const tMenu = document.getElementById("testerComboMenu");
-    if (!tWrap || !tInp || !tMenu) return;
+  // Unified Searchable Dropdown Combo for Iltmaskine, Laktatmåler & Tester (always shows ALL used items across tests, even when field already has a value!)
+  const bindEquipOrTesterCombo = ({ wrapId, inputId, menuId, icon, itemNoun, getKnownItems, getCurrentValue, onCommit }) => {
+    const wrap = document.getElementById(wrapId);
+    const inp = document.getElementById(inputId);
+    const menu = document.getElementById(menuId);
+    const toggleBtn = wrap?.querySelector(".tester-combo-chevron");
+    if (!wrap || !inp || !menu) return;
 
-    const commitTester = (rawName) => {
-      const clean = String(rawName || "").trim();
-      tMenu.classList.add("hidden");
-      if ((test.equipment?.tester || "") === clean && (labSettings?.knownTesters || []).includes(clean)) {
-        tInp.value = clean;
-        return;
-      }
-      test.equipment.tester = clean;
-      if (onUpdateLabEquipment) onUpdateLabEquipment({ tester: clean }, false);
-      saveAndRender();
+    let isPickingFromMenu = false;
+
+    const closeAllOtherComboMenus = () => {
+      container.querySelectorAll(".tester-combo-menu").forEach((m) => {
+        if (m !== menu) m.classList.add("hidden");
+      });
     };
 
-    const renderTesterMenu = (filterQuery = "") => {
-      const known = Array.from(new Set((labSettings?.knownTesters || []).map((s) => String(s || "").trim()).filter(Boolean)));
+    const commitVal = (rawVal) => {
+      const clean = String(rawVal ?? "").trim();
+      menu.classList.add("hidden");
+      inp.value = clean;
+      onCommit(clean);
+    };
+
+    const renderMenu = (filterQuery = "") => {
+      const known = Array.from(new Set((getKnownItems() || []).map((s) => String(s || "").trim()).filter(Boolean)));
+      const curActive = String(getCurrentValue() || "").trim();
+      if (curActive && !known.includes(curActive)) known.unshift(curActive);
+
       const q = String(filterQuery || "").trim();
       const qLow = q.toLowerCase();
       const matches = qLow ? known.filter((name) => name.toLowerCase().includes(qLow)) : known;
       const exactExists = qLow ? known.some((name) => name.toLowerCase() === qLow) : true;
-      const curActive = String(test.equipment?.tester || "").trim();
 
-      let itemsHtml = matches.map((name) => {
+      let html = matches.map((name) => {
         const isAct = name === curActive;
         return `
-          <button type="button" class="tester-combo-option ${isAct ? "is-active" : ""}" data-pick-tester="${esc(name)}">
-            <span>👤 ${esc(name)}</span>
+          <button type="button" class="tester-combo-option ${isAct ? "is-active" : ""}" data-pick-val="${esc(name)}">
+            <span>${icon} ${esc(name)}</span>
             ${isAct ? `<span class="tester-act-check">✓</span>` : ""}
           </button>`;
       }).join("");
 
       if (q && !exactExists) {
-        itemsHtml += `
-          <button type="button" class="tester-combo-option is-add-new" data-pick-tester="${esc(q)}">
-            <span>+ Tilføj <strong>"${esc(q)}"</strong> som tester</span>
+        html += `
+          <button type="button" class="tester-combo-option is-add-new" data-pick-val="${esc(q)}">
+            <span>+ Tilføj <strong>"${esc(q)}"</strong> som ${itemNoun}</span>
           </button>`;
       } else if (!q && !known.length) {
-        itemsHtml = `<div class="tester-combo-empty">Skriv et navn for at tilføje første tester...</div>`;
+        html = `<div class="tester-combo-empty">Skriv navn for at tilføje ${itemNoun}...</div>`;
       } else if (!q && known.length) {
-        itemsHtml += `
-          <button type="button" class="tester-combo-option is-prompt-new" data-prompt-new="1">
-            <span>+ Tilføj ny tester...</span>
+        html += `
+          <button type="button" class="tester-combo-option is-prompt-new" data-clear-for-new="1">
+            <span>+ Tilføj ny ${itemNoun}...</span>
           </button>`;
       }
 
-      tMenu.innerHTML = itemsHtml;
-      tMenu.querySelectorAll("[data-pick-tester]").forEach((btn) => {
-        btn.addEventListener("pointerdown", (ev) => {
-          ev.preventDefault(); // commit before input blur
-          commitTester(btn.dataset.pickTester);
+      menu.innerHTML = html;
+
+      menu.querySelectorAll("[data-pick-val]").forEach((optBtn) => {
+        optBtn.addEventListener("mousedown", (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          isPickingFromMenu = true;
+          commitVal(optBtn.dataset.pickVal);
+          setTimeout(() => { isPickingFromMenu = false; }, 80);
+        });
+        optBtn.addEventListener("click", (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          if (!menu.classList.contains("hidden")) {
+            commitVal(optBtn.dataset.pickVal);
+          }
         });
       });
-      tMenu.querySelector("[data-prompt-new]")?.addEventListener("pointerdown", (ev) => {
+
+      menu.querySelector("[data-clear-for-new]")?.addEventListener("mousedown", (ev) => {
         ev.preventDefault();
-        tInp.value = "";
-        tInp.placeholder = "Skriv navn på ny tester og tryk Enter...";
-        tInp.focus();
-        renderTesterMenu("");
+        ev.stopPropagation();
+        isPickingFromMenu = true;
+        inp.value = "";
+        inp.placeholder = `Skriv ny ${itemNoun} og tryk Enter...`;
+        inp.focus();
+        renderMenu("");
+        setTimeout(() => { isPickingFromMenu = false; }, 80);
       });
     };
 
-    tInp.addEventListener("focus", () => {
-      renderTesterMenu("");
-      tMenu.classList.remove("hidden");
+    inp.addEventListener("focus", () => {
+      closeAllOtherComboMenus();
+      // Pass "" on initial focus so ALL known testers/machines/meters are shown even when an item is already selected!
+      renderMenu("");
+      menu.classList.remove("hidden");
     });
-    tInp.addEventListener("input", () => {
-      renderTesterMenu(tInp.value);
-      tMenu.classList.remove("hidden");
+
+    inp.addEventListener("click", () => {
+      if (menu.classList.contains("hidden")) {
+        closeAllOtherComboMenus();
+        renderMenu("");
+        menu.classList.remove("hidden");
+      }
     });
-    tInp.addEventListener("keydown", (ev) => {
+
+    inp.addEventListener("input", () => {
+      renderMenu(inp.value);
+      menu.classList.remove("hidden");
+    });
+
+    inp.addEventListener("keydown", (ev) => {
       if (ev.key === "Enter") {
         ev.preventDefault();
-        commitTester(tInp.value);
+        commitVal(inp.value);
       } else if (ev.key === "Escape") {
-        tMenu.classList.add("hidden");
-        tInp.value = test.equipment?.tester || "";
-        tInp.blur();
+        menu.classList.add("hidden");
+        inp.value = getCurrentValue() || "";
+        inp.blur();
       }
     });
-    tInp.addEventListener("blur", () => {
+
+    inp.addEventListener("blur", () => {
       setTimeout(() => {
-        tMenu.classList.add("hidden");
-        const typed = tInp.value.trim();
-        if (typed !== (test.equipment?.tester || "")) {
-          commitTester(typed);
+        if (isPickingFromMenu) return;
+        menu.classList.add("hidden");
+        const typed = inp.value.trim();
+        const prev = String(getCurrentValue() || "").trim();
+        if (typed !== prev) {
+          commitVal(typed);
         }
-      }, 140);
+      }, 150);
     });
-    tToggle?.addEventListener("click", (ev) => {
+
+    toggleBtn?.addEventListener("mousedown", (ev) => {
       ev.preventDefault();
-      if (tMenu.classList.contains("hidden")) {
-        renderTesterMenu("");
-        tMenu.classList.remove("hidden");
-        tInp.focus();
-        tInp.select();
+      ev.stopPropagation();
+      if (menu.classList.contains("hidden")) {
+        closeAllOtherComboMenus();
+        renderMenu("");
+        menu.classList.remove("hidden");
+        inp.focus();
+        inp.select();
       } else {
-        tMenu.classList.add("hidden");
+        menu.classList.add("hidden");
       }
     });
-  })();
+  };
+
+  bindEquipOrTesterCombo({
+    wrapId: "gasComboWrap",
+    inputId: "cmpGasAnalyzer",
+    menuId: "gasComboMenu",
+    icon: "🔬",
+    itemNoun: "iltmaskine",
+    getKnownItems: () => labSettings?.knownGasAnalyzers || ["Innocor"],
+    getCurrentValue: () => test.equipment?.gasAnalyzer ?? labSettings?.defaultGasAnalyzer ?? "Innocor",
+    onCommit: (val) => {
+      const nextVal = val || "Innocor";
+      test.equipment.gasAnalyzer = nextVal;
+      if (onUpdateLabEquipment) onUpdateLabEquipment({ gasAnalyzer: nextVal }, false);
+      saveAndRender();
+    }
+  });
+
+  bindEquipOrTesterCombo({
+    wrapId: "meterComboWrap",
+    inputId: "cmpLactateMeter",
+    menuId: "meterComboMenu",
+    icon: "🩸",
+    itemNoun: "laktatmåler",
+    getKnownItems: () => labSettings?.knownLactateMeters || ["Lactate Pro 2"],
+    getCurrentValue: () => test.equipment?.lactateMeter ?? labSettings?.defaultLactateMeter ?? "Lactate Pro 2",
+    onCommit: (val) => {
+      const nextVal = val || "Lactate Pro 2";
+      test.equipment.lactateMeter = nextVal;
+      if (onUpdateLabEquipment) onUpdateLabEquipment({ lactateMeter: nextVal }, false);
+      saveAndRender();
+    }
+  });
+
+  bindEquipOrTesterCombo({
+    wrapId: "testerComboWrap",
+    inputId: "cmpTester",
+    menuId: "testerComboMenu",
+    icon: "👤",
+    itemNoun: "tester",
+    getKnownItems: () => labSettings?.knownTesters || [],
+    getCurrentValue: () => test.equipment?.tester ?? "",
+    onCommit: (val) => {
+      test.equipment.tester = val;
+      if (onUpdateLabEquipment) onUpdateLabEquipment({ tester: val }, false);
+      saveAndRender();
+    }
+  });
+
   document.getElementById("pinDefaultEquipBtn")?.addEventListener("click", () => {
     const ga = document.getElementById("cmpGasAnalyzer")?.value.trim() || "Innocor";
     const lm = document.getElementById("cmpLactateMeter")?.value.trim() || "Lactate Pro 2";
@@ -884,6 +1025,19 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
 
   // Shared helper applying parsed Innocor data (from .xls, .xlsx, .csv, or Google Sheets paste)
   // Helper: map existing user/iPad-entered step timestamps onto a newly imported Innocor series WITHOUT replacing steps or overwriting timestamps!
+  // Safety helper: NEVER drop trailing steps that already have Lactate or HR recorded when auto-detect finds fewer pauses!
+  const preserveTrailingMeasuredSteps = (mappedAutoSteps, oldSteps = []) => {
+    if (!Array.isArray(oldSteps) || oldSteps.length <= mappedAutoSteps.length) return mappedAutoSteps;
+    const rescued = [...mappedAutoSteps];
+    for (let k = mappedAutoSteps.length; k < oldSteps.length; k++) {
+      const prev = oldSteps[k];
+      if (prev && ((prev.lactate !== null && prev.lactate !== undefined) || (prev.hr !== null && prev.hr !== undefined) || prev.timeEnteredByUser)) {
+        rescued.push({ ...prev });
+      }
+    }
+    return rescued;
+  };
+
   const mapExistingTimedStepsToInnocor = (stepsList, innObj, stepDurMinFallback = 3, rangeOpts = {}) => {
     if (!Array.isArray(stepsList) || !innObj?.series?.length) return false;
     let mappedCount = 0;
@@ -1023,7 +1177,8 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
           : autoDetectStepIntervals(innObj, subRange);
 
         if (autoSub.length >= 2) {
-          test.steps = autoSub.map((as, idx) => {
+          const _oldSteps = test.steps || [];
+          test.steps = preserveTrailingMeasuredSteps(autoSub.map((as, idx) => {
             const prev = test.steps?.[idx];
             const inten = as.detectedWatt ?? prev?.intensity ?? null;
             return {
@@ -1044,7 +1199,7 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
               rq: as.rq,
               cvVo2Pct: as.cvVo2Pct
             };
-          });
+          }), _oldSteps);
         }
       }
 
@@ -1153,7 +1308,8 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
         ? autoSliceContinuousStepIntervals(parsed, test.stepDurationMin || 4)
         : autoDetectStepIntervals(parsed);
       if (autoSteps.length >= 2) {
-        test.steps = autoSteps.map((as, idx) => {
+        const _oldSteps = test.steps || [];
+        test.steps = preserveTrailingMeasuredSteps(autoSteps.map((as, idx) => {
           const prev = test.steps?.[idx];
           const inten = as.detectedWatt ?? prev?.intensity ?? null;
           return {
@@ -1174,7 +1330,7 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
             rq: as.rq,
             cvVo2Pct: as.cvVo2Pct
           };
-        });
+        }), _oldSteps);
       }
     }
 
@@ -1282,7 +1438,8 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
       ? autoSliceContinuousStepIntervals(test.innocor, test.stepDurationMin || 4, subRange)
       : autoDetectStepIntervals(test.innocor, subRange);
     if (autoSub.length >= 1) {
-      test.steps = autoSub.map((as, idx) => {
+      const _oldSteps = test.steps || [];
+      test.steps = preserveTrailingMeasuredSteps(autoSub.map((as, idx) => {
         const prev = test.steps?.[idx];
         const inten = as.detectedWatt ?? prev?.intensity ?? null;
         return {
@@ -1303,7 +1460,7 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
           rq: as.rq,
           cvVo2Pct: as.cvVo2Pct
         };
-      });
+      }), _oldSteps);
     }
     const maxStart = sp.splitFound ? sp.maxStartRow : Math.max(1, (test.steps?.[test.steps.length - 1]?.toRow || 1) + 4);
     const maxEnd = test.innocor.series[test.innocor.series.length - 1].seqRow;
@@ -1397,7 +1554,8 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
         ? "Kunne ikke opdele kontinuerlige cykeltrin automatisk — tjek Trintid (min) øverst eller indtast sluttider."
         : "Kunne ikke finde tydelige laktatpauser automatisk — klik i stedet på grafen eller indtast sluttider.");
     }
-    test.steps = autoSteps.map((as, idx) => {
+    const _oldStepsAuto = test.steps || [];
+    test.steps = preserveTrailingMeasuredSteps(autoSteps.map((as, idx) => {
       const prev = test.steps?.[idx];
       const inten = as.detectedWatt ?? prev?.intensity ?? null;
       return {
@@ -1418,7 +1576,7 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
         rq: as.rq,
         cvVo2Pct: as.cvVo2Pct
       };
-    });
+    }), _oldStepsAuto);
     saveAndRender();
   });
 
@@ -2063,8 +2221,14 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
       step.endTime = tr.querySelector(".s-end").value;
       step.intensity = numOrNull(tr.querySelector(".s-int").value);
       const lacEl = tr.querySelector(".s-lac");
-      if (lacEl) step.lactate = numOrNull(lacEl.value);
-      step.hr = numOrNull(tr.querySelector(".s-hr").value);
+      if (lacEl) {
+        const nextLac = numOrNull(lacEl.value);
+        step.lactateCleared = (nextLac === null && step.lactate !== null);
+        step.lactate = nextLac;
+      }
+      const nextHr = numOrNull(tr.querySelector(".s-hr").value);
+      step.hrCleared = (nextHr === null && step.hr !== null);
+      step.hr = nextHr;
       const incEl = tr.querySelector(".s-inc");
       if (incEl) step.inclineOrWkg = numOrNull(incEl.value);
       else if (!isCycling && !isPureMax) step.inclineOrWkg = test.fixedInclinePct ?? 0;
@@ -2105,6 +2269,25 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
 
     tr.querySelector(".s-end")?.addEventListener("change", () => { step.timeEnteredByUser = Boolean(String(tr.querySelector(".s-end").value || "").trim()); syncRow(true); });
     tr.querySelectorAll("input:not(.s-end)").forEach((inp) => inp.addEventListener("change", () => syncRow(false)));
+
+    tr.querySelector(".s-lac")?.addEventListener("input", (e) => {
+      const v = numOrNull(e.target.value);
+      step.lactateCleared = (v === null && step.lactate !== null);
+      step.lactate = v;
+      queueQuietLiveSave();
+    });
+    tr.querySelector(".s-int")?.addEventListener("input", (e) => {
+      const v = numOrNull(e.target.value);
+      step.intensity = v;
+      if (isCycling && v && sm.weightKg) step.inclineOrWkg = +(v / sm.weightKg).toFixed(2);
+      queueQuietLiveSave();
+    });
+    tr.querySelector(".s-hr")?.addEventListener("input", (e) => {
+      const v = numOrNull(e.target.value);
+      step.hrCleared = (v === null && step.hr !== null);
+      step.hr = v;
+      queueQuietLiveSave();
+    });
 
     tr.querySelector(".s-fetch")?.addEventListener("click", () => {
       syncRow(false);
@@ -2185,6 +2368,23 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
     };
     saveAndRender();
   };
+  ["mxLac", "mxLacTop", "mxLacCombined"].forEach((id) => {
+    document.getElementById(id)?.addEventListener("input", (e) => {
+      if (!test.maxData) test.maxData = {};
+      test.maxData.lactate = numOrNull(e.target.value);
+      queueQuietLiveSave();
+    });
+  });
+  ["cmpWeight", "cmpHeight", "cmpMeasHr", "cmpBorg", "cmpNotes"].forEach((id) => {
+    document.getElementById(id)?.addEventListener("input", (e) => {
+      if (id === "cmpWeight") test.sessionMetrics.weightKg = numOrNull(e.target.value);
+      else if (id === "cmpHeight") test.sessionMetrics.heightCm = numOrNull(e.target.value);
+      else if (id === "cmpMeasHr") test.sessionMetrics.measuredMaxHr = numOrNull(e.target.value);
+      else if (id === "cmpBorg") test.sessionMetrics.borgPeak = numOrNull(e.target.value);
+      else if (id === "cmpNotes") test.notes = e.target.value;
+      queueQuietLiveSave();
+    });
+  });
   ["mxInt", "mxLac", "mxLacTop", "mxLacCombined", "mxHr", "mxR1", "mxR2", "mxVo2", "mxVe"].forEach((id) => {
     document.getElementById(id)?.addEventListener("change", syncMax);
   });

@@ -135,6 +135,7 @@ export function installGlobalFocusGuard() {
       const activeRoot = findManagedContainer(active);
       if (!activeRoot || !isFocusableField(active)) return;
 
+      if (e.target?.closest?.(".equip-combo-wrap, .tester-combo-wrap, .thub-tester-dd-wrap, .lt-visual-chart-wrap")) return;
       const clickedCtrl = e.target?.closest?.("input, select, textarea, button, label");
       if (!clickedCtrl || clickedCtrl === active) return;
 

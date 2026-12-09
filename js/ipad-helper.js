@@ -967,15 +967,28 @@ ${buildFirestoreLiveCaptureRuleSnippet(hostAuthExpr)}
             <strong>Sikkerhed &amp; Lukning:</strong> Sessionen er låst til <em>${esc(skeleton.title)}</em>. Når du eller iPad'en trykker <strong>Afslut &amp; Lås</strong>, afbrydes netværksforbindelsen helt på begge enheder.
           </div>
 
-          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;border-top:1px solid #e2e8f0;padding-top:12px;">
-            <button type="button" id="forceWipeIpadBtn" class="btn btn-danger btn-xs" title="Sletter midlertidige skydata OG tvinger iPad'en til at slette sin lokale backup">
-              🗑️ Tving sletning (Sky + iPad)
+          <div class="ipad-qr-footer-bar">
+            <button type="button" id="toggleForceWipeDrawerBtn" class="ipad-wipe-trigger-link" title="Åbn mulighed for central tvungen sletning af både Sky og lokal iPad-backup">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
+              <span>Tving sletning…</span>
             </button>
+
             <div class="btn-group">
               <button type="button" id="lockIpadSessionBtn" class="btn btn-secondary btn-sm" title="Lukker for redigering på iPad, afbryder lytning og rydder skyen">
                 🔒 Afslut &amp; Lås iPad
               </button>
               <button type="button" id="keepOpenCloseModalBtn" class="btn btn-primary btn-sm">Fortsæt i baggrunden</button>
+            </div>
+          </div>
+
+          <div id="forceWipeConfirmCard" class="ipad-wipe-confirm-card hidden">
+            <div class="ipad-wipe-confirm-text">
+              <strong>⚠️ Central fjernsletning (Kill-Switch)</strong>
+              <span>Fjerner straks det midlertidige dokument i skyen <em>og</em> sletter den lokale sikkerhedskopi på iPad'en.</span>
+            </div>
+            <div class="btn-group" style="justify-content:flex-end;">
+              <button type="button" id="cancelForceWipeBtn" class="btn btn-ghost btn-xs">Annullér</button>
+              <button type="button" id="forceWipeIpadBtn" class="btn btn-danger btn-xs" style="font-weight:800;">🗑️ Bekræft sletning (Sky + iPad)</button>
             </div>
           </div>
         </div>
@@ -1036,8 +1049,14 @@ ${buildFirestoreLiveCaptureRuleSnippet(hostAuthExpr)}
       }
     });
 
+    modal.querySelector("#toggleForceWipeDrawerBtn")?.addEventListener("click", () => {
+      modal.querySelector("#forceWipeConfirmCard")?.classList.toggle("hidden");
+    });
+    modal.querySelector("#cancelForceWipeBtn")?.addEventListener("click", () => {
+      modal.querySelector("#forceWipeConfirmCard")?.classList.add("hidden");
+    });
+
     modal.querySelector("#forceWipeIpadBtn")?.addEventListener("click", async () => {
-      if (!confirm("Tving sletning af denne iPad-session? Dette fjerner alle midlertidige skydata OG sletter automatisk den lokale backup på iPad'en.")) return;
       try {
         const ref = sdk.doc(db, LIVE_COLLECTION, sessionId);
         await sdk.setDoc(ref, {

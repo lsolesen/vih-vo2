@@ -1,5 +1,7 @@
-// js/views/tests-hub-view.js — Simple, fast Recent Tests list: Search by name + Filter by tester + Newest tests on top
+// js/views/tests-hub-view.js — Simple, fast Recent Tests list: Search by name + Filter by tester + Inline Assign Tester when missing + Newest tests on top
 import { parseAthleteTags, isArchivedAthlete, findProtocolMeta } from "../storage.js";
+
+let openAssignTesterKey = null; // `${athleteId}__${testId}`
 
 function esc(s) {
   return String(s ?? "")
@@ -19,6 +21,7 @@ export function renderTestsHubPage({
   state,
   filters = {},
   onFilterChange,
+  onAssignTesterToTest,
   onOpenTestAtSubTab,
   onCloseTestsHub
 }) {
@@ -63,7 +66,7 @@ export function renderTestsHubPage({
     }
   }
 
-  // Sort strictly newest test first (by test date DESC, then updatedAt DESC)
+  // Sort strictly newest test first
   allEntries.sort((a, b) => {
     if (a.date && b.date && a.date !== b.date) return b.date.localeCompare(a.date);
     if (a.date && !b.date) return -1;
@@ -97,6 +100,29 @@ export function renderTestsHubPage({
     ? filtered.map((e) => {
         const isCyc = e.modality === "cycling";
         const ic = isCyc ? "🚴" : "🏃";
+        const rowKey = `${e.athleteId}__${e.testId}`;
+        const isAssignOpen = openAssignTesterKey === rowKey;
+
+        const testerColHtml = e.tester
+          ? `<span class="badge badge-neutral">👤 ${esc(e.tester)}</span>`
+          : `
+            <div class="thub-tester-dd-wrap" data-tkey="${esc(rowKey)}">
+              <button type="button" class="thub-add-tester-btn" data-tkey="${esc(rowKey)}" title="Tilknyt tester direkte">
+                + Tilføj tester ▾
+              </button>
+              <div class="thub-tester-popover ${isAssignOpen ? "" : "hidden"}">
+                ${knownTesters.map((tName) => `
+                  <button type="button" class="tester-combo-option thub-assign-tester-opt" data-uid="${esc(e.athleteId)}" data-tid="${esc(e.testId)}" data-tname="${esc(tName)}">
+                    <span>👤 ${esc(tName)}</span>
+                  </button>
+                `).join("")}
+                <div class="thub-new-tester-row">
+                  <input type="text" class="compact-input thub-new-tester-inp" data-uid="${esc(e.athleteId)}" data-tid="${esc(e.testId)}" placeholder="Ny tester..." />
+                  <button type="button" class="btn btn-primary btn-xs thub-save-new-tester-btn" data-uid="${esc(e.athleteId)}" data-tid="${esc(e.testId)}">Gem</button>
+                </div>
+              </div>
+            </div>`;
+
         return `
           <div class="tests-hub-row tests-hub-row-simple">
             <div class="thub-col-date mono">
@@ -117,14 +143,12 @@ export function renderTestsHubPage({
             </div>
 
             <div class="thub-col-tester">
-              ${e.tester
-                ? `<span class="badge badge-neutral">👤 ${esc(e.tester)}</span>`
-                : `<span class="help-text">Ingen tester</span>`}
+              ${testerColHtml}
             </div>
 
             <div class="thub-col-actions">
               <button type="button" class="btn btn-secondary btn-xs thub-go-btn" data-uid="${e.athleteId}" data-tid="${e.testId}" data-sub="data">Åbn test</button>
-              <button type="button" class="btn btn-ghost btn-xs thub-go-btn" data-uid="${e.athleteId}" data-tid="${e.testId}" data-sub="overview">Feedbackark</button>
+              <button type="button" class="btn btn-ghost btn-xs thub-go-btn" data-uid="${e.athleteId}" data-tid="${e.testId}" data-sub="overview">Testrapport</button>
             </div>
           </div>`;
       }).join("")
@@ -167,6 +191,75 @@ export function renderTestsHubPage({
     </div>
   `;
 
+  if (!window.__vo2TestsHubDocClickBound) {
+    window.__vo2TestsHubDocClickBound = true;
+    document.addEventListener("click", (ev) => {
+      if (!openAssignTesterKey) return;
+      if (ev.target?.closest?.(".thub-tester-dd-wrap")) return;
+      openAssignTesterKey = null;
+      document.querySelectorAll(".thub-tester-popover").forEach((p) => p.classList.add("hidden"));
+    });
+  }
+
+  container.querySelectorAll(".thub-add-tester-btn").forEach((btn) => {
+    btn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      const key = btn.dataset.tkey;
+      const wrap = btn.closest(".thub-tester-dd-wrap");
+      const pop = wrap?.querySelector(".thub-tester-popover");
+      const willOpen = openAssignTesterKey !== key || pop?.classList.contains("hidden");
+      document.querySelectorAll(".thub-tester-popover").forEach((p) => p.classList.add("hidden"));
+      if (willOpen && pop) {
+        openAssignTesterKey = key;
+        pop.classList.remove("hidden");
+        setTimeout(() => pop.querySelector(".thub-new-tester-inp")?.focus(), 20);
+      } else {
+        openAssignTesterKey = null;
+      }
+    });
+  });
+
+  container.querySelectorAll(".thub-assign-tester-opt").forEach((opt) => {
+    opt.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      openAssignTesterKey = null;
+      if (onAssignTesterToTest) {
+        onAssignTesterToTest(opt.dataset.uid, opt.dataset.tid, opt.dataset.tname);
+      }
+    });
+  });
+
+  container.querySelectorAll(".thub-save-new-tester-btn").forEach((btn) => {
+    btn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      const wrap = btn.closest(".thub-new-tester-row");
+      const inp = wrap?.querySelector(".thub-new-tester-inp");
+      const val = String(inp?.value || "").trim();
+      if (!val) return;
+      openAssignTesterKey = null;
+      if (onAssignTesterToTest) {
+        onAssignTesterToTest(btn.dataset.uid, btn.dataset.tid, val);
+      }
+    });
+  });
+
+  container.querySelectorAll(".thub-new-tester-inp").forEach((inp) => {
+    inp.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter") {
+        ev.preventDefault();
+        const val = String(inp.value || "").trim();
+        if (!val) return;
+        openAssignTesterKey = null;
+        if (onAssignTesterToTest) {
+          onAssignTesterToTest(inp.dataset.uid, inp.dataset.tid, val);
+        }
+      } else if (ev.key === "Escape") {
+        openAssignTesterKey = null;
+        inp.closest(".thub-tester-popover")?.classList.add("hidden");
+      }
+    });
+  });
+
   const emitFilter = (patch, caretPos = null) => {
     if (onFilterChange) onFilterChange({ ...filters, ...patch }, caretPos);
   };
@@ -186,12 +279,14 @@ export function renderTestsHubPage({
 
   container.querySelectorAll(".thub-tester-chip").forEach((chip) => {
     chip.addEventListener("click", () => {
+      openAssignTesterKey = null;
       emitFilter({ tester: chip.dataset.tester });
     });
   });
 
   container.querySelectorAll(".thub-go-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
+      openAssignTesterKey = null;
       if (onOpenTestAtSubTab) {
         onOpenTestAtSubTab(btn.dataset.uid, btn.dataset.tid, btn.dataset.sub || "data");
       }

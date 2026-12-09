@@ -713,31 +713,104 @@ export function loadState() {
   }
 }
 
+function compactInnocorForLocal(inn, maxRows = 1200) {
+  if (!inn) return null;
+  if (maxRows <= 0) {
+    return {
+      fileName: inn.fileName || "",
+      seriesLength: inn.seriesLength || (Array.isArray(inn.series) ? inn.series.length : 0),
+      hasHrColumn: Boolean(inn.hasHrColumn),
+      meta: inn.meta || {},
+      series: []
+    };
+  }
+  const rN = (v, d = 3) => (typeof v === "number" && Number.isFinite(v) ? +v.toFixed(d) : null);
+  const rawSeries = Array.isArray(inn.series) ? inn.series.slice(0, maxRows) : [];
+  return {
+    fileName: inn.fileName || "",
+    seriesLength: inn.seriesLength || rawSeries.length,
+    hasHrColumn: Boolean(inn.hasHrColumn),
+    meta: inn.meta || {},
+    series: rawSeries.map((pt, idx) => {
+      const row = {
+        seqRow: pt.seqRow ?? idx + 1,
+        sec: typeof pt.sec === "number" ? pt.sec : null,
+        mmss: pt.mmss || (pt.time ? String(pt.time).slice(-5) : ""),
+        time: pt.time || pt.mmss || "",
+        vo2Lmin: rN(pt.vo2Lmin, 3),
+        vco2Lmin: rN(pt.vco2Lmin, 3),
+        veLmin: rN(pt.veLmin, 1),
+        rq: rN(pt.rq, 2),
+        hr: typeof pt.hr === "number" && Number.isFinite(pt.hr) ? Math.round(pt.hr) : null,
+        rf: rN(pt.rf, 1)
+      };
+      if (typeof pt.veVo2 === "number" && Number.isFinite(pt.veVo2)) row.veVo2 = rN(pt.veVo2, 1);
+      if (typeof pt.veVco2 === "number" && Number.isFinite(pt.veVco2)) row.veVco2 = rN(pt.veVco2, 1);
+      if (pt.load !== null && pt.load !== undefined && pt.load !== "") row.load = pt.load;
+      return row;
+    })
+  };
+}
+
+function buildCompactLocalState(state, maxRows = 1200, trashMaxRows = 120) {
+  return {
+    ...state,
+    athletes: (state.athletes || []).map((a) => ({
+      ...a,
+      tests: (a.tests || []).map((t) => ({
+        ...t,
+        innocor: compactInnocorForLocal(t.innocor, maxRows),
+        maxPhase: t.maxPhase
+          ? { ...t.maxPhase, innocor: compactInnocorForLocal(t.maxPhase.innocor, maxRows) }
+          : null
+      }))
+    })),
+    trash: state.trash
+      ? {
+          athletes: (state.trash.athletes || []).slice(0, 25).map((tr) => ({
+            ...tr,
+            athlete: tr.athlete
+              ? {
+                  ...tr.athlete,
+                  tests: (tr.athlete.tests || []).map((t) => ({
+                    ...t,
+                    innocor: compactInnocorForLocal(t.innocor, trashMaxRows),
+                    maxPhase: t.maxPhase ? { ...t.maxPhase, innocor: compactInnocorForLocal(t.maxPhase.innocor, trashMaxRows) } : null
+                  }))
+                }
+              : null
+          })),
+          tests: (state.trash.tests || []).slice(0, 40).map((tr) => ({
+            ...tr,
+            test: tr.test
+              ? {
+                  ...tr.test,
+                  innocor: compactInnocorForLocal(tr.test.innocor, trashMaxRows),
+                  maxPhase: tr.test.maxPhase ? { ...tr.test.maxPhase, innocor: compactInnocorForLocal(tr.test.maxPhase.innocor, trashMaxRows) } : null
+                }
+              : null
+          }))
+        }
+      : { athletes: [], tests: [] }
+  };
+}
+
 export function saveState(state) {
   try {
-    const compact = {
-      ...state,
-      athletes: state.athletes.map((a) => ({
-        ...a,
-        tests: (a.tests || []).map((t) => ({
-          ...t,
-          innocor: t.innocor
-            ? {
-                fileName: t.innocor.fileName,
-                seriesLength: t.innocor.seriesLength,
-                hasHrColumn: t.innocor.hasHrColumn,
-                meta: t.innocor.meta,
-                // Store up to 1500 rows (>4 hours of 10-sec Innocor measurements) so full test series is always kept!
-                series: Array.isArray(t.innocor.series) ? t.innocor.series.slice(0, 1500) : []
-              }
-            : null
-        }))
-      }))
-    };
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(compact));
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(buildCompactLocalState(state, 1200, 120)));
     return true;
-  } catch (err) {
-    console.warn("Kunne ikke gemme i localStorage (muligvis fuldt):", err);
+  } catch (err1) {
+    console.warn("localStorage tæt på 5MB grænse — komprimerer rå tidsserier så laktat & trindata altid gemmes:", err1);
+  }
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(buildCompactLocalState(state, 450, 0)));
+    return true;
+  } catch {}
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(buildCompactLocalState(state, 0, 0)));
+    return true;
+  } catch (errFinal) {
+    console.error("Kritisk localStorage fejl:", errFinal);
     return false;
   }
 }

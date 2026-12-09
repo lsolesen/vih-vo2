@@ -1,5 +1,5 @@
 // sw.js — Sikker PWA Service Worker til VO2 & Laktat Test-Lab
-const CACHE_NAME = "vo2-test-lab-v83";
+const CACHE_NAME = "vo2-test-lab-v87";
 const PRECACHE_ASSETS = [
   "./",
   "./index.html",
