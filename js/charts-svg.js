@@ -527,39 +527,130 @@ export function buildTaylorTrafficLightsHtml(taylorCriteria, { compact = false, 
 
 
 export function svgFatChoAreaChart(steps, unit, { width = 540, height = 240 } = {}) {
-  const valid = (steps || []).filter((s) => !s.isIncomplete && (Number.isFinite(Number(s.intensity)) || Number.isFinite(Number(s.inclineOrWkg))) && typeof s.metrics?.choKcalMin === "number");
+  const valid = (steps || []).filter(
+    (s) =>
+      !s.isIncomplete &&
+      (Number.isFinite(Number(s.intensity)) || Number.isFinite(Number(s.inclineOrWkg))) &&
+      typeof s.metrics?.choKcalMin === "number" &&
+      typeof s.metrics?.fatKcalMin === "number"
+  );
   if (valid.length < 2) return `<p class="help-text">Kræver VO2 &amp; RQ på mindst 2 trin for fedt/kulhydrat-graf.</p>`;
 
-  const padL = 40, padR = 18, padT = 18, padB = 38;
+  const padL = 40, padR = 18, padT = 24, padB = 38;
   const pw = width - padL - padR, ph = height - padT - padB;
   const axis = resolveStepAxisPositions(valid, unit, padL, pw);
 
-  const maxKcal = Math.ceil(Math.max(20, ...valid.map((s) => Math.max(s.metrics.choKcalMin || 0, s.metrics.fatKcalMin || 0, s.metrics.kcalMin || 0))) * 1.1);
-  const yPos = (v) => padT + ph - (v / maxKcal) * ph;
+  const totals = valid.map((s) => (s.metrics.fatKcalMin || 0) + (s.metrics.choKcalMin || 0));
+  const maxKcal = Math.ceil(Math.max(16, ...totals) * 1.15);
+  const yPos = (v) => padT + ph - (Math.max(0, v) / maxKcal) * ph;
 
   const grid = [0, 0.25, 0.5, 0.75, 1].map((f) => {
     const yy = padT + ph - f * ph;
     return `
       <line x1="${padL}" y1="${yy.toFixed(1)}" x2="${width - padR}" y2="${yy.toFixed(1)}" stroke="#e2e8f0" />
-      <text x="${padL - 5}" y="${(yy + 3).toFixed(1)}" text-anchor="end" font-size="9" fill="#475569">${(f * maxKcal).toFixed(0)}</text>
+      <text x="${padL - 5}" y="${(yy + 3).toFixed(1)}" text-anchor="end" font-size="9" fill="#475569">${Math.round(f * maxKcal)}</text>
     `;
   }).join("");
 
-  const choPts = valid.map((s, idx) => `${axis.xAtIdx(idx).toFixed(1)},${yPos(s.metrics.choKcalMin).toFixed(1)}`);
-  const fatPts = valid.map((s, idx) => `${axis.xAtIdx(idx).toFixed(1)},${yPos(s.metrics.fatKcalMin).toFixed(1)}`);
+  // Bottom layer: 0 -> Fat (kcal/min)
+  const fatTopPts = valid.map((s, idx) => `${axis.xAtIdx(idx).toFixed(1)},${yPos(s.metrics.fatKcalMin || 0).toFixed(1)}`);
+  // Top stacked layer: Fat -> Fat + CHO (Total kcal/min)
+  const totalTopPts = valid.map((s, idx) => `${axis.xAtIdx(idx).toFixed(1)},${yPos(totals[idx]).toFixed(1)}`);
+  const fatTopReversed = [...fatTopPts].reverse();
 
   const baseL = `${axis.xAtIdx(0).toFixed(1)},${(padT + ph).toFixed(1)}`;
   const baseR = `${axis.xAtIdx(valid.length - 1).toFixed(1)},${(padT + ph).toFixed(1)}`;
+
+  // 1) Detect FatMax marker (only when meaningful: peak fat >= 1.5 kcal/min ~ 0.16 g/min, and NOT already steeply past FatMax at step 1 with RQ >= 0.90)
+  let fatMaxIdx = 0;
+  for (let i = 1; i < valid.length; i++) {
+    if ((valid[i].metrics.fatKcalMin || 0) > (valid[fatMaxIdx].metrics.fatKcalMin || 0)) {
+      fatMaxIdx = i;
+    }
+  }
+  const fmStep = valid[fatMaxIdx];
+  const fmFatKcal = fmStep?.metrics?.fatKcalMin || 0;
+  const fmFatG = fmStep?.metrics?.fatGMin ?? (fmFatKcal / 9.4);
+  const startedAlreadyAboveFatMax =
+    fatMaxIdx === 0 &&
+    valid.length >= 2 &&
+    (valid[1].metrics.fatKcalMin || 0) < fmFatKcal &&
+    (valid[0].metrics.rq ?? 0) >= 0.89;
+
+  let fatMaxSvg = "";
+  let fatMaxX = null;
+  if (fmFatKcal >= 1.5 && !startedAlreadyAboveFatMax) {
+    const fx = axis.xAtIdx(fatMaxIdx);
+    const fy = yPos(fmFatKcal);
+    fatMaxX = fx;
+    const fmIntTxt = Number.isFinite(Number(fmStep.intensity))
+      ? `${Number(fmStep.intensity).toFixed(unit === "km/t" ? 1 : 0)} ${unit}`
+      : "";
+    const pillLbl = `FatMax ${fmIntTxt ? `${fmIntTxt} ` : ""}(${fmFatG.toFixed(2)} g/m)`;
+    const pwEst = Math.max(76, pillLbl.length * 4.9 + 10);
+    const px = Math.max(padL + 2, Math.min(width - padR - pwEst - 2, fx - pwEst / 2));
+    fatMaxSvg = `
+      <line x1="${fx.toFixed(1)}" y1="${(padT + 14).toFixed(1)}" x2="${fx.toFixed(1)}" y2="${(padT + ph).toFixed(1)}" stroke="#1d4ed8" stroke-width="1.3" stroke-dasharray="3 2" stroke-opacity="0.8" />
+      <circle cx="${fx.toFixed(1)}" cy="${fy.toFixed(1)}" r="4.2" fill="#ffffff" stroke="#1d4ed8" stroke-width="2.2" />
+      <rect x="${px.toFixed(1)}" y="${(padT - 1).toFixed(1)}" width="${pwEst.toFixed(1)}" height="14.5" rx="4" fill="#eff6ff" stroke="#93c5fd" stroke-width="1" />
+      <text x="${(px + pwEst / 2).toFixed(1)}" y="${(padT + 9.5).toFixed(1)}" text-anchor="middle" font-size="8.2" font-weight="800" fill="#1e40af">${pillLbl}</text>
+    `;
+  }
+
+  // 2) Detect Crossover Point (where CHO kcal/min overtakes Fat kcal/min, i.e. 50% Fat / 50% CHO!)
+  // Only shown if step 0 starts with Fat >= CHO and a later step crosses to CHO > Fat!
+  let crossoverSvg = "";
+  for (let i = 0; i < valid.length - 1; i++) {
+    const d0 = (valid[i].metrics.fatKcalMin || 0) - (valid[i].metrics.choKcalMin || 0);
+    const d1 = (valid[i + 1].metrics.fatKcalMin || 0) - (valid[i + 1].metrics.choKcalMin || 0);
+    if (d0 >= 0 && d1 < 0) {
+      const frac = d0 / Math.max(1e-6, d0 - d1);
+      const x0 = axis.xAtIdx(i), x1 = axis.xAtIdx(i + 1);
+      const cx = x0 + frac * (x1 - x0);
+      const fatAtCross = (valid[i].metrics.fatKcalMin || 0) + frac * ((valid[i + 1].metrics.fatKcalMin || 0) - (valid[i].metrics.fatKcalMin || 0));
+      const cy = yPos(fatAtCross); // Exactly 50% of total height at the crossover point!
+      const i0 = Number(valid[i].intensity), i1 = Number(valid[i + 1].intensity);
+      const crossInt = Number.isFinite(i0) && Number.isFinite(i1) ? i0 + frac * (i1 - i0) : null;
+      const crossLbl = crossInt !== null
+        ? `Crossover ${crossInt.toFixed(unit === "km/t" ? 1 : 0)} ${unit}`
+        : "Crossover 50/50";
+      const cwEst = Math.max(72, crossLbl.length * 5.0 + 10);
+      let cpx = Math.max(padL + 2, Math.min(width - padR - cwEst - 2, cx - cwEst / 2));
+      // Stagger label vertically if close to FatMax pill so pills never collide!
+      const collideY = fatMaxX !== null && Math.abs(cx - fatMaxX) < 88 ? 16 : 0;
+      crossoverSvg = `
+        <line x1="${cx.toFixed(1)}" y1="${(padT + 14 + collideY).toFixed(1)}" x2="${cx.toFixed(1)}" y2="${(padT + ph).toFixed(1)}" stroke="#7c2d12" stroke-width="1.3" stroke-dasharray="2 2" stroke-opacity="0.75" />
+        <circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="4.2" fill="#fbbf24" stroke="#92400e" stroke-width="2" />
+        <rect x="${cpx.toFixed(1)}" y="${(padT - 1 + collideY).toFixed(1)}" width="${cwEst.toFixed(1)}" height="14.5" rx="4" fill="#fffbeb" stroke="#fcd34d" stroke-width="1" />
+        <text x="${(cpx + cwEst / 2).toFixed(1)}" y="${(padT + 9.5 + collideY).toFixed(1)}" text-anchor="middle" font-size="8.2" font-weight="800" fill="#92400e">${crossLbl}</text>
+      `;
+      break;
+    }
+  }
+
+  const dots = valid.map((s, idx) => {
+    const xx = axis.xAtIdx(idx).toFixed(1);
+    return `
+      <circle cx="${xx}" cy="${yPos(totals[idx]).toFixed(1)}" r="2.8" fill="#b91c1c" />
+      <circle cx="${xx}" cy="${yPos(s.metrics.fatKcalMin || 0).toFixed(1)}" r="2.8" fill="#1d4ed8" />
+    `;
+  }).join("");
 
   const xTicks = axis.tickLabels.map((t) => `<text x="${t.x.toFixed(1)}" y="${height - 14}" text-anchor="middle" font-size="9" fill="#475569">${t.label}</text>`).join("");
 
   return `
     <svg viewBox="0 0 ${width} ${height}" class="svg-chart">
       ${grid}
-      <polygon points="${baseL} ${choPts.join(" ")} ${baseR}" fill="#dc2626" fill-opacity="0.22" />
-      <polyline fill="none" stroke="#b91c1c" stroke-width="2.2" points="${choPts.join(" ")}" />
-      <polygon points="${baseL} ${fatPts.join(" ")} ${baseR}" fill="#2563eb" fill-opacity="0.26" />
-      <polyline fill="none" stroke="#2563eb" stroke-width="2.2" points="${fatPts.join(" ")}" />
+      <!-- Bottom area: Fedt (0 -> Fat kcal/min) -->
+      <polygon points="${baseL} ${fatTopPts.join(" ")} ${baseR}" fill="#2563eb" fill-opacity="0.30" />
+      <!-- Top stacked area: CHO (Fat -> Fat + CHO = Total kcal/min) -->
+      <polygon points="${fatTopPts[0]} ${totalTopPts.join(" ")} ${fatTopReversed.join(" ")}" fill="#dc2626" fill-opacity="0.26" />
+
+      <polyline fill="none" stroke="#2563eb" stroke-width="2.1" points="${fatTopPts.join(" ")}" />
+      <polyline fill="none" stroke="#b91c1c" stroke-width="2.2" points="${totalTopPts.join(" ")}" />
+      ${dots}
+      ${fatMaxSvg}
+      ${crossoverSvg}
       <line x1="${padL}" y1="${padT + ph}" x2="${width - padR}" y2="${padT + ph}" stroke="#64748b" />
       ${xTicks}
       <text x="${padL + pw / 2}" y="${height - 2}" text-anchor="middle" font-size="9" font-weight="600" fill="#64748b">${axis.axisTitle}</text>

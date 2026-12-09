@@ -247,6 +247,7 @@ let wizardState = {
   rampFlatMinutes: 2,
   rampFirstJumpPct: 2.0,
   rampInclineStep: 1.0,
+  showCalcTool: false,
   telemetry: null
 };
 
@@ -617,7 +618,7 @@ function renderUsersViewNow(caretPos = null) {
       } else {
         const freshId = `ath_${Date.now()}`;
         createdFreshId = freshId;
-        const freshTest = createTestOption("running", "run_submax_to_max", 1, { weightKg: 75, heightCm: 178, estMaxHr: 193 }, null, state.labSettings);
+        const freshTest = createTestOption("running", "run_submax_to_max", 1, { weightKg: null, heightCm: null }, null, state.labSettings);
         state.athletes = [{ id: freshId, updatedAt: Date.now(), profile: { name: "Ny udøver", dob: "", sex: "Mand", category: "", groupTag: "" }, tests: [freshTest] }];
         state.activeAthleteId = freshId;
         state.activeTestId = freshTest.id;
@@ -892,6 +893,7 @@ function openNewTestModal() {
   const choices = PROTOCOLS_BY_MODALITY[modalModality] || [];
   modalSelectedTplKey = choices[0]?.key || "run_submax_to_max";
 
+  wizardState.showCalcTool = false;
   wizardState.knownLt2Kmh = null;
   const prevRun = [...(ath?.tests || [])].reverse().find((t) => t.modality === "running");
   if (prevRun) {
@@ -962,6 +964,35 @@ function recalcWizardDefaultsFromFitness(ignoreKnownLt2 = false) {
   wizardState.telemetry = rec;
 }
 
+function getProtocolVisualMeta(p) {
+  if (p.protocolType === "combined_submax_max") {
+    return {
+      tag: "Kombineret",
+      tagCls: "proto-tag-combined",
+      svg: `<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M2 19h4v-4h4v-4h3"/><path d="M14 17l7-11"/><path d="M17 6h4v4"/></svg>`
+    };
+  }
+  if (p.protocolType === "vo2_max") {
+    return {
+      tag: p.key === "cycle_5min_allout" ? "All-Out" : "Rampe",
+      tagCls: "proto-tag-ramp",
+      svg: `<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 19L20 6"/><path d="M15 6h5v5"/><path d="M3 19h18"/></svg>`
+    };
+  }
+  if (p.protocolType === "submax_vo2") {
+    return {
+      tag: "Submax trappe",
+      tagCls: "proto-tag-submax",
+      svg: `<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M3 19h5v-4h5v-4h5"/><line x1="20" y1="6" x2="20" y2="19" stroke-dasharray="2.5 2.5"/></svg>`
+    };
+  }
+  return {
+    tag: "Trappe → Max",
+    tagCls: "proto-tag-stepmax",
+    svg: `<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M3 19h4v-3.5h4V12h4V8.5h4V5"/><circle cx="19" cy="5" r="1.6" fill="currentColor"/></svg>`
+  };
+}
+
 function renderNewTestModalContent() {
   document.getElementById("modalModRunningBtn")?.classList.toggle("active", modalModality === "running");
   document.getElementById("modalModCyclingBtn")?.classList.toggle("active", modalModality === "cycling");
@@ -974,15 +1005,20 @@ function renderNewTestModalContent() {
 
   const box = document.getElementById("modalProtocolChoices");
   if (!box) return;
+  box.className = "protocol-choice-grid protocol-choice-grid-2x2 mt-4";
   box.innerHTML = choices.map((p) => {
     const isSel = p.key === modalSelectedTplKey;
+    const vis = getProtocolVisualMeta(p);
     return `
-      <button type="button" class="protocol-choice-btn" data-tpl="${p.key}" style="${isSel ? "border-color:#0f5c8a;background:#e6f2fa;box-shadow:0 0 0 2px rgba(15,92,138,0.18);" : ""}">
-        <div class="flex-between" style="width:100%;">
-          <strong>${esc(p.label)}</strong>
-          <span class="badge ${p.isMaxTest ? "badge-success" : "badge-warning"}">${p.isMaxTest ? "Maxtest" : "Submax"}</span>
+      <button type="button" class="protocol-choice-btn ${isSel ? "is-selected" : ""}" data-tpl="${p.key}">
+        <div class="proto-card-top">
+          <span class="proto-icon-box ${vis.tagCls}" aria-hidden="true">${vis.svg}</span>
+          <div class="proto-title-wrap">
+            <strong class="proto-card-title">${esc(p.label)}</strong>
+          </div>
+          <span class="proto-type-pill ${vis.tagCls}">${esc(vis.tag)}</span>
         </div>
-        <span class="help-text">${esc(p.desc)}</span>
+        <span class="proto-card-desc">${esc(p.desc)}</span>
       </button>`;
   }).join("");
 
@@ -1006,24 +1042,28 @@ function renderWizardInputs() {
   const isRamp = modalSelectedTplKey === "run_vo2_ramp";
   const is5MinAllOut = modalSelectedTplKey === "cycle_5min_allout";
   const isCombined = modalSelectedTplKey === "run_combined" || modalSelectedTplKey === "cycle_combined";
+  const showCalc = Boolean(wizardState.showCalcTool);
   const unit = isRunning ? "km/t" : "W";
   const d = Number(wizardState.raceDistKm) || 5;
 
   const timingNote = isRunning
     ? (!isRamp ? `Trintid: ${wizardState.stepDurationMin} min · Laktatpause: ${wizardState.lactateSampleSec} sek` : "Kontinuerlig 1-minuts hældningsrampe")
-    : (!is5MinAllOut ? `Trintid: ${wizardState.stepDurationMin} min · Laktat tages uden pause på cyklen` : "5 min maksimal All-Out + Peak Power");
+    : (!is5MinAllOut ? `Trintid: ${wizardState.stepDurationMin} min · Laktat uden pause` : "5 min maksimal All-Out + Peak Power");
 
   area.innerHTML = `
     <div class="sw-top-row">
-      <div class="sw-title"><span>⚡ 3. Hastigheds- &amp; Protokol-Wizard</span></div>
-      <span class="help-text" style="color:#cbd5e1;">${timingNote}</span>
+      <div class="sw-title">
+        <span>⚡ 3. Trin- &amp; Protokolopsætning</span>
+        <span class="help-text" style="color:#94a3b8;font-weight:500;margin-left:6px;">${timingNote}</span>
+      </div>
+      <button type="button" id="wizToggleCalcBtn" class="sw-calc-toggle-btn ${showCalc ? "active" : ""}" title="Åbn/luk udregner til startfart eller watt ud fra løbetid / niveau">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="2" width="16" height="20" rx="2"/><line x1="8" y1="6" x2="16" y2="6"/><line x1="8" y1="10" x2="8.01" y2="10"/><line x1="12" y1="10" x2="12.01" y2="10"/><line x1="16" y1="10" x2="16.01" y2="10"/><line x1="8" y1="14" x2="8.01" y2="14"/><line x1="12" y1="14" x2="12.01" y2="14"/><line x1="16" y1="14" x2="16.01" y2="14"/><line x1="8" y1="18" x2="12" y2="18"/><line x1="16" y1="18" x2="16.01" y2="18"/></svg>
+        <span>${showCalc ? "Skjul hastighedsudregner" : "Hastighedsudregner"}</span>
+      </button>
     </div>
+
     <div class="sw-fieldsets-stack">
       <fieldset class="sw-fieldset">
-        <legend class="sw-fieldset-legend">
-          <span>1. ${isCombined ? "Del 1 Submax + Del 2 Max-opsætning" : "Trin &amp; tider"}</span>
-          <span style="font-size:10.5px;font-weight:600;color:#94a3b8;">${!isRunning ? "🚴 Ingen laktatpauser (kontinuerlig kørsel)" : ""}</span>
-        </legend>
         <div class="sw-controls-grid">
           <div class="sw-field">
             <label for="wizStartInt">${isRamp ? `Rampefart (${unit})` : is5MinAllOut ? `5-min sigte (${unit})` : `Start-trin (${unit})`}</label>
@@ -1052,34 +1092,37 @@ function renderWizardInputs() {
             <div class="sw-field"><label for="wizAllOutW">Del 2: 5-min sigte (W)</label><input id="wizAllOutW" type="number" step="5" class="sw-input sw-input-accent" style="width:88px;" value="${wizardState.allOutTargetWatt}" /></div>` : ""}
         </div>
       </fieldset>
-      <fieldset class="sw-fieldset">
-        <legend class="sw-fieldset-legend">
-          <span>2. Udregner ud fra niveau / tid</span>
-          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-            ${isRunning ? `<div class="sw-dist-pills" role="group">${[3, 5, 10].map((km) => `<button type="button" class="sw-dist-pill ${d === km ? "active" : ""}" data-km="${km}">${km} km</button>`).join("")}</div>` : ""}
-            <button type="button" id="wizApplySuggestedBtn" class="sw-apply-btn">↑ Kopiér forslag til trin</button>
+
+      ${showCalc ? `
+        <fieldset class="sw-fieldset sw-calc-drawer">
+          <legend class="sw-fieldset-legend">
+            <span>🧮 Udregn startforslag ud fra distance / niveau</span>
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+              ${isRunning ? `<div class="sw-dist-pills" role="group">${[3, 5, 10].map((km) => `<button type="button" class="sw-dist-pill ${d === km ? "active" : ""}" data-km="${km}">${km} km</button>`).join("")}</div>` : ""}
+              <button type="button" id="wizApplySuggestedBtn" class="sw-apply-btn">↑ Brug forslag på trin</button>
+            </div>
+          </legend>
+          <div class="sw-controls-grid">
+            ${isRunning ? `
+              <div class="sw-field"><label for="wizDistKm">Distance (km)</label><input id="wizDistKm" type="number" min="1.5" max="21.1" step="0.5" class="sw-input" style="width:64px;" value="${wizardState.raceDistKm}" /></div>
+              <div class="sw-field">
+                <label>Tid på ${wizardState.raceDistKm} km (min : sek)</label>
+                <div style="display:flex;gap:4px;align-items:center;">
+                  <input id="wizRaceMin" type="number" min="5" max="120" step="1" class="sw-input" style="width:58px;" value="${wizardState.raceMin}" />
+                  <span style="font-weight:800;color:#94a3b8;">:</span>
+                  <input id="wizRaceSec" type="number" min="0" max="59" step="5" class="sw-input" style="width:58px;" value="${String(wizardState.raceSec).padStart(2, "0")}" />
+                </div>
+              </div>` : `
+              <div class="sw-field"><label for="wizWkg">Skønnet niveau (FTP W/kg)</label><input id="wizWkg" type="number" min="1.5" max="6.5" step="0.1" class="sw-input" style="width:76px;" value="${wizardState.cyclingWkg}" /></div>`}
           </div>
-        </legend>
-        <div class="sw-controls-grid">
-          ${isRunning ? `
-            <div class="sw-field"><label for="wizDistKm">Distance (km)</label><input id="wizDistKm" type="number" min="1.5" max="21.1" step="0.5" class="sw-input" style="width:64px;" value="${wizardState.raceDistKm}" /></div>
-            <div class="sw-field">
-              <label>Tid på ${wizardState.raceDistKm} km (min : sek)</label>
-              <div style="display:flex;gap:4px;align-items:center;">
-                <input id="wizRaceMin" type="number" min="5" max="120" step="1" class="sw-input" style="width:58px;" value="${wizardState.raceMin}" />
-                <span style="font-weight:800;color:#94a3b8;">:</span>
-                <input id="wizRaceSec" type="number" min="0" max="59" step="5" class="sw-input" style="width:58px;" value="${String(wizardState.raceSec).padStart(2, "0")}" />
-              </div>
-            </div>` : `
-            <div class="sw-field"><label for="wizWkg">Skønnet niveau (FTP W/kg)</label><input id="wizWkg" type="number" min="1.5" max="6.5" step="0.1" class="sw-input" style="width:76px;" value="${wizardState.cyclingWkg}" /></div>`}
-        </div>
-      </fieldset>
+        </fieldset>
+      ` : ""}
     </div>`;
 
   const updateSummaryPreview = () => {
     if (!sumEl) return;
     const tel = wizardState.telemetry || {};
-    const telemetryChips = isRunning && tel.raceSpeedKmh
+    const telemetryChips = showCalc && isRunning && tel.raceSpeedKmh
       ? `<div class="sw-telemetry-strip">
           <span class="sw-metric-chip">Forslag start: <strong>${Number(tel.startIntensity || wizardState.startIntensity).toFixed(1)} ${unit}</strong></span>
           <span class="sw-metric-chip">${tel.raceDistKm}k tempo: <strong>${tel.racePace} /km</strong> (${tel.raceSpeedKmh.toFixed(1)} km/t)</span>
@@ -1087,7 +1130,7 @@ function renderWizardInputs() {
           <span class="sw-metric-chip">Est. LT1: <strong>~${tel.estLt1.toFixed(1)} km/t</strong></span>
           <span class="sw-metric-chip">Est. LT2: <strong>~${tel.estLt2.toFixed(1)} km/t</strong> (${speedToPaceMmSs(tel.estLt2)})</span>
         </div>`
-      : (!isRunning && tel.estFtp ? `<div class="sw-telemetry-strip">
+      : (showCalc && !isRunning && tel.estFtp ? `<div class="sw-telemetry-strip">
           <span class="sw-metric-chip">Est. FTP: <strong>~${Math.round(tel.estFtp)} W</strong> (${wizardState.cyclingWkg.toFixed(1)} W/kg)</span>
           ${isCombined || is5MinAllOut ? `<span class="sw-metric-chip">Est. 5-min MAP: <strong>~${Math.round(wizardState.allOutTargetWatt)} W</strong></span>` : ""}
         </div>` : "");
@@ -1116,6 +1159,11 @@ function renderWizardInputs() {
   };
 
   updateSummaryPreview();
+
+  document.getElementById("wizToggleCalcBtn")?.addEventListener("click", () => {
+    wizardState.showCalcTool = !wizardState.showCalcTool;
+    renderWizardInputs();
+  });
 
   document.getElementById("wizApplySuggestedBtn")?.addEventListener("click", () => { recalcWizardDefaultsFromFitness(true); renderWizardInputs(); });
   area.querySelectorAll(".sw-dist-pill").forEach((pill) => {
@@ -1161,12 +1209,12 @@ function confirmCreateTestFromModal() {
   const ath = getActiveAthlete();
   if (!ath) return;
   const lastT = ath.tests?.[ath.tests.length - 1];
-  const prevMetrics = lastT?.sessionMetrics || { weightKg: 75, heightCm: 178, estMaxHr: 193 };
+  const prevMetrics = lastT?.sessionMetrics || { weightKg: null, heightCm: null };
   const nextNum = (ath.tests || []).length + 1;
   const nt = createTestOption(modalModality, modalSelectedTplKey, nextNum, prevMetrics, wizardState, state.labSettings);
-  const prevSameMod = [...(ath.tests || [])].reverse().find((t) => t.modality === modalModality);
-  if (prevSameMod) {
-    nt.compareWithTestId = prevSameMod.id;
+  const prevSameKind = [...(ath.tests || [])].reverse().find((t) => areTestsSameProtocolKind(t, nt));
+  if (prevSameKind) {
+    nt.compareWithTestId = prevSameKind.id;
     nt.reportCompareEnabled = true;
   }
   if (!Array.isArray(ath.tests)) ath.tests = [];
@@ -1602,7 +1650,7 @@ function mergeRemoteMetaIntoState(remoteMeta) {
 
   if (state.athletes.length === 0) {
     const freshId = `ath_${Date.now()}`;
-    const freshTest = createTestOption("running", "run_submax_to_max", 1, { weightKg: 75, heightCm: 178, estMaxHr: 193 }, null, state.labSettings);
+    const freshTest = createTestOption("running", "run_submax_to_max", 1, { weightKg: null, heightCm: null }, null, state.labSettings);
     state.athletes = [{ id: freshId, updatedAt: Date.now(), profile: { name: "Ny udøver", dob: "", sex: "Mand", category: "", groupTag: "" }, tests: [freshTest] }];
     state.activeAthleteId = freshId;
     state.activeTestId = freshTest.id;

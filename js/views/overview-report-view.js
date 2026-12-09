@@ -1,3 +1,4 @@
+import { areTestsSameProtocolKind } from "../storage.js";
 // js/views/overview-report-view.js — Tab 4: Clean Overview & Athlete Feedback Report (Photo / PNG / PDF)
 import { analyzeTest, calcTheoreticalMaxHr } from "../physiology.js";
 import { svgLactateAndHrChart, svgFatChoAreaChart, svgHrAndVo2Chart, buildTaylorTrafficLightsHtml, svgHighResMaxGasChart } from "../charts-svg.js";
@@ -174,7 +175,7 @@ export function renderOverviewReportPage({ athlete, test, logoSrc = "", logoFall
   const unit = isRunning ? "km/t" : "Watt";
   const steps = analysis.enrichedSteps || [];
 
-  const otherSameModTests = (athlete?.tests || []).filter((t) => t.id !== test.id && t.modality === test.modality);
+  const otherSameModTests = (athlete?.tests || []).filter((t) => t.id !== test.id && areTestsSameProtocolKind(t, test));
   const compareEnabled = Boolean(test.reportCompareEnabled) && otherSameModTests.length > 0;
 
   const defaultRef = otherSameModTests[otherSameModTests.length - 1] || null;
@@ -347,7 +348,7 @@ export function renderOverviewReportPage({ athlete, test, logoSrc = "", logoFall
         <div class="rep-hero-kpi kpi-kond">
           <div class="rep-hero-kpi-lbl">Kondital</div>
           <div class="rep-hero-kpi-val" style="color:#059669;">${analysis.kondital ? `${analysis.kondital.toFixed(1)} mL/kg/min` : "–"}</div>
-          <div class="rep-hero-kpi-sub">Vægt: ${analysis.weightKg} kg</div>
+          <div class="rep-hero-kpi-sub">Vægt: ${analysis.weightKg ? `${analysis.weightKg} kg` : "–"}</div>
         </div>
         <div class="rep-hero-kpi kpi-hr">
           <div class="rep-hero-kpi-lbl">Maxpuls</div>
@@ -502,7 +503,7 @@ export function renderOverviewReportPage({ athlete, test, logoSrc = "", logoFall
           <div class="rep-hero-kpi kpi-kond">
             <div class="rep-hero-kpi-lbl">${isCombined ? "Kondital (VO2max)" : "Kondital (*)"}</div>
             <div class="rep-hero-kpi-val" style="color:#059669;">${dispKond ? `${dispKond.toFixed(1)} mL/kg/min` : "–"}</div>
-            <div class="rep-hero-kpi-sub">Vægt: ${analysis.weightKg} kg</div>
+            <div class="rep-hero-kpi-sub">Vægt: ${analysis.weightKg ? `${analysis.weightKg} kg` : "–"}</div>
           </div>
           <div class="rep-hero-kpi kpi-hr">
             <div class="rep-hero-kpi-lbl">Højeste puls</div>
@@ -550,12 +551,12 @@ export function renderOverviewReportPage({ athlete, test, logoSrc = "", logoFall
         </div>
         <div class="btn-group">
           ${otherSameModTests.length > 0 ? `
-            <label class="toggle-pill-label" title="Slå sammenligning med anden test til/fra">
+            <label class="toggle-pill-label" title="Sammenligner kun med tests af samme testtype/protokol">
               <input type="checkbox" id="repToggleCompare" ${compareEnabled ? "checked" : ""} />
-              <span>Sammenlign med anden test</span>
+              <span>Sammenlign med tilsvarende test${compareEnabled && otherSameModTests.length === 1 && refTest ? `: ${esc(refTest.label)}${refTest.date ? ` (${esc(refTest.date)})` : ""}` : ""}</span>
             </label>
             ${compareEnabled && otherSameModTests.length > 1 ? `
-              <select id="repCompareSelect" class="select-input" style="width:auto;padding:4px 8px;font-size:12px;">
+              <select id="repCompareSelect" class="select-input" style="width:auto;padding:4px 8px;font-size:12px;" title="Kun tests med samme testprotokol vises her">
                 ${otherSameModTests.map((st) => `<option value="${st.id}" ${(refTest?.id === st.id) ? "selected" : ""}>${esc(st.label)} (${esc(st.date || "")})</option>`).join("")}
               </select>
             ` : ""}
@@ -643,8 +644,8 @@ export function renderOverviewReportPage({ athlete, test, logoSrc = "", logoFall
               <div class="chart-header">
                 <h3 class="chart-title">Distribution fedt og kulhydrat (kcal/min)</h3>
                 <div class="chart-legend">
-                  <span class="legend-item"><span class="legend-swatch" style="background:#b91c1c"></span>CHO</span>
                   <span class="legend-item"><span class="legend-swatch" style="background:#2563eb"></span>Fedt</span>
+                  <span class="legend-item"><span class="legend-swatch" style="background:#dc2626"></span>+ CHO (stablet)</span>
                 </div>
               </div>
               ${svgFatChoAreaChart(steps, unit, { width: 500, height: 215 })}
@@ -729,15 +730,17 @@ export function renderOverviewReportPage({ athlete, test, logoSrc = "", logoFall
       btn.textContent = "Genererer PNG...";
     }
 
+    const fileName = `feedback-${(prof.name || "udoever").toLowerCase().replace(/[^a-z0-9æøå]+/gi, "-").replace(/^-|-$/g, "")}-${test.date || "test"}.png`;
+
     const triggerBlobDownload = (blob) => {
       const a = document.createElement("a");
       const dlUrl = URL.createObjectURL(blob);
       a.href = dlUrl;
-      a.download = `feedback-${(prof.name || "udoever").toLowerCase().replace(/[^a-z0-9æøå]+/gi, "-").replace(/^-|-$/g, "")}-${test.date || "test"}.png`;
+      a.download = fileName;
       document.body.appendChild(a);
       a.click();
       a.remove();
-      setTimeout(() => URL.revokeObjectURL(dlUrl), 1500);
+      setTimeout(() => URL.revokeObjectURL(dlUrl), 1800);
       if (btn) {
         btn.disabled = false;
         btn.textContent = "✓ PNG downloadet";
@@ -745,35 +748,117 @@ export function renderOverviewReportPage({ athlete, test, logoSrc = "", logoFall
       }
     };
 
-    try {
-      const rect = el.getBoundingClientRect();
-      const w = Math.max(800, Math.ceil(rect.width || 1100));
-      const h = Math.max(600, Math.ceil(el.scrollHeight || 1380));
-
-      const clone = el.cloneNode(true);
-      clone.querySelectorAll(".no-print, .rep-range-interactive").forEach((n) => n.remove());
-
-      const origImgs = Array.from(el.querySelectorAll("img"));
-      const cloneImgs = Array.from(clone.querySelectorAll("img"));
+    // Helper: convert any visible <img> (e.g. SVG/PNG logo) to an inline data: URL so canvas is NEVER tainted!
+    const inlineImagesAsDataUrls = async (rootNode, sourceNode) => {
+      const origImgs = Array.from(sourceNode.querySelectorAll("img"));
+      const cloneImgs = Array.from(rootNode.querySelectorAll("img"));
       for (let i = 0; i < origImgs.length; i++) {
         const srcImg = origImgs[i];
         const dstImg = cloneImgs[i];
         if (!dstImg) continue;
-        if (srcImg.src && srcImg.src.startsWith("data:")) {
+        if (!srcImg.src || srcImg.closest(".hidden")) {
+          dstImg.remove();
+          continue;
+        }
+        if (srcImg.src.startsWith("data:")) {
           dstImg.setAttribute("src", srcImg.src);
-        } else if (srcImg.complete && srcImg.naturalWidth > 0) {
+          continue;
+        }
+        try {
+          const resp = await fetch(srcImg.src);
+          if (resp.ok) {
+            const b = await resp.blob();
+            const dataUrl = await new Promise((res, rej) => {
+              const r = new FileReader();
+              r.onload = () => res(r.result);
+              r.onerror = rej;
+              r.readAsDataURL(b);
+            });
+            dstImg.setAttribute("src", String(dataUrl));
+            continue;
+          }
+        } catch {}
+        if (srcImg.complete && srcImg.naturalWidth > 0) {
           try {
             const tmpC = document.createElement("canvas");
-            tmpC.width = srcImg.naturalWidth;
-            tmpC.height = srcImg.naturalHeight;
+            tmpC.width = srcImg.naturalWidth * 2;
+            tmpC.height = srcImg.naturalHeight * 2;
             const tmpCtx = tmpC.getContext("2d");
-            tmpCtx.drawImage(srcImg, 0, 0);
+            tmpCtx.drawImage(srcImg, 0, 0, tmpC.width, tmpC.height);
             dstImg.setAttribute("src", tmpC.toDataURL("image/png"));
-          } catch {
-            // Keep original src if cross-origin canvas read is restricted
+            continue;
+          } catch {}
+        }
+        // If an external image cannot be inlined without tainting canvas, remove only that img in the export clone
+        dstImg.remove();
+      }
+    };
+
+    try {
+      // Method 1 (Primary): html2canvas — renders DOM + inline SVG charts pixel-accurately without SVG foreignObject SecurityError!
+      let h2c = window.html2canvas;
+      if (typeof h2c !== "function") {
+        try {
+          await new Promise((resolve, reject) => {
+            const sc = document.createElement("script");
+            sc.src = "https://cdn.jsdelivr.net/npm/html2canvas@1.4.1/dist/html2canvas.min.js";
+            sc.onload = resolve;
+            sc.onerror = reject;
+            document.head.appendChild(sc);
+          });
+          h2c = window.html2canvas;
+        } catch {}
+      }
+
+      if (typeof h2c === "function") {
+        // Pre-give explicit pixel width/height to inline SVGs during capture so html2canvas renders every chart crisply
+        const liveSvgs = Array.from(el.querySelectorAll("svg"));
+        const svgPrevAttrs = liveSvgs.map((svg) => {
+          const r = svg.getBoundingClientRect();
+          const prevW = svg.getAttribute("width");
+          const prevH = svg.getAttribute("height");
+          if (r.width > 0 && r.height > 0) {
+            svg.setAttribute("width", String(Math.round(r.width)));
+            svg.setAttribute("height", String(Math.round(r.height)));
+          }
+          return { svg, prevW, prevH };
+        });
+
+        let renderedCanvas = null;
+        try {
+          renderedCanvas = await h2c(el, {
+            scale: 2,
+            backgroundColor: "#ffffff",
+            useCORS: true,
+            allowTaint: false,
+            logging: false,
+            windowWidth: Math.max(1160, document.documentElement.clientWidth || 1160),
+            ignoreElements: (node) => node.classList?.contains("no-print")
+          });
+        } finally {
+          for (const { svg, prevW, prevH } of svgPrevAttrs) {
+            if (prevW === null) svg.removeAttribute("width"); else svg.setAttribute("width", prevW);
+            if (prevH === null) svg.removeAttribute("height"); else svg.setAttribute("height", prevH);
+          }
+        }
+
+        if (renderedCanvas) {
+          const blob = await new Promise((res) => renderedCanvas.toBlob(res, "image/png"));
+          if (blob && blob.size > 1000) {
+            triggerBlobDownload(blob);
+            return;
           }
         }
       }
+
+      // Method 2 (Offline Fallback): XML-safe SVG foreignObject with guaranteed data-URL inlined images & CDATA CSS
+      const rect = el.getBoundingClientRect();
+      const w = Math.max(820, Math.ceil(rect.width || 1100));
+      const h = Math.max(600, Math.ceil(el.scrollHeight || 1380));
+
+      const clone = el.cloneNode(true);
+      clone.querySelectorAll(".no-print, .rep-range-interactive").forEach((n) => n.remove());
+      await inlineImagesAsDataUrls(clone, el);
 
       const cssRulesText = Array.from(document.styleSheets)
         .map((ss) => {
@@ -785,18 +870,18 @@ export function renderOverviewReportPage({ athlete, test, logoSrc = "", logoFall
         })
         .join("\n");
 
-      const xhtml = `<div xmlns="http://www.w3.org/1999/xhtml" style="width:${w}px;background:#ffffff;color:#0f1d2d;">
-        <style>${cssRulesText}</style>
-        ${new XMLSerializer().serializeToString(clone)}
-      </div>`;
+      clone.setAttribute("xmlns", "http://www.w3.org/1999/xhtml");
+      const serializedClone = new XMLSerializer().serializeToString(clone);
+      const safeCss = cssRulesText.replace(/<\/style/gi, "<\\/style");
 
       const svgStr = `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}">
-        <foreignObject width="100%" height="100%">${xhtml}</foreignObject>
+        <style><![CDATA[${safeCss}]]></style>
+        <foreignObject x="0" y="0" width="${w}" height="${h}">
+          <div xmlns="http://www.w3.org/1999/xhtml" style="width:${w}px;background:#ffffff;color:#0f1d2d;">${serializedClone}</div>
+        </foreignObject>
       </svg>`;
 
-      const svgBlob = new Blob([svgStr], { type: "image/svg+xml;charset=utf-8" });
-      const svgUrl = URL.createObjectURL(svgBlob);
-
+      const svgDataUrl = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svgStr);
       const canvas = document.createElement("canvas");
       canvas.width = w * 2;
       canvas.height = h * 2;
@@ -813,29 +898,22 @@ export function renderOverviewReportPage({ athlete, test, logoSrc = "", logoFall
             resolve();
           } catch (e) {
             reject(e);
-          } finally {
-            URL.revokeObjectURL(svgUrl);
           }
         };
-        img.onerror = (e) => {
-          URL.revokeObjectURL(svgUrl);
-          reject(e);
-        };
-        img.src = svgUrl;
+        img.onerror = reject;
+        img.src = svgDataUrl;
       });
 
-      canvas.toBlob((blob) => {
-        if (blob && blob.size > 500) {
-          triggerBlobDownload(blob);
-        } else {
-          if (btn) { btn.disabled = false; btn.innerHTML = origBtnHtml; }
-          alert("Browseren blokerede PNG-eksporten — brug 'Gem som PDF / Udskriv' eller et skærmbillede.");
-        }
-      }, "image/png");
+      const fallbackBlob = await new Promise((res) => canvas.toBlob(res, "image/png"));
+      if (fallbackBlob && fallbackBlob.size > 1000) {
+        triggerBlobDownload(fallbackBlob);
+      } else {
+        throw new Error("Tom PNG-blob");
+      }
     } catch (err) {
       console.warn("PNG eksport fejl:", err);
       if (btn) { btn.disabled = false; btn.innerHTML = origBtnHtml; }
-      alert("Kunne ikke generere PNG automatisk — brug 'Gem som PDF / Udskriv' eller et skærmbillede.");
+      alert("Kunne ikke generere PNG automatisk (" + (err?.message || "browser-begrænsning") + ") — brug 'Gem som PDF / Udskriv'.");
     }
   });
 }

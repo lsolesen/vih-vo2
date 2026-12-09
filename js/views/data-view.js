@@ -7,6 +7,8 @@ import { analyzeTest, calcTheoreticalMaxHr } from "../physiology.js";
 import { svgInnocorTimeline } from "../charts-svg.js";
 import { buildAnomalyAlertsHtml, bindAnomalyAlertEvents } from "../anomaly-banner.js";
 
+let showExtraStepTableCols = false;
+
 function toIsoDateInputValue(raw) {
   const s = String(raw || "").trim();
   if (!s) return "";
@@ -68,7 +70,9 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
   // Per-row incline column is ONLY shown on Cycling (W/kg) or Running Ramp tests (protocolType === "vo2_max").
   // On running submax & step tests, incline is set ONCE in Testindstillinger (`fixedInclinePct`)!
   const isPureMax = Boolean(analysis.isPureMaxTest);
-  const showPerRowInclineCol = true;
+  const showExtraCols = Boolean(showExtraStepTableCols);
+  // Hide per-row Hæld % on running submax / fixed-incline step tests (only show on pure running max-ramp, or when extra cols are toggled on for cycling W/kg!)
+  const showPerRowInclineCol = Boolean((!isCycling && isPureMax) || (isCycling && showExtraCols));
   const showPerStepLactateCol = !isPureMax;
 
   // Top upload dropzone ONLY shown BEFORE importing Innocor! Once imported, import/change & raw-data buttons live neatly inside the graph header!
@@ -189,14 +193,14 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
         ${showPerStepLactateCol ? `<td><input type="number" step="0.1" class="cell-input s-lac" placeholder="mmol/L" value="${s.lactate ?? ""}" /></td>` : ""}
         <td><input type="number" step="1" class="cell-input s-hr ${isHrBad ? "cell-input-anomaly" : ""}" title="${isHrBad ? "⚠️ Pulsen afviger fra protokollen/VO2 (muligt udfald)" : ""}" placeholder="bpm" value="${s.hr ?? ""}" /></td>
         ${showPerRowInclineCol ? `<td><input type="number" step="0.1" class="cell-input cell-input-xs s-inc" value="${s.inclineOrWkg ?? 0}" /></td>` : ""}
-        <td><input type="number" min="1" step="1" class="cell-input cell-input-xs s-r1" value="${s.fromRow ?? ""}" /></td>
-        <td><input type="number" min="1" step="1" class="cell-input cell-input-xs s-r2" value="${s.toRow ?? ""}" /></td>
+        ${showExtraCols ? `<td><input type="number" min="1" step="1" class="cell-input cell-input-xs s-r1" value="${s.fromRow ?? ""}" /></td>` : ""}
+        ${showExtraCols ? `<td><input type="number" min="1" step="1" class="cell-input cell-input-xs s-r2" value="${s.toRow ?? ""}" /></td>` : ""}
         <td><div style="display:inline-flex;align-items:center;gap:4px;"><input type="number" step="0.01" class="cell-input s-vo2 ${m.badVo2 ? "cell-input-incomplete" : ""}" title="${m.badVo2 ? esc(m.gasAnomalyReason || "⚠") : "VO2 (L/min)"}" value="${typeof s.vo2Lmin === "number" ? s.vo2Lmin.toFixed(2) : ""}" />${m.badVo2 ? `<span class="rq-cell-anomaly" title="${esc(m.gasAnomalyReason || "⚠")}">⚠</span>` : ""}</div></td>
         <td class="mono s-vco2-cell ${m.badVco2 ? "cell-input-incomplete" : ""}" title="${m.badVco2 ? esc(m.gasAnomalyReason || "⚠") : ""}">${typeof m.vco2Lmin === "number" ? (m.badVco2 ? `<span class="rq-cell-anomaly" title="${esc(m.gasAnomalyReason || "⚠")}">⚠ ${m.vco2Lmin.toFixed(2)}</span>` : m.vco2Lmin.toFixed(2)) : "–"}</td>
-        <td><input type="number" step="0.1" class="cell-input cell-input-xs s-ve" value="${typeof s.veLmin === "number" ? s.veLmin.toFixed(1) : ""}" /></td>
+        ${showExtraCols ? `<td><input type="number" step="0.1" class="cell-input cell-input-xs s-ve" value="${typeof s.veLmin === "number" ? s.veLmin.toFixed(1) : ""}" /></td>` : ""}
         <td class="mono s-rq-cell">${typeof m.rq === "number" ? (isRqBad ? `<span class="rq-cell-anomaly" title="⚠️ Uventet fald i RQ">${m.rq.toFixed(2)}</span>` : m.rq.toFixed(2)) : "–"}</td>
-        <td class="s-cv-cell">${cvBadge}</td>
-        <td class="mono s-econ-cell" title="${m.hasGasAnomaly ? `Udeladt fra økonomi pga. dårlig gasmåling (${esc(m.gasAnomalyReason)})` : ""}">${typeof m.economyValue === "number" ? m.economyValue.toFixed(0) : "–"}</td>
+        ${showExtraCols ? `<td class="s-cv-cell">${cvBadge}</td>` : ""}
+        ${showExtraCols ? `<td class="mono s-econ-cell" title="${m.hasGasAnomaly ? `Udeladt fra økonomi pga. dårlig gasmåling (${esc(m.gasAnomalyReason)})` : ""}">${typeof m.economyValue === "number" ? (isCycling ? m.economyValue.toFixed(1) : m.economyValue.toFixed(0)) : "–"}</td>` : ""}
         <td>
           <div class="btn-group">
             <button type="button" class="btn btn-ghost btn-xs s-fetch" title="Genberegn fra Innocor rækker">↻</button>
@@ -216,11 +220,11 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
         <td><input type="number" step="0.5" class="cell-input ms-int" placeholder="${unit}" value="${ms.intensity ?? ""}" /></td>
         <td><input type="number" step="0.1" class="cell-input cell-input-xs ms-inc" value="${ms.inclineOrWkg ?? 0}" /></td>
         <td><input type="number" step="1" class="cell-input ms-hr" placeholder="bpm" value="${ms.hr ?? ""}" /></td>
-        <td><input type="number" min="1" step="1" class="cell-input cell-input-xs ms-r1" value="${ms.fromRow ?? ""}" /></td>
-        <td><input type="number" min="1" step="1" class="cell-input cell-input-xs ms-r2" value="${ms.toRow ?? ""}" /></td>
+        ${showExtraCols ? `<td><input type="number" min="1" step="1" class="cell-input cell-input-xs ms-r1" value="${ms.fromRow ?? ""}" /></td>` : ""}
+        ${showExtraCols ? `<td><input type="number" min="1" step="1" class="cell-input cell-input-xs ms-r2" value="${ms.toRow ?? ""}" /></td>` : ""}
         <td><input type="number" step="0.01" class="cell-input ms-vo2" value="${typeof ms.vo2Lmin === "number" ? ms.vo2Lmin.toFixed(2) : ""}" /></td>
         <td class="mono">${typeof ms.metrics?.vco2Lmin === "number" ? ms.metrics.vco2Lmin.toFixed(2) : "–"}</td>
-        <td class="mono">${typeof ms.metrics?.veLmin === "number" ? ms.metrics.veLmin.toFixed(1) : "–"}</td>
+        ${showExtraCols ? `<td class="mono">${typeof ms.metrics?.veLmin === "number" ? ms.metrics.veLmin.toFixed(1) : "–"}</td>` : ""}
         <td class="mono">${typeof ms.metrics?.rq === "number" ? ms.metrics.rq.toFixed(2) : "–"}</td>
         <td>
           <div class="btn-group">
@@ -363,12 +367,11 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
                   <th>${isCycling ? "Effekt (Watt)" : "Fart (km/t)"}</th>
                   <th>${isCycling ? "W/kg" : "Hæld %"}</th>
                   <th>Puls (bpm)</th>
-                  <th>Fra #</th>
-                  <th>Til #</th>
+                  ${showExtraCols ? `<th>Fra #</th><th>Til #</th>` : ""}
                   <th>VO2 (L)</th>
                   <th>VCO2 (L)</th>
-                  <th>VE (L)</th>
-                  <th>RQ</th>
+                  ${showExtraCols ? `<th>VE (L)</th>` : ""}
+                  <th>R-værdi</th>
                   <th>${isCycling ? `<button type="button" id="addMaxPhaseStepBtn" class="btn btn-ghost btn-xs" style="color:#fff;">+ Min</button>` : ""}</th>
                 </tr>
               </thead>
@@ -380,13 +383,12 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
                   <td><input id="mxInt" type="number" step="0.5" class="cell-input" placeholder="${unit}" value="${mx.intensity ?? (isCycling ? (mp.allOutWatt ?? "") : "")}" /></td>
                   <td class="mono">${isCycling && (mx.intensity || mp.allOutWatt) && sm.weightKg ? (((mx.intensity || mp.allOutWatt) / sm.weightKg).toFixed(2)) : "Peak"}</td>
                   <td><input id="mxHr" type="number" step="1" class="cell-input" placeholder="bpm" value="${mx.hr ?? ""}" /></td>
-                  <td><input id="mxR1" type="number" step="1" class="cell-input cell-input-xs" value="${mx.fromRow ?? ""}" /></td>
-                  <td><input id="mxR2" type="number" step="1" class="cell-input cell-input-xs" value="${mx.toRow ?? ""}" /></td>
+                  ${showExtraCols ? `<td><input id="mxR1" type="number" step="1" class="cell-input cell-input-xs" value="${mx.fromRow ?? ""}" /></td><td><input id="mxR2" type="number" step="1" class="cell-input cell-input-xs" value="${mx.toRow ?? ""}" /></td>` : ""}
                   <td><input id="mxVo2" type="number" step="0.01" class="cell-input" style="font-weight:800;" value="${typeof mx.vo2Lmin === "number" ? mx.vo2Lmin.toFixed(2) : ""}" /></td>
                   <td id="mxVco2Cell" class="mono">${typeof mx.vco2Lmin === "number" ? mx.vco2Lmin.toFixed(2) : "–"}</td>
-                  <td><input id="mxVe" type="number" step="0.1" class="cell-input cell-input-xs" value="${typeof mx.veLmin === "number" ? mx.veLmin.toFixed(1) : ""}" /></td>
+                  ${showExtraCols ? `<td><input id="mxVe" type="number" step="0.1" class="cell-input cell-input-xs" value="${typeof mx.veLmin === "number" ? mx.veLmin.toFixed(1) : ""}" /></td>` : ""}
                   <td id="mxRqCell" class="mono">${typeof mx.rq === "number" ? mx.rq.toFixed(2) : "–"}</td>
-                  <td><button type="button" id="fetchMaxRowBtn" class="btn btn-ghost btn-xs">Hent #</button></td>
+                  <td>${showExtraCols ? `<button type="button" id="fetchMaxRowBtn" class="btn btn-ghost btn-xs">Hent #</button>` : ""}</td>
                 </tr>
               </tfoot>
             </table>
@@ -530,12 +532,17 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
         <div class="field-group-row">
           <div class="compact-field" style="flex:1;width:100%;">
             <label for="cmpTester">Tester</label>
-            <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
-              ${(labSettings?.knownTesters || []).slice(0, 4).map((tName) => {
-                const isActTester = (test.equipment?.tester || "") === tName;
-                return `<button type="button" class="tester-chip ${isActTester ? "active" : ""}" data-tester="${esc(tName)}" title="Klik for at vælge ${esc(tName)}">${esc(tName)}</button>`;
-              }).join("")}
-              <input id="cmpTester" type="text" list="knownTestersList" class="compact-input" style="flex:1;min-width:105px;" placeholder="${(labSettings?.knownTesters || []).length ? "+ Ny / vælg..." : "Skriv tester..."}" value="${esc(test.equipment?.tester ?? labSettings?.lastTester ?? "")}" />
+            <div class="tester-combo-wrap" id="testerComboWrap">
+              <input
+                id="cmpTester"
+                type="text"
+                autocomplete="off"
+                class="compact-input tester-combo-input"
+                placeholder="Søg eller tilføj tester..."
+                value="${esc(test.equipment?.tester ?? labSettings?.lastTester ?? "")}"
+              />
+              <button type="button" id="testerComboToggleBtn" class="tester-combo-chevron" aria-label="Åbn liste over testere" title="Vælg eller tilføj tester">▾</button>
+              <div id="testerComboMenu" class="tester-combo-menu hidden" role="listbox"></div>
             </div>
           </div>
         </div>
@@ -564,6 +571,9 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
           </button>
           <button type="button" id="pasteOldStepsBtn" class="btn btn-accent btn-sm" title="Indsæt laktat eller trindata fra Excel">Indsæt laktat / trin fra Excel</button>
           <button type="button" id="markLastIncompleteBtn" class="btn btn-ghost btn-xs" title="Markér sidste trin som ufuldstændigt (nulstiller VO2 på trinnet, hvis VO2 ikke nåede at komme med)">⚠ Sidste trin ufuldst.</button>
+          <button type="button" id="toggleExtraStepColsBtn" class="btn ${showExtraCols ? "btn-primary" : "btn-ghost"} btn-xs" title="Vis eller skjul ekstra kolonner (Række #, VE, CV%, Økonomi/GE%)">
+            ${showExtraCols ? "▾ Skjul ekstra kolonner" : "▸ Flere kolonner (VE, Økon., #)"}
+          </button>
           <button type="button" id="addStepBtn" class="btn btn-primary btn-sm">+ Tilføj trin</button>
           <button type="button" id="recalcInnocorStepsBtn" class="btn btn-secondary btn-sm">Opdater fra Innocor</button>
         </div>
@@ -578,14 +588,12 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
               ${showPerStepLactateCol ? `<th>Laktat (mM)</th>` : ""}
               <th>Puls (bpm)</th>
               ${showPerRowInclineCol ? `<th>${isCycling ? "W/kg" : "Hæld %"}</th>` : ""}
-              <th>Fra #</th>
-              <th>Til #</th>
+              ${showExtraCols ? `<th>Fra #</th><th>Til #</th>` : ""}
               <th>VO2 (L)</th>
               <th>VCO2 (L)</th>
-              <th>VE (L)</th>
-              <th>RQ</th>
-              <th>CV% VO2</th>
-              <th>${isCycling ? "GE %" : "Økon."}</th>
+              ${showExtraCols ? `<th>VE (L)</th>` : ""}
+              <th>R-værdi</th>
+              ${showExtraCols ? `<th>CV% VO2</th><th>${isCycling ? "GE %" : "Økon."}</th>` : ""}
               <th></th>
             </tr>
           </thead>
@@ -599,14 +607,13 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
               ${showPerStepLactateCol ? `<td><input id="mxLac" type="number" step="0.1" class="cell-input" placeholder="mM" value="${mx.lactate ?? ""}" /></td>` : ""}
               <td><input id="mxHr" type="number" step="1" class="cell-input ${analysis.dataDiagnostics?.hrAnomaly?.flagMaxHr ? "cell-input-anomaly" : ""}" placeholder="bpm" value="${mx.hr ?? ""}" /></td>
               ${showPerRowInclineCol ? `<td>${isPureMax ? `<span class="help-text">Slut</span>` : "–"}</td>` : ""}
-              <td><input id="mxR1" type="number" step="1" class="cell-input cell-input-xs" value="${mx.fromRow ?? ""}" /></td>
-              <td><input id="mxR2" type="number" step="1" class="cell-input cell-input-xs" value="${mx.toRow ?? ""}" /></td>
+              ${showExtraCols ? `<td><input id="mxR1" type="number" step="1" class="cell-input cell-input-xs" value="${mx.fromRow ?? ""}" /></td><td><input id="mxR2" type="number" step="1" class="cell-input cell-input-xs" value="${mx.toRow ?? ""}" /></td>` : ""}
               <td><input id="mxVo2" type="number" step="0.01" class="cell-input" value="${typeof mx.vo2Lmin === "number" ? mx.vo2Lmin.toFixed(2) : ""}" /></td>
               <td id="mxVco2Cell" class="mono">${typeof mx.vco2Lmin === "number" ? mx.vco2Lmin.toFixed(2) : "–"}</td>
-              <td><input id="mxVe" type="number" step="0.1" class="cell-input cell-input-xs" value="${typeof mx.veLmin === "number" ? mx.veLmin.toFixed(1) : ""}" /></td>
+              ${showExtraCols ? `<td><input id="mxVe" type="number" step="0.1" class="cell-input cell-input-xs" value="${typeof mx.veLmin === "number" ? mx.veLmin.toFixed(1) : ""}" /></td>` : ""}
               <td id="mxRqCell" class="mono">${typeof mx.rq === "number" ? mx.rq.toFixed(2) : "–"}</td>
-              <td colspan="3">
-                <button type="button" id="fetchMaxRowBtn" class="btn btn-ghost btn-xs">Hent max fra #</button>
+              <td colspan="${showExtraCols ? "3" : "1"}">
+                ${showExtraCols ? `<button type="button" id="fetchMaxRowBtn" class="btn btn-ghost btn-xs">Hent max fra #</button>` : ""}
               </td>
             </tr>
           </tfoot>
@@ -735,20 +742,117 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
     if (onUpdateLabEquipment) onUpdateLabEquipment({ lactateMeter: test.equipment.lactateMeter }, false);
     saveAndRender();
   });
-  container.querySelectorAll(".tester-chip").forEach((chip) => {
-    chip.addEventListener("click", () => {
-      const chosen = chip.dataset.tester || "";
-      test.equipment.tester = chosen;
-      if (onUpdateLabEquipment) onUpdateLabEquipment({ tester: chosen }, false);
+  document.getElementById("toggleExtraStepColsBtn")?.addEventListener("click", () => {
+    showExtraStepTableCols = !showExtraStepTableCols;
+    renderDataPage({ athlete, test, labSettings, onUpdateLabEquipment, onSave, onRefreshHeader, onOpenRawInnocor, onOpenNewTestModal, onOpenCloudSettings, resolveLiveTarget, onLiveTargetUpdated });
+  });
+
+  // Searchable Tester Combo Dropdown (select existing tester or "+ Tilføj ny tester" in one clean control!)
+  (() => {
+    const tWrap = document.getElementById("testerComboWrap");
+    const tInp = document.getElementById("cmpTester");
+    const tToggle = document.getElementById("testerComboToggleBtn");
+    const tMenu = document.getElementById("testerComboMenu");
+    if (!tWrap || !tInp || !tMenu) return;
+
+    const commitTester = (rawName) => {
+      const clean = String(rawName || "").trim();
+      tMenu.classList.add("hidden");
+      if ((test.equipment?.tester || "") === clean && (labSettings?.knownTesters || []).includes(clean)) {
+        tInp.value = clean;
+        return;
+      }
+      test.equipment.tester = clean;
+      if (onUpdateLabEquipment) onUpdateLabEquipment({ tester: clean }, false);
       saveAndRender();
+    };
+
+    const renderTesterMenu = (filterQuery = "") => {
+      const known = Array.from(new Set((labSettings?.knownTesters || []).map((s) => String(s || "").trim()).filter(Boolean)));
+      const q = String(filterQuery || "").trim();
+      const qLow = q.toLowerCase();
+      const matches = qLow ? known.filter((name) => name.toLowerCase().includes(qLow)) : known;
+      const exactExists = qLow ? known.some((name) => name.toLowerCase() === qLow) : true;
+      const curActive = String(test.equipment?.tester || "").trim();
+
+      let itemsHtml = matches.map((name) => {
+        const isAct = name === curActive;
+        return `
+          <button type="button" class="tester-combo-option ${isAct ? "is-active" : ""}" data-pick-tester="${esc(name)}">
+            <span>👤 ${esc(name)}</span>
+            ${isAct ? `<span class="tester-act-check">✓</span>` : ""}
+          </button>`;
+      }).join("");
+
+      if (q && !exactExists) {
+        itemsHtml += `
+          <button type="button" class="tester-combo-option is-add-new" data-pick-tester="${esc(q)}">
+            <span>+ Tilføj <strong>"${esc(q)}"</strong> som tester</span>
+          </button>`;
+      } else if (!q && !known.length) {
+        itemsHtml = `<div class="tester-combo-empty">Skriv et navn for at tilføje første tester...</div>`;
+      } else if (!q && known.length) {
+        itemsHtml += `
+          <button type="button" class="tester-combo-option is-prompt-new" data-prompt-new="1">
+            <span>+ Tilføj ny tester...</span>
+          </button>`;
+      }
+
+      tMenu.innerHTML = itemsHtml;
+      tMenu.querySelectorAll("[data-pick-tester]").forEach((btn) => {
+        btn.addEventListener("pointerdown", (ev) => {
+          ev.preventDefault(); // commit before input blur
+          commitTester(btn.dataset.pickTester);
+        });
+      });
+      tMenu.querySelector("[data-prompt-new]")?.addEventListener("pointerdown", (ev) => {
+        ev.preventDefault();
+        tInp.value = "";
+        tInp.placeholder = "Skriv navn på ny tester og tryk Enter...";
+        tInp.focus();
+        renderTesterMenu("");
+      });
+    };
+
+    tInp.addEventListener("focus", () => {
+      renderTesterMenu("");
+      tMenu.classList.remove("hidden");
     });
-  });
-  document.getElementById("cmpTester")?.addEventListener("change", (e) => {
-    test.equipment.tester = e.target.value.trim();
-    // Always remember most recent tester as default for new tests!
-    if (onUpdateLabEquipment) onUpdateLabEquipment({ tester: test.equipment.tester }, false);
-    saveAndRender();
-  });
+    tInp.addEventListener("input", () => {
+      renderTesterMenu(tInp.value);
+      tMenu.classList.remove("hidden");
+    });
+    tInp.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter") {
+        ev.preventDefault();
+        commitTester(tInp.value);
+      } else if (ev.key === "Escape") {
+        tMenu.classList.add("hidden");
+        tInp.value = test.equipment?.tester || "";
+        tInp.blur();
+      }
+    });
+    tInp.addEventListener("blur", () => {
+      setTimeout(() => {
+        tMenu.classList.add("hidden");
+        const typed = tInp.value.trim();
+        if (typed !== (test.equipment?.tester || "")) {
+          commitTester(typed);
+        }
+      }, 140);
+    });
+    tToggle?.addEventListener("click", (ev) => {
+      ev.preventDefault();
+      if (tMenu.classList.contains("hidden")) {
+        renderTesterMenu("");
+        tMenu.classList.remove("hidden");
+        tInp.focus();
+        tInp.select();
+      } else {
+        tMenu.classList.add("hidden");
+      }
+    });
+  })();
   document.getElementById("pinDefaultEquipBtn")?.addEventListener("click", () => {
     const ga = document.getElementById("cmpGasAnalyzer")?.value.trim() || "Innocor";
     const lm = document.getElementById("cmpLactateMeter")?.value.trim() || "Lactate Pro 2";
@@ -761,6 +865,72 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
 
 
   // Shared helper applying parsed Innocor data (from .xls, .xlsx, .csv, or Google Sheets paste)
+  // Helper: map existing user/iPad-entered step timestamps onto a newly imported Innocor series WITHOUT replacing steps or overwriting timestamps!
+  const mapExistingTimedStepsToInnocor = (stepsList, innObj, stepDurMinFallback = 3, rangeOpts = {}) => {
+    if (!Array.isArray(stepsList) || !innObj?.series?.length) return false;
+    let mappedCount = 0;
+    const durSec = Math.max(60, Math.round((Number(stepDurMinFallback) || 3) * 60));
+
+    const parseMmSsLocal = (raw) => {
+      const m = String(raw || "").trim().match(/^(\d{1,3})[:.](\d{2})$/);
+      return m ? Number(m[1]) * 60 + Number(m[2]) : null;
+    };
+    const fmtMmSsLocal = (sec) => {
+      const s = Math.max(0, Math.round(sec));
+      return `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
+    };
+
+    for (const st of stepsList) {
+      if (!st || st.isIncomplete) continue;
+      let targetEnd = String(st.endTime || "").trim();
+      const targetStart = String(st.startTime || "").trim();
+      if (!targetEnd && targetStart) {
+        const sSec = parseMmSsLocal(targetStart);
+        if (sSec !== null) {
+          targetEnd = fmtMmSsLocal(sSec + durSec);
+          st.endTime = targetEnd;
+        }
+      }
+      if (!targetEnd) continue;
+
+      const sSec = parseMmSsLocal(targetStart);
+      const eSec = parseMmSsLocal(targetEnd);
+      const stepWindowSamples = (sSec !== null && eSec !== null && eSec > sSec)
+        ? Math.max(2, Math.min(6, Math.floor((eSec - sSec) / 10)))
+        : 6;
+
+      const rr = findRowRangeByEndTime(innObj, targetEnd, stepWindowSamples, rangeOpts);
+      if (rr) {
+        st.fromRow = rr.fromRow;
+        st.toRow = rr.toRow;
+        const ex = extractStepAveragesFromInnocor(innObj, rr.fromRow, rr.toRow);
+        if (ex) {
+          st.vo2Lmin = ex.vo2Lmin;
+          st.vco2Lmin = ex.vco2Lmin;
+          st.veLmin = ex.veLmin;
+          st.rf = ex.rf;
+          st.rq = ex.rq;
+          st.cvVo2Pct = ex.cvVo2Pct;
+          if (ex.hrAvg && !st.hr) st.hr = ex.hrAvg;
+          mappedCount++;
+        }
+      }
+    }
+    return mappedCount > 0;
+  };
+
+  const hasUserEnteredStepTimings = (stepsList, isSubmaxOrStepRunning = false) => {
+    if (!Array.isArray(stepsList) || !stepsList.length) return false;
+    return stepsList.some((s) => {
+      const hasT = Boolean(String(s?.endTime || "").trim() || String(s?.startTime || "").trim());
+      if (!hasT) return false;
+      // On running submax / step-to-max, timestamps start completely blank, so ANY timestamp was entered by user or iPad!
+      if (isSubmaxOrStepRunning) return true;
+      // On cycling / max-ramp (where template pre-fills 00:00->04:00), preserve if flagged from iPad / manual edit OR if lactate/HR was entered alongside it!
+      return Boolean(s.timeEnteredByUser || s.fromIpad || s.lactate !== null || s.hr !== null);
+    });
+  };
+
   const applyParsedInnocor = (parsed) => {
     if (!parsed || !parsed.seriesLength) {
       alert("Ingen tidsserierækker (t/s, VO2/mL/min) blev fundet. Tjek at du har valgt en Innocor-fil eller kopieret selve 'Data'-fanen fra Google Sheets.");
@@ -768,13 +938,32 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
     }
     test.innocor = parsed;
     const m = parsed.meta || {};
-    if (m.testDato) test.date = toIsoDateInputValue(m.testDato) || m.testDato;
-    if (m.vaegtKg) test.sessionMetrics.weightKg = m.vaegtKg;
-    if (m.hojdeCm) test.sessionMetrics.heightCm = m.hojdeCm;
+    if (m.testDato && !test.date) test.date = toIsoDateInputValue(m.testDato) || m.testDato;
+
+    // ONLY populate weight & height from Innocor if they are NOT already entered on the test!
+    const hasExistingWeight = Number(test.sessionMetrics?.weightKg) > 0;
+    const hasExistingHeight = Number(test.sessionMetrics?.heightCm) > 0;
+    if (m.vaegtKg && !hasExistingWeight) {
+      test.sessionMetrics.weightKg = m.vaegtKg;
+    }
+    if (m.hojdeCm && !hasExistingHeight) {
+      test.sessionMetrics.heightCm = m.hojdeCm;
+    }
+    // Refresh W/kg on cycling steps if weight just arrived from Innocor
+    if (test.modality === "cycling" && Number(test.sessionMetrics?.weightKg) > 0) {
+      const wNow = Number(test.sessionMetrics.weightKg);
+      for (const s of test.steps || []) {
+        if (Number(s.intensity) > 0) s.inclineOrWkg = +(Number(s.intensity) / wNow).toFixed(2);
+      }
+      for (const ms of test.maxPhase?.steps || []) {
+        if (Number(ms.intensity) > 0) ms.inclineOrWkg = +(Number(ms.intensity) / wNow).toFixed(2);
+      }
+    }
+
     if (athlete) {
-      if (m.fodt) athlete.profile.dob = m.fodt;
-      if (m.kon) athlete.profile.sex = m.kon;
-      if (m.groupTag && !athlete.profile.groupTag) {
+      if (m.fodt && !athlete.profile?.dob) athlete.profile.dob = m.fodt;
+      if (m.kon && !athlete.profile?.sex) athlete.profile.sex = m.kon;
+      if (m.groupTag && !athlete.profile?.groupTag) {
         athlete.profile.groupTag = m.groupTag;
         athlete.profile.tags = [m.groupTag];
       }
@@ -785,7 +974,7 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
         test.equipment.gasAnalyzer = "Oxigraf / BBB (gammel maskine)";
       }
     }
-    const dobToUse = m.fodt || athlete?.profile?.dob;
+    const dobToUse = athlete?.profile?.dob || m.fodt;
     if (dobToUse) {
       const th = calcTheoreticalMaxHr(dobToUse, test.date);
       if (th) test.sessionMetrics.estMaxHr = th;
@@ -799,84 +988,105 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
       hrSource: m.hrKilde || test.environment?.hrSource || ""
     };
 
+    const isRunningStepProtocol = test.modality === "running" && test.protocolType !== "vo2_max";
+    const preserveMainTimings = hasUserEnteredStepTimings(test.steps, isRunningStepProtocol);
+
     const populateCombinedFromSingleFile = (innObj) => {
       ensureMaxPhaseOnTest(test);
       const sp = detectPauseSplitInSingleInnocor(innObj);
       const subRange = sp.splitFound ? { minSeqRow: 1, maxSeqRow: sp.submaxEndRow } : {};
-      const autoSub = test.modality === "cycling"
-        ? autoSliceContinuousStepIntervals(innObj, test.stepDurationMin || 4, subRange)
-        : autoDetectStepIntervals(innObj, subRange);
 
-      if (autoSub.length >= 2) {
-        test.steps = autoSub.map((as, idx) => {
-          const prev = test.steps?.[idx];
-          const inten = as.detectedWatt ?? prev?.intensity ?? null;
-          return {
-            id: prev?.id || `s_${Date.now()}_${idx}`,
-            name: prev?.name || `Interval ${idx + 1}`,
-            startTime: as.fromMmSs,
-            endTime: as.toMmSs,
-            intensity: inten,
-            lactate: prev?.lactate ?? null,
-            hr: as.hrAvg ?? prev?.hr ?? null,
-            inclineOrWkg: test.modality === "cycling" && test.sessionMetrics.weightKg && inten ? +(inten / test.sessionMetrics.weightKg).toFixed(2) : (prev?.inclineOrWkg ?? test.fixedInclinePct ?? 0),
-            fromRow: as.fromRow,
-            toRow: as.toRow,
-            vo2Lmin: as.vo2Lmin,
-            vco2Lmin: as.vco2Lmin,
-            veLmin: as.veLmin,
-            rf: as.rf,
-            rq: as.rq,
-            cvVo2Pct: as.cvVo2Pct
-          };
-        });
-      }
+      if (preserveMainTimings) {
+        // Keep exact user / iPad intervals & timestamps and extract 60s Innocor VO2 at those endTimes!
+        mapExistingTimedStepsToInnocor(test.steps, innObj, test.stepDurationMin || (test.modality === "cycling" ? 4 : 3));
+      } else {
+        const autoSub = test.modality === "cycling"
+          ? autoSliceContinuousStepIntervals(innObj, test.stepDurationMin || 4, subRange)
+          : autoDetectStepIntervals(innObj, subRange);
 
-      if (sp.splitFound && test.maxPhase.fileMode !== "separate_file") {
-        const maxRange = { minSeqRow: sp.maxStartRow, maxSeqRow: sp.maxEndRow, maxMinutes: test.modality === "cycling" ? 6 : 12 };
-        const rampSlices = autoSliceContinuousRampIntervals(innObj, maxRange);
-        if (rampSlices.length >= 2) {
-          const defSpd = test.maxPhase.rampStartSpeed ?? test.steps?.[test.steps.length - 1]?.intensity ?? (test.modality === "cycling" ? 320 : 13.0);
-          test.maxPhase.fromRow = rampSlices[0].fromRow;
-          test.maxPhase.toRow = rampSlices[rampSlices.length - 1].toRow;
-          test.maxPhase.steps = rampSlices.map((rs, idx) => {
-            const prevM = test.maxPhase.steps?.[idx];
-            const inten = test.modality === "cycling" ? (test.maxPhase.allOutWatt ?? prevM?.intensity ?? defSpd) : (prevM?.intensity ?? defSpd);
+        if (autoSub.length >= 2) {
+          test.steps = autoSub.map((as, idx) => {
+            const prev = test.steps?.[idx];
+            const inten = as.detectedWatt ?? prev?.intensity ?? null;
             return {
-              id: prevM?.id || `ms_${Date.now()}_${idx}`,
-              name: rs.name,
-              startTime: rs.fromMmSs,
-              endTime: rs.toMmSs,
+              id: prev?.id || `s_${Date.now()}_${idx}`,
+              name: prev?.name || `Interval ${idx + 1}`,
+              startTime: as.fromMmSs,
+              endTime: as.toMmSs,
               intensity: inten,
-              lactate: null,
-              hr: rs.hrAvg ?? prevM?.hr ?? null,
-              inclineOrWkg: test.modality === "cycling"
-                ? (test.sessionMetrics.weightKg && inten ? +(inten / test.sessionMetrics.weightKg).toFixed(2) : 0)
-                : (prevM?.inclineOrWkg ?? rs.defaultIncline),
-              fromRow: rs.fromRow,
-              toRow: rs.toRow,
-              vo2Lmin: rs.vo2Lmin,
-              vco2Lmin: rs.vco2Lmin,
-              veLmin: rs.veLmin,
-              rf: rs.rf,
-              rq: rs.rq,
-              cvVo2Pct: rs.cvVo2Pct
+              lactate: prev?.lactate ?? null,
+              hr: as.hrAvg ?? prev?.hr ?? null,
+              inclineOrWkg: test.modality === "cycling" && test.sessionMetrics.weightKg && inten ? +(inten / test.sessionMetrics.weightKg).toFixed(2) : (prev?.inclineOrWkg ?? test.fixedInclinePct ?? 0),
+              fromRow: as.fromRow,
+              toRow: as.toRow,
+              vo2Lmin: as.vo2Lmin,
+              vco2Lmin: as.vco2Lmin,
+              veLmin: as.veLmin,
+              rf: as.rf,
+              rq: as.rq,
+              cvVo2Pct: as.cvVo2Pct
             };
           });
         }
-        const pk = findPeakVo2Window(innObj, 3, { minSeqRow: sp.maxStartRow, maxSeqRow: sp.maxEndRow });
-        if (pk) {
-          test.maxData = {
-            ...test.maxData,
-            fromRow: pk.fromRow,
-            toRow: pk.toRow,
-            vo2Lmin: pk.vo2Lmin,
-            vco2Lmin: pk.vco2Lmin,
-            veLmin: pk.veLmin,
-            rq: pk.peakSeriesRq || pk.rq,
-            hr: pk.peakSeriesHr || pk.hrAvg || test.maxData?.hr || null
-          };
-          if (pk.peakSeriesHr && !test.sessionMetrics.measuredMaxHr) test.sessionMetrics.measuredMaxHr = pk.peakSeriesHr;
+      }
+
+      if (test.maxPhase.fileMode !== "separate_file") {
+        const preserveMaxPhaseTimings = hasUserEnteredStepTimings(test.maxPhase.steps, false);
+        const lastSubRow = (test.steps || []).reduce((mxR, s) => Math.max(mxR, Number(s.toRow) || 0), 0);
+        const maxStart = sp.splitFound ? sp.maxStartRow : (lastSubRow > 1 ? lastSubRow + 2 : 1);
+        const maxEnd = innObj.series[innObj.series.length - 1].seqRow;
+
+        if (preserveMaxPhaseTimings) {
+          mapExistingTimedStepsToInnocor(test.maxPhase.steps, innObj, 1, maxStart > 1 ? { minSeqRow: maxStart } : {});
+        } else if (sp.splitFound) {
+          const maxRange = { minSeqRow: sp.maxStartRow, maxSeqRow: sp.maxEndRow, maxMinutes: test.modality === "cycling" ? 6 : 12 };
+          const rampSlices = autoSliceContinuousRampIntervals(innObj, maxRange);
+          if (rampSlices.length >= 2) {
+            const defSpd = test.maxPhase.rampStartSpeed ?? test.steps?.[test.steps.length - 1]?.intensity ?? (test.modality === "cycling" ? 320 : 13.0);
+            test.maxPhase.fromRow = rampSlices[0].fromRow;
+            test.maxPhase.toRow = rampSlices[rampSlices.length - 1].toRow;
+            test.maxPhase.steps = rampSlices.map((rs, idx) => {
+              const prevM = test.maxPhase.steps?.[idx];
+              const inten = test.modality === "cycling" ? (test.maxPhase.allOutWatt ?? prevM?.intensity ?? defSpd) : (prevM?.intensity ?? defSpd);
+              return {
+                id: prevM?.id || `ms_${Date.now()}_${idx}`,
+                name: rs.name,
+                startTime: rs.fromMmSs,
+                endTime: rs.toMmSs,
+                intensity: inten,
+                lactate: null,
+                hr: rs.hrAvg ?? prevM?.hr ?? null,
+                inclineOrWkg: test.modality === "cycling"
+                  ? (test.sessionMetrics.weightKg && inten ? +(inten / test.sessionMetrics.weightKg).toFixed(2) : null)
+                  : (prevM?.inclineOrWkg ?? rs.defaultIncline),
+                fromRow: rs.fromRow,
+                toRow: rs.toRow,
+                vo2Lmin: rs.vo2Lmin,
+                vco2Lmin: rs.vco2Lmin,
+                veLmin: rs.veLmin,
+                rf: rs.rf,
+                rq: rs.rq,
+                cvVo2Pct: rs.cvVo2Pct
+              };
+            });
+          }
+        }
+
+        if (maxEnd > maxStart) {
+          const pk = findPeakVo2Window(innObj, 3, maxStart > 1 ? { minSeqRow: maxStart, maxSeqRow: maxEnd } : {});
+          if (pk) {
+            test.maxData = {
+              ...test.maxData,
+              fromRow: pk.fromRow,
+              toRow: pk.toRow,
+              vo2Lmin: pk.vo2Lmin,
+              vco2Lmin: pk.vco2Lmin,
+              veLmin: pk.veLmin,
+              rq: pk.peakSeriesRq || pk.rq,
+              hr: pk.peakSeriesHr || pk.hrAvg || test.maxData?.hr || null
+            };
+            if (pk.peakSeriesHr && !test.sessionMetrics.measuredMaxHr) test.sessionMetrics.measuredMaxHr = pk.peakSeriesHr;
+          }
         }
       }
       return sp;
@@ -884,6 +1094,12 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
 
     if (isCombined) {
       populateCombinedFromSingleFile(parsed);
+    } else if (preserveMainTimings) {
+      // User / iPad already entered timestamps -> keep their exact steps & timestamps and extract Innocor values at those times!
+      const fallbackDur = test.protocolType === "vo2_max" && test.modality === "running"
+        ? 1
+        : (test.stepDurationMin || (test.modality === "cycling" ? 4 : 3));
+      mapExistingTimedStepsToInnocor(test.steps, parsed, fallbackDur);
     } else if (test.protocolType === "vo2_max") {
       const rampSlices = autoSliceContinuousRampIntervals(parsed);
       if (rampSlices.length >= 2) {
@@ -892,7 +1108,7 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
           const prev = test.steps?.[idx];
           const inten = prev?.intensity ?? baseSpd;
           const incOrWkg = test.modality === "cycling"
-            ? (test.sessionMetrics.weightKg && inten ? +(inten / test.sessionMetrics.weightKg).toFixed(2) : 0)
+            ? (test.sessionMetrics.weightKg && inten ? +(inten / test.sessionMetrics.weightKg).toFixed(2) : null)
             : (prev?.inclineOrWkg !== undefined && prev?.inclineOrWkg !== null ? prev.inclineOrWkg : rs.defaultIncline);
           return {
             id: prev?.id || `s_${Date.now()}_${idx}`,
@@ -1259,7 +1475,7 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
           : "–";
       }
       if (econCell) {
-        const wKg = Number(sm.weightKg) || 75;
+        const wKg = Number(sm.weightKg) > 0 ? Number(sm.weightKg) : null;
         const inten = Number(step.intensity);
         if (!isCycling && typeof step.vo2Lmin === "number" && inten > 0 && wKg > 0) {
           const econ = ((step.vo2Lmin * 1000) / wKg) * (60 / inten);
@@ -1443,7 +1659,7 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
 
           if (guideText && guideReadout) {
             const durSec = ex.sampleCount * 10;
-            const wKg = Number(sm.weightKg) || 75;
+            const wKg = Number(sm.weightKg) > 0 ? Number(sm.weightKg) : null;
             const kond = ex.vo2Lmin && wKg ? ((ex.vo2Lmin * 1000) / wKg).toFixed(1) : "–";
             guideText.innerHTML = `🔥 <strong>MAX-vindue (${durSec}s):</strong> Skub hen på kurvens højeste top (typisk 3 målinger = 30 sek).`;
             guideReadout.textContent = `${ex.fromMmSs}–${ex.toMmSs} (#${newFrom}–${newTo}) · VO2max: ${ex.vo2Lmin ? ex.vo2Lmin.toFixed(2) + " L/min" : "–"} (${kond} ml/kg/min)`;
@@ -1677,7 +1893,7 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
         return;
       }
       const chosenMode = modeSel?.value || "auto";
-      const res = parsePastedStepsFromOldSheet(raw, test.steps, test.modality, sm.weightKg || 75, chosenMode);
+      const res = parsePastedStepsFromOldSheet(raw, test.steps, test.modality, sm.weightKg || null, chosenMode);
       if (!res) {
         previewBox.innerHTML = `<span style="color:#b91c1c;font-weight:600;">Kunne ikke finde gyldige tal i det indsatte.</span>`;
         return;
@@ -1730,7 +1946,7 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
         const raw = ta.value || "";
         if (!raw.trim()) return alert("Sæt først tallene ind i tekstboksen med Ctrl+V.");
         const chosenMode = modeSel?.value || "auto";
-        const res = parsePastedStepsFromOldSheet(raw, test.steps, test.modality, sm.weightKg || 75, chosenMode);
+        const res = parsePastedStepsFromOldSheet(raw, test.steps, test.modality, sm.weightKg || null, chosenMode);
         if (!res) return alert("Kunne ikke genkende tal i det indsatte.");
         modal.classList.add("hidden");
         applyParsedStepsResult(res, "lactate", 0);
@@ -1749,7 +1965,7 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
     const cls = e.target.className || "";
     const forcedMode = cls.includes("s-int") ? "intensity_only" : cls.includes("s-hr") ? (clip.includes("\t") ? "auto" : "hr_only") : cls.includes("s-lac") ? (clip.includes("\t") ? "auto" : "lactate_only") : "auto";
     const field = cls.includes("s-int") ? "intensity" : cls.includes("s-hr") ? "hr" : cls.includes("s-vo2") ? "vo2Lmin" : "lactate";
-    const res = parsePastedStepsFromOldSheet(clip, test.steps, test.modality, sm.weightKg || 75, forcedMode);
+    const res = parsePastedStepsFromOldSheet(clip, test.steps, test.modality, sm.weightKg || null, forcedMode);
     if (!res) return alert("Kunne ikke genkende trindata i udklipsholderen.");
     applyParsedStepsResult(res, field, rowIdx);
   });
@@ -1832,11 +2048,15 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
       if (lacEl) step.lactate = numOrNull(lacEl.value);
       step.hr = numOrNull(tr.querySelector(".s-hr").value);
       const incEl = tr.querySelector(".s-inc");
-      step.inclineOrWkg = incEl ? numOrNull(incEl.value) : (test.fixedInclinePct ?? 0);
-      step.fromRow = intOrNull(tr.querySelector(".s-r1").value);
-      step.toRow = intOrNull(tr.querySelector(".s-r2").value);
-      step.vo2Lmin = numOrNull(tr.querySelector(".s-vo2").value);
-      step.veLmin = numOrNull(tr.querySelector(".s-ve").value);
+      if (incEl) step.inclineOrWkg = numOrNull(incEl.value);
+      else if (!isCycling && !isPureMax) step.inclineOrWkg = test.fixedInclinePct ?? 0;
+      const r1El = tr.querySelector(".s-r1");
+      if (r1El) step.fromRow = intOrNull(r1El.value);
+      const r2El = tr.querySelector(".s-r2");
+      if (r2El) step.toRow = intOrNull(r2El.value);
+      step.vo2Lmin = numOrNull(tr.querySelector(".s-vo2")?.value);
+      const veEl = tr.querySelector(".s-ve");
+      if (veEl) step.veLmin = numOrNull(veEl.value);
 
       if (isCycling && step.intensity && sm.weightKg) {
         step.inclineOrWkg = +(step.intensity / sm.weightKg).toFixed(2);
@@ -1865,7 +2085,7 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
       saveAndRender();
     };
 
-    tr.querySelector(".s-end")?.addEventListener("change", () => syncRow(true));
+    tr.querySelector(".s-end")?.addEventListener("change", () => { step.timeEnteredByUser = Boolean(String(tr.querySelector(".s-end").value || "").trim()); syncRow(true); });
     tr.querySelectorAll("input:not(.s-end)").forEach((inp) => inp.addEventListener("change", () => syncRow(false)));
 
     tr.querySelector(".s-fetch")?.addEventListener("click", () => {
@@ -1932,15 +2152,18 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
   // Max row bindings (supports both standard max row and combined Del 2 max row)
   const syncMax = () => {
     const lacInp = document.getElementById("mxLacCombined") || document.getElementById("mxLac") || document.getElementById("mxLacTop");
+    const r1El = document.getElementById("mxR1");
+    const r2El = document.getElementById("mxR2");
+    const veEl = document.getElementById("mxVe");
     test.maxData = {
       ...test.maxData,
       intensity: numOrNull(document.getElementById("mxInt")?.value),
       lactate: lacInp ? numOrNull(lacInp.value) : test.maxData?.lactate ?? null,
       hr: numOrNull(document.getElementById("mxHr")?.value),
-      fromRow: intOrNull(document.getElementById("mxR1")?.value),
-      toRow: intOrNull(document.getElementById("mxR2")?.value),
+      fromRow: r1El ? intOrNull(r1El.value) : (test.maxData?.fromRow ?? null),
+      toRow: r2El ? intOrNull(r2El.value) : (test.maxData?.toRow ?? null),
       vo2Lmin: numOrNull(document.getElementById("mxVo2")?.value),
-      veLmin: numOrNull(document.getElementById("mxVe")?.value)
+      veLmin: veEl ? numOrNull(veEl.value) : (test.maxData?.veLmin ?? null)
     };
     saveAndRender();
   };
@@ -2031,9 +2254,23 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
     const applyParsedSecondInnocor = (parsed2) => {
       if (!parsed2?.seriesLength) return alert("Ingen tidsserierækker fundet i Fil #2.");
       ensureMaxPhaseOnTest(test);
+      const m2 = parsed2.meta || {};
+      if (m2.vaegtKg && !(Number(test.sessionMetrics?.weightKg) > 0)) test.sessionMetrics.weightKg = m2.vaegtKg;
+      if (m2.hojdeCm && !(Number(test.sessionMetrics?.heightCm) > 0)) test.sessionMetrics.heightCm = m2.hojdeCm;
       test.maxPhase.fileMode = "separate_file";
       test.maxPhase.innocor = parsed2;
-      sliceMaxFromTargetInnocor(parsed2);
+      if (hasUserEnteredStepTimings(test.maxPhase.steps, false)) {
+        mapExistingTimedStepsToInnocor(test.maxPhase.steps, parsed2, 1);
+        const pk = findPeakVo2Window(parsed2, 3);
+        if (pk) {
+          test.maxData = { ...test.maxData, fromRow: pk.fromRow, toRow: pk.toRow, vo2Lmin: pk.vo2Lmin, vco2Lmin: pk.vco2Lmin, veLmin: pk.veLmin, rq: pk.peakSeriesRq || pk.rq, hr: pk.peakSeriesHr || pk.hrAvg || test.maxData?.hr || null };
+          if (pk.peakSeriesHr && (!test.sessionMetrics.measuredMaxHr || pk.peakSeriesHr > test.sessionMetrics.measuredMaxHr)) {
+            test.sessionMetrics.measuredMaxHr = pk.peakSeriesHr;
+          }
+        }
+      } else {
+        sliceMaxFromTargetInnocor(parsed2);
+      }
       saveAndRender();
     };
 
@@ -2184,9 +2421,11 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
         ms.intensity = numOrNull(tr.querySelector(".ms-int").value);
         ms.inclineOrWkg = numOrNull(tr.querySelector(".ms-inc").value) ?? 0;
         ms.hr = numOrNull(tr.querySelector(".ms-hr").value);
-        ms.fromRow = intOrNull(tr.querySelector(".ms-r1").value);
-        ms.toRow = intOrNull(tr.querySelector(".ms-r2").value);
-        ms.vo2Lmin = numOrNull(tr.querySelector(".ms-vo2").value);
+        const mr1El = tr.querySelector(".ms-r1");
+        if (mr1El) ms.fromRow = intOrNull(mr1El.value);
+        const mr2El = tr.querySelector(".ms-r2");
+        if (mr2El) ms.toRow = intOrNull(mr2El.value);
+        ms.vo2Lmin = numOrNull(tr.querySelector(".ms-vo2")?.value);
         if (isCycling && ms.intensity && sm.weightKg) ms.inclineOrWkg = +(ms.intensity / sm.weightKg).toFixed(2);
         if (autoLookup && maxInn?.series?.length && ms.endTime) {
           const lastSub = !isSeparateMaxFile ? (test.steps || []).reduce((m, s) => Math.max(m, Number(s.toRow) || 0), 0) : 0;
@@ -2209,7 +2448,7 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
         }
         saveAndRender();
       };
-      tr.querySelector(".ms-end")?.addEventListener("change", () => syncMaxPhaseRow(true));
+      tr.querySelector(".ms-end")?.addEventListener("change", () => { ms.timeEnteredByUser = Boolean(String(tr.querySelector(".ms-end").value || "").trim()); syncMaxPhaseRow(true); });
       tr.querySelectorAll("input:not(.ms-end)").forEach((inp) => inp.addEventListener("change", () => syncMaxPhaseRow(false)));
       tr.querySelector(".ms-fetch")?.addEventListener("click", () => {
         syncMaxPhaseRow(false);

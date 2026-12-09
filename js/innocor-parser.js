@@ -560,7 +560,7 @@ export async function parseInnocorFile(file) {
 }
 
 // Smart importer for pasting Excel / old spreadsheet columns or tables with explicit mode & Danish decimal safety!
-export function parsePastedStepsFromOldSheet(rawText, existingSteps = [], modality = "running", weightKg = 75, pasteMode = "auto") {
+export function parsePastedStepsFromOldSheet(rawText, existingSteps = [], modality = "running", weightKg = null, pasteMode = "auto") {
   const lines = String(rawText || "").replace(/^\uFEFF/, "").split(/\r?\n/).filter((l) => l.trim().length > 0);
   if (!lines.length) return null;
 

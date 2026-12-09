@@ -19,6 +19,7 @@
   <link rel="stylesheet" href="css/feedback-print.css" media="all" />
   <!-- SheetJS for direct .xls / .xlsx Innocor workbook import (multi-sheet aware) -->
   <script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js" defer></script>
+  <script src="https://cdn.jsdelivr.net/npm/html2canvas@1.4.1/dist/html2canvas.min.js" defer></script>
   <script>
     if (window.location.hash && window.location.hash.indexOf("ipad=") !== -1) {
       document.documentElement.classList.add("is-ipad-mode");
@@ -218,12 +219,10 @@
             <button type="button" id="modalModRunningBtn" class="big-mod-btn active">
               <span class="big-mod-emoji" aria-hidden="true">🏃</span>
               <span class="big-mod-title">Løb</span>
-              <span class="big-mod-sub">km/t · pace (min/km) · løbeøkonomi</span>
             </button>
             <button type="button" id="modalModCyclingBtn" class="big-mod-btn">
               <span class="big-mod-emoji" aria-hidden="true">🚴</span>
               <span class="big-mod-title">Cykling</span>
-              <span class="big-mod-sub">Watt · W/kg · all-out &amp; peak watt</span>
             </button>
           </div>
         </div>

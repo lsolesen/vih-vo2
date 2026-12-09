@@ -195,8 +195,25 @@ export function computeLactateCalculationsTable(steps, hrReg, vo2Reg, showModDma
   const earlyMin = Math.min(...earlySlice.map((p) => p.lac));
   const overallMin = Math.min(...pts.map((p) => p.lac));
   const bsln = overallMin < earlyMin ? overallMin : earlyMin;
+  // Pick the LAST point at the baseline minimum before lactate starts climbing (e.g. 11.0 km/t @ 2.8 mM after 10.0 km/t @ 2.9 mM!)
+  let bslnIdx = 0;
+  for (let i = 0; i < pts.length; i++) {
+    if (pts[i].lac <= bsln + 0.001) bslnIdx = i;
+  }
+  const bslnPt = pts[bslnIdx];
   const hrAt = (x) => (hrReg && typeof x === "number" ? hrReg.slope * x + hrReg.intercept : null);
   const vo2At = (x) => (vo2Reg && typeof x === "number" ? vo2Reg.slope * x + vo2Reg.intercept : null);
+
+  const bslnRow = {
+    id: "bsln_base",
+    label: "Bsln (Bundpunkt)",
+    role: "bsln",
+    available: Boolean(bslnPt),
+    intensity: bslnPt ? bslnPt.x : null,
+    lactate: bslnPt ? bslnPt.lac : null,
+    hr: bslnPt ? (Number.isFinite(bslnPt.hr) && bslnPt.hr > 0 ? bslnPt.hr : hrAt(bslnPt.x)) : null,
+    vo2: bslnPt ? vo2At(bslnPt.x) : null
+  };
 
   const rows = [
     { id: "bsln_05", label: "Bsln + 0.5 (LT1)", offset: 0.5, role: "lt1" },
@@ -234,7 +251,7 @@ export function computeLactateCalculationsTable(steps, hrReg, vo2Reg, showModDma
     }
   }
 
-  return rows;
+  return [bslnRow, ...rows];
 }
 
 function computeStepPlateauStatus(step, rawSeries, isPureMaxTest) {
@@ -465,7 +482,8 @@ function computeCyclingPowerProfile({ test, weightKg, lt1, lt2, allOut5MinWatt, 
 }
 
 export function analyzeTest(test, athleteProfile = {}) {
-  const weightKg = Number(test.sessionMetrics?.weightKg) || 75;
+  const rawWeightKg = Number(test.sessionMetrics?.weightKg);
+  const weightKg = Number.isFinite(rawWeightKg) && rawWeightKg > 0 ? rawWeightKg : null;
   const isCombinedTest = Boolean(
     test.protocolType === "combined_submax_max" ||
     test.templateKey === "run_combined" ||
@@ -1268,7 +1286,7 @@ export function analyzeMaxProgressionAndPlateau({
         : (prevDeltaMl > 80 ? prevDeltaMl : 160);
 
     // Taylor criterion (< 150 mL/min or < 2.1 mL/kg/min) OR < 50% of theoretical ACSM O2 cost increase of final grade/speed step!
-    const taylorCutoffMl = Math.min(155, 2.1 * weightKg);
+    const taylorCutoffMl = weightKg > 0 ? Math.min(155, 2.1 * weightKg) : 150;
     const ratioToExpected = expectedLastDeltaMl > 40 ? lastDeltaMl / expectedLastDeltaMl : 1;
 
     if (lastDeltaMl <= Math.min(taylorCutoffMl, expectedLastDeltaMl * 0.55) || lastDeltaMl <= 85) {

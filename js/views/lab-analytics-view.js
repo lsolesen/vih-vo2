@@ -37,7 +37,8 @@ export function renderLabAnalyticsPage({ state, filters = {}, onFilterChange, on
       const an = analyzeTest(t, prof);
       const effVo2Max = an.vo2MaxLmin || an.deepPhysiology?.projectedVo2MaxLmin || null;
       const effKondital = an.kondital || an.deepPhysiology?.projectedKondital || null;
-      const weightKg = Number(t.sessionMetrics?.weightKg) || 75;
+      const rawW = Number(t.sessionMetrics?.weightKg);
+      const weightKg = Number.isFinite(rawW) && rawW > 0 ? rawW : null;
       const lt1Int = an.lt1?.intensity || null;
       const lt2Int = an.lt2?.intensity || null;
       const ftpWkg = t.modality === "cycling" && lt2Int && weightKg > 0 ? lt2Int / weightKg : null;

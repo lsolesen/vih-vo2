@@ -226,15 +226,37 @@ export const PROTOCOL_TEMPLATES = Object.fromEntries(
   [...PROTOCOLS_BY_MODALITY.running, ...PROTOCOLS_BY_MODALITY.cycling].map((p) => [p.key, p])
 );
 
+export function getCanonicalTestKind(t) {
+  if (!t || typeof t !== "object") return "";
+  const mod = t.modality === "cycling" ? "cycling" : "running";
+  if (t.protocolType === "combined_submax_max" || t.templateKey === "run_combined" || t.templateKey === "cycle_combined") {
+    return `${mod}:combined_submax_max`;
+  }
+  if (t.protocolType === "vo2_max" || t.templateKey === "run_vo2_ramp" || t.templateKey === "cycle_5min_allout") {
+    return `${mod}:vo2_max`;
+  }
+  if (t.isMaxTest === false || t.protocolType === "submax_vo2" || t.templateKey === "run_submax_cutoff" || t.templateKey === "cycle_submax_step") {
+    return `${mod}:submax_vo2`;
+  }
+  return `${mod}:vo2_submax_to_max`;
+}
+
+export function areTestsSameProtocolKind(a, b) {
+  if (!a || !b) return false;
+  if (a.modality !== b.modality) return false;
+  return getCanonicalTestKind(a) === getCanonicalTestKind(b);
+}
+
 export function findProtocolMeta(modality, key) {
   const list = PROTOCOLS_BY_MODALITY[modality] || PROTOCOLS_BY_MODALITY.running;
   return list.find((p) => p.key === key) || list[0];
 }
 
-export function buildDefaultMaxPhase(modality, weightKg = 75, wizardConfig = null, existingSteps = []) {
+export function buildDefaultMaxPhase(modality, weightKg = null, wizardConfig = null, existingSteps = []) {
   const isCycling = modality === "cycling";
+  const realW = Number(weightKg) > 0 ? Number(weightKg) : null;
   if (isCycling) {
-    const lastSubW = Number(existingSteps?.[existingSteps.length - 1]?.intensity) || Math.round(weightKg * 3.2);
+    const lastSubW = Number(existingSteps?.[existingSteps.length - 1]?.intensity) || Math.round((realW || 75) * 3.2);
     const target5m = Number(wizardConfig?.allOutTargetWatt) || Math.round((lastSubW * 1.18) / 5) * 5;
     const steps = Array.from({ length: 5 }, (_, idx) => ({
       id: `ms_${Date.now()}_${idx + 1}`,
@@ -244,7 +266,7 @@ export function buildDefaultMaxPhase(modality, weightKg = 75, wizardConfig = nul
       intensity: target5m,
       lactate: null,
       hr: null,
-      inclineOrWkg: weightKg > 0 ? +(target5m / weightKg).toFixed(2) : 0,
+      inclineOrWkg: realW ? +(target5m / realW).toFixed(2) : null,
       fromRow: null,
       toRow: null,
       vo2Lmin: null,
@@ -308,7 +330,8 @@ export function buildDefaultMaxPhase(modality, weightKg = 75, wizardConfig = nul
 
 export function ensureMaxPhaseOnTest(test, wizardConfig = null) {
   if (!test || typeof test !== "object") return test;
-  const weightKg = Number(test.sessionMetrics?.weightKg) || 75;
+  const rawW = Number(test.sessionMetrics?.weightKg);
+  const weightKg = Number.isFinite(rawW) && rawW > 0 ? rawW : null;
   if (!test.maxPhase || typeof test.maxPhase !== "object") {
     test.maxPhase = buildDefaultMaxPhase(test.modality, weightKg, wizardConfig, test.steps || []);
   } else {
@@ -333,13 +356,16 @@ export function createTestOption(modality, tplKey, testNumber = 1, baseMetrics =
   const tpl = findProtocolMeta(modality, tplKey);
   const isCycling = modality === "cycling";
   const isCombined = tpl.protocolType === "combined_submax_max";
-  const weightKg = Number(baseMetrics.weightKg) || 75;
-  const heightCm = Number(baseMetrics.heightCm) || 178;
+  const rawW = baseMetrics.weightKg !== null && baseMetrics.weightKg !== undefined && baseMetrics.weightKg !== "" ? Number(baseMetrics.weightKg) : NaN;
+  const rawH = baseMetrics.heightCm !== null && baseMetrics.heightCm !== undefined && baseMetrics.heightCm !== "" ? Number(baseMetrics.heightCm) : NaN;
+  const weightKg = Number.isFinite(rawW) && rawW > 0 ? rawW : null;
+  const heightCm = Number.isFinite(rawH) && rawH > 0 ? rawH : null;
+  const calcW = weightKg || 75; // internal protocol Watt guess ONLY, never stored as athlete's weight!
   const lab = labSettings || DEFAULT_LAB_SETTINGS;
 
   let steps = [];
   if (tpl.key === "cycle_5min_allout") {
-    const startW = Number(wizardConfig?.startIntensity) || Math.round(weightKg * 4.0);
+    const startW = Number(wizardConfig?.startIntensity) || Math.round(calcW * 4.0);
     steps = [{
       id: `s_${Date.now()}_1`,
       name: "5 min All-Out",
@@ -348,7 +374,7 @@ export function createTestOption(modality, tplKey, testNumber = 1, baseMetrics =
       intensity: startW,
       lactate: null,
       hr: null,
-      inclineOrWkg: +(startW / weightKg).toFixed(2),
+      inclineOrWkg: weightKg ? +(startW / weightKg).toFixed(2) : null,
       fromRow: null,
       toRow: null,
       vo2Lmin: null,
@@ -415,7 +441,7 @@ export function createTestOption(modality, tplKey, testNumber = 1, baseMetrics =
         intensity: val,
         lactate: null,
         hr: null,
-        inclineOrWkg: isCycling ? +(val / weightKg).toFixed(2) : fixedInc,
+        inclineOrWkg: isCycling ? (weightKg ? +(val / weightKg).toFixed(2) : null) : fixedInc,
         fromRow: null,
         toRow: null,
         vo2Lmin: null,
@@ -724,7 +750,7 @@ export function clearStorageCompletely() {
   localStorage.removeItem(STORAGE_KEY);
   for (const k of LEGACY_KEYS) localStorage.removeItem(k);
   const id = `ath_${Date.now()}`;
-  const t = createTestOption("running", "run_submax_to_max", 1, { weightKg: 75, heightCm: 178, estMaxHr: 192 });
+  const t = createTestOption("running", "run_submax_to_max", 1, {});
   const empty = { activeAthleteId: id, activeTestId: t.id, athletes: [{ id, profile: { name: "Ny udøver", dob: "", sex: "Mand" }, tests: [t] }] };
   saveState(empty);
   return empty;

@@ -1,3 +1,4 @@
+import { areTestsSameProtocolKind } from "../storage.js";
 import { installGlobalFocusGuard, restorePendingFocus } from "../focus-guard.js";
 // js/views/analysis-view.js — Tab 2: Visual curves, quick calculation table (NO 2/4 mM), manual LT1/LT2, supporting threshold graphs & protocol-aware diagnostics
 import { analyzeTest, analyzeFatigueAndRecovery, toFiniteNum } from "../physiology.js";
@@ -17,7 +18,7 @@ export function renderAnalysisPage({ athlete, test, onSave }) {
   const steps = analysis.enrichedSteps || [];
 
   // Build intelligent graph & data analysis helper text
-  const baselineTest = (athlete?.tests || []).find((t) => t.id === test.compareWithTestId) || [...(athlete?.tests || [])].reverse().find((t) => t.id !== test.id && t.modality === test.modality) || null;
+  const baselineTest = (athlete?.tests || []).find((t) => t.id === test.compareWithTestId && areTestsSameProtocolKind(t, test)) || [...(athlete?.tests || [])].reverse().find((t) => t.id !== test.id && areTestsSameProtocolKind(t, test)) || null;
   const fatigueReport = analyzeFatigueAndRecovery(test, analysis, baselineTest, athlete?.profile);
   const insights = buildGraphAndProtocolInsights(test, analysis, unit);
 
@@ -191,8 +192,8 @@ export function renderAnalysisPage({ athlete, test, onSave }) {
         <div class="chart-header">
           <h3 class="chart-title">Distribution af fedt og kulhydrat (kcal/min)</h3>
           <div class="chart-legend">
-            <span class="legend-item"><span class="legend-swatch" style="background:#b91c1c"></span>CHO (kcal/min)</span>
-            <span class="legend-item"><span class="legend-swatch" style="background:#2563eb"></span>Fedt (kcal/min)</span>
+            <span class="legend-item"><span class="legend-swatch" style="background:#2563eb"></span>Fedt (bund)</span>
+            <span class="legend-item"><span class="legend-swatch" style="background:#dc2626"></span>+ CHO (stablet total)</span>
           </div>
         </div>
         ${svgFatChoAreaChart(steps, unit)}
@@ -721,7 +722,7 @@ function renderCombinedMaxSubTab(container, test, analysis, insights, fatigueRep
       <div class="max-kpi-mini">
         <span class="mk-lbl">Kondital</span>
         <span class="mk-val" style="color:#0f5c8a;">${analysis.kondital ? `${analysis.kondital.toFixed(1)} ml/kg/min` : "–"}</span>
-        <span class="mk-sub">Vægt: ${analysis.weightKg} kg</span>
+        <span class="mk-sub">Vægt: ${analysis.weightKg ? `${analysis.weightKg} kg` : "Ikke sat"}</span>
       </div>
       <div class="max-kpi-mini">
         <span class="mk-lbl">Maxpuls</span>

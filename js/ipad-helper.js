@@ -258,9 +258,10 @@ function buildSkeletonFromTest(test, athlete, labSettings = null) {
     };
   });
 
-  const firstName = String(athlete?.profile?.name || "").trim().split(/\s+/)[0] || "";
-  const safeTitle = firstName
-    ? `${firstName} · ${test.label || (isCycling ? "Cykeltest" : "Løbetest")}`
+  const fullName = String(athlete?.profile?.name || "").replace(/\S+@\S+\.\S+/g, "").trim();
+  const testDateStr = String(test.date || "").trim();
+  const safeTitle = fullName
+    ? `${fullName} · ${test.label || (isCycling ? "Cykeltest" : "Løbetest")}`
     : (test.label || (isCycling ? "Cykeltest" : "Løbetest"));
 
   const protoInfo = buildProtocolInfoForIpad(test, steps, maxPhaseSteps);
@@ -301,6 +302,8 @@ function buildSkeletonFromTest(test, athlete, labSettings = null) {
     ownerAthleteId: String(athlete?.id || ""),
     ownerTestId: String(test.id || ""),
     title: safeTitle,
+    fullName,
+    testDate: testDateStr,
     athleteInfo,
     knownCategories,
     knownGroups,
@@ -381,8 +384,15 @@ function syncStepArrayFromRemote(localArr, remoteArr, { isCycling, isInclineEdit
     const nextHr = numOrNull(rs.hr);
 
     // NEVER overwrite a non-empty host startTime with an empty string unless explicitly cleared on iPad (`rs.startCleared`)!
+    if (rs.timeEnteredByUser && !localStep.timeEnteredByUser) {
+      localStep.timeEnteredByUser = true;
+      localStep.fromIpad = true;
+      changed = true;
+    }
     if (nextStart && localStep.startTime !== nextStart) {
       localStep.startTime = nextStart;
+      localStep.timeEnteredByUser = true;
+      localStep.fromIpad = true;
       changed = true;
     } else if (!nextStart && rs.startCleared && localStep.startTime) {
       localStep.startTime = "";
@@ -408,6 +418,8 @@ function syncStepArrayFromRemote(localArr, remoteArr, { isCycling, isInclineEdit
     }
     if (nextEnd && localStep.endTime !== nextEnd) {
       localStep.endTime = nextEnd;
+      localStep.timeEnteredByUser = true;
+      localStep.fromIpad = true;
       if (targetInnocor?.series?.length && !localStep.isIncomplete) {
         const rr = findRowRangeByEndTime(targetInnocor, nextEnd, 6, minSeqRow > 1 ? { minSeqRow } : {});
         if (rr) {
@@ -446,7 +458,8 @@ function applyRemoteCaptureToHostTest(test, capData, targetAthlete = null) {
   let changed = false;
   const isCycling = test.modality === "cycling";
   const isPureRunningMax = !isCycling && test.protocolType === "vo2_max";
-  const wKg = Number(test.sessionMetrics?.weightKg) || 75;
+  const rawWKg = Number(test.sessionMetrics?.weightKg);
+  const wKg = Number.isFinite(rawWKg) && rawWKg > 0 ? rawWKg : null;
 
   // Sync Athlete Consent, Email, Category & Predefined Tag entered on iPad back to Host Athlete Profile!
   const ai = capData.athleteInfo;
@@ -844,6 +857,9 @@ export async function openHostIpadQrModal({ test, athlete, labSettings = null, r
               }
             : refreshedSkeleton.athleteInfo;
           await sdk.updateDoc(docRef, {
+            title: refreshedSkeleton.title,
+            fullName: refreshedSkeleton.fullName,
+            testDate: refreshedSkeleton.testDate,
             knownCategories: refreshedSkeleton.knownCategories,
             knownGroups: refreshedSkeleton.knownGroups,
             athleteInfo: mergedAthleteInfo,
@@ -1087,6 +1103,8 @@ function upsertSingleIpadBackup(sessionId, payload, connectionMeta) {
     projectId: connectionMeta?.projectId || "",
     apiKey: connectionMeta?.apiKey || "",
     title: payload.title || "Test",
+    fullName: payload.fullName || "",
+    testDate: payload.testDate || "",
     protocolLabel: payload.protocolLabel || "",
     protocolSummary: payload.protocolSummary || "",
     inclineEditedOnIpad: Boolean(payload.inclineEditedOnIpad),
@@ -1738,6 +1756,7 @@ export async function initIpadHelperMode() {
     if (actionKind === "end_step_now") {
       if (steps[targetIdx]) {
         steps[targetIdx].endTime = nowMmSs;
+        steps[targetIdx].timeEnteredByUser = true;
         steps[targetIdx].manualTouched = true;
         queuePushToCloud();
         renderIpadScreen();
@@ -1960,6 +1979,7 @@ export async function initIpadHelperMode() {
           applyStartTimeSmart(stepIdx, formatted);
         } else {
           st.endTime = formatted;
+          st.timeEnteredByUser = true;
           st.manualTouched = true;
         }
       }
@@ -2238,18 +2258,14 @@ export async function initIpadHelperMode() {
             </select>
           </div>
 
-          <!-- Active Højde, Vægt & Fødselsdato read-only visibility strip -->
-          <div class="ipad-active-bio-strip" aria-label="Registreret højde, vægt og fødselsdato">
-            <span class="ipad-bio-pill ${hasHeight ? "is-active" : "is-missing"}" title="${hasHeight ? "Aktiv højde registreret på testen" : "Højde er endnu ikke indtastet på PC"}">
-              📏 Højde: <strong>${hasHeight ? `${ai.activeHeightCm} cm` : "Ikke sat"}</strong>
-            </span>
-            <span class="ipad-bio-pill ${hasWeight ? "is-active" : "is-missing"}" title="${hasWeight ? "Aktiv vægt registreret på testen" : "Vægt er endnu ikke indtastet på PC"}">
-              ⚖️ Vægt: <strong>${hasWeight ? `${ai.activeWeightKg} kg` : "Ikke sat"}</strong>
-            </span>
-            <span class="ipad-bio-pill ${hasDob ? "is-active" : "is-missing"}" title="${hasDob ? "Aktiv fødselsdato registreret på profilen" : "Fødselsdato er endnu ikke indtastet på PC"}">
-              🎂 Født: <strong>${hasDob ? esc(formatDobDanish(ai.activeDob)) : "Ikke sat"}</strong>
-            </span>
-          </div>
+          <!-- Active Højde, Vægt & Fødselsdato — ONLY shown for values that have actually been entered! -->
+          ${(hasHeight || hasWeight || hasDob) ? `
+            <div class="ipad-active-bio-strip" aria-label="Registreret højde, vægt og fødselsdato">
+              ${hasHeight ? `<span class="ipad-bio-pill is-active">📏 Højde: <strong>${ai.activeHeightCm} cm</strong></span>` : ""}
+              ${hasWeight ? `<span class="ipad-bio-pill is-active">⚖️ Vægt: <strong>${ai.activeWeightKg} kg</strong></span>` : ""}
+              ${hasDob ? `<span class="ipad-bio-pill is-active">🎂 Født: <strong>${esc(formatDobDanish(ai.activeDob))}</strong></span>` : ""}
+            </div>
+          ` : ""}
 
           ${consented ? `
             <button type="button" id="ipadCollapseUserPanelBtn" class="ipad-user-collapse-btn" title="Skjul brugeroplysninger (kan åbnes igen på 👤 Bruger i topbaren)">▴</button>
@@ -2478,7 +2494,8 @@ export async function initIpadHelperMode() {
             <span id="ipadSyncStatusPill" class="ipad-sync-icon-badge" role="status"></span>
             <div>
               <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap;">
-                <h1 style="font-size:15.5px;margin:0;color:#ffffff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:320px;">${esc(sessionState.title)}</h1>
+                <h1 style="font-size:15.5px;margin:0;color:#ffffff;">${esc(sessionState.title)}</h1>
+                ${sessionState.testDate ? `<span class="ipad-date-badge" title="Fastsat testdato">📅 ${esc(formatDobDanish(sessionState.testDate))}</span>` : ""}
                 <span class="ipad-proto-name-badge">📋 ${esc(sessionState.protocolLabel || (isInclineRampMode ? "Maksimal Rampetest (VO2max)" : isCycling ? "Cykeltest" : "Løbetest"))}</span>
                 <span class="ipad-proto-pill">${isCycling ? `🚴 ${durMinTxt}m trin` : isInclineRampMode ? `⛰️ 1m rampe · stigende %` : `🏃 ${durMinTxt}m trin${pauseSec ? ` · ${pauseSec}s pause` : ""}`}</span>
               </div>
@@ -2880,6 +2897,7 @@ export async function initIpadHelperMode() {
         const st = activeSteps[idx];
         if (!st) return;
         st.endTime = secToMmSs(getTimerElapsedSec()) || "00:00";
+        st.timeEnteredByUser = true;
         st.manualTouched = true;
         queuePushToCloud();
         renderIpadScreen();
@@ -3105,14 +3123,17 @@ export async function initIpadHelperMode() {
         } else {
           syncBadgeState = "online";
           if (remote.isPureRunningMax !== undefined) sessionState.isPureRunningMax = remote.isPureRunningMax;
+          if (remote.title) sessionState.title = remote.title;
+          if (remote.fullName !== undefined) sessionState.fullName = remote.fullName;
+          if (remote.testDate !== undefined) sessionState.testDate = remote.testDate;
           if (remote.protocolLabel) sessionState.protocolLabel = remote.protocolLabel;
           if (remote.protocolSummary) sessionState.protocolSummary = remote.protocolSummary;
           if (Array.isArray(remote.knownCategories)) sessionState.knownCategories = remote.knownCategories;
           if (Array.isArray(remote.knownGroups)) sessionState.knownGroups = remote.knownGroups;
           if (remote.athleteInfo && sessionState.athleteInfo) {
-            sessionState.athleteInfo.activeHeightCm = remote.athleteInfo.activeHeightCm ?? sessionState.athleteInfo.activeHeightCm;
-            sessionState.athleteInfo.activeWeightKg = remote.athleteInfo.activeWeightKg ?? sessionState.athleteInfo.activeWeightKg;
-            sessionState.athleteInfo.activeDob = remote.athleteInfo.activeDob ?? sessionState.athleteInfo.activeDob;
+            if ("activeHeightCm" in remote.athleteInfo) sessionState.athleteInfo.activeHeightCm = remote.athleteInfo.activeHeightCm;
+            if ("activeWeightKg" in remote.athleteInfo) sessionState.athleteInfo.activeWeightKg = remote.athleteInfo.activeWeightKg;
+            if ("activeDob" in remote.athleteInfo) sessionState.athleteInfo.activeDob = remote.athleteInfo.activeDob;
           }
 
           if (!isTypingOnIpad && (remote.updatedAt || 0) > (sessionState.updatedAt || 0)) {
