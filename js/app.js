@@ -1,3 +1,4 @@
+import { installGlobalFocusGuard } from "./focus-guard.js";
 // js/app.js — Main application controller (v19: Equipment & Tester tracking, Start-Speed Wizard, Deep Single-Test Physiology & Cross-Athlete Lab Analytics)
 import { loadState, saveState, ensureLabSettings, getSeedState, resetStorageToSeed, clearStorageCompletely, createTestOption, PROTOCOLS_BY_MODALITY, parseAthleteTags, normalizeSexValue, isExampleAthlete, STATIC_DEFAULT_LOGO_CANDIDATES } from "./storage.js";
 import { analyzeTest, calcTheoreticalMaxHr, calculateWizardProtocol, speedToPaceMmSs } from "./physiology.js";
@@ -240,6 +241,8 @@ let wizardState = {
   fixedInclinePct: 1.0,
   stepDurationMin: 3,
   lactateSampleSec: 30,
+  rampSpeedKmh: 13.5,
+  allOutTargetWatt: 300,
   rampFlatMinutes: 2,
   rampFirstJumpPct: 2.0,
   rampInclineStep: 1.0,
@@ -783,9 +786,9 @@ function renderHeaderAndTabs() {
   syncNavigationVisibility();
 }
 
-function openRawInnocorModal() {
+function openRawInnocorModal(customInnocor = null) {
   const test = getActiveTest();
-  const inn = test?.innocor;
+  const inn = (customInnocor && Array.isArray(customInnocor.series)) ? customInnocor : test?.innocor;
   const modal = document.getElementById("rawInnocorModal");
   const body = document.getElementById("rawInnocorModalBody");
   if (!inn || !modal || !body) return;
@@ -906,11 +909,16 @@ function recalcWizardDefaultsFromFitness(ignoreKnownLt2 = false) {
   wizardState.increment = rec.increment;
   wizardState.stepCount = rec.stepCount;
   if (rec.fixedInclinePct !== undefined) wizardState.fixedInclinePct = rec.fixedInclinePct;
+  if (rec.rampSpeedKmh !== undefined) wizardState.rampSpeedKmh = rec.rampSpeedKmh;
+  if (rec.allOutTargetWatt !== undefined) wizardState.allOutTargetWatt = rec.allOutTargetWatt;
   if (rec.rampFlatMinutes !== undefined) wizardState.rampFlatMinutes = rec.rampFlatMinutes;
   if (rec.rampFirstJumpPct !== undefined) wizardState.rampFirstJumpPct = rec.rampFirstJumpPct;
   if (rec.rampInclineStep !== undefined) wizardState.rampInclineStep = rec.rampInclineStep;
   const tplMeta = PROTOCOLS_BY_MODALITY[modalModality]?.find((p) => p.key === modalSelectedTplKey);
-  if (tplMeta?.protocolType === "vo2_submax_to_max") {
+  if (modalModality === "cycling") {
+    wizardState.lactateSampleSec = 0;
+    wizardState.stepDurationMin = tplMeta?.protocolType === "vo2_submax_to_max" ? 3 : 4;
+  } else if (tplMeta?.protocolType === "vo2_submax_to_max") {
     wizardState.stepDurationMin = 3;
     wizardState.lactateSampleSec = 30;
   } else if (tplMeta?.protocolType === "submax_vo2") {
@@ -966,96 +974,64 @@ function renderWizardInputs() {
   const isRunning = modalModality === "running";
   const isRamp = modalSelectedTplKey === "run_vo2_ramp";
   const is5MinAllOut = modalSelectedTplKey === "cycle_5min_allout";
+  const isCombined = modalSelectedTplKey === "run_combined" || modalSelectedTplKey === "cycle_combined";
   const unit = isRunning ? "km/t" : "W";
   const d = Number(wizardState.raceDistKm) || 5;
 
+  const timingNote = isRunning
+    ? (!isRamp ? `Trintid: ${wizardState.stepDurationMin} min · Laktatpause: ${wizardState.lactateSampleSec} sek` : "Kontinuerlig 1-minuts hældningsrampe")
+    : (!is5MinAllOut ? `Trintid: ${wizardState.stepDurationMin} min · Laktat tages uden pause på cyklen` : "5 min maksimal All-Out + Peak Power");
+
   area.innerHTML = `
     <div class="sw-top-row">
-      <div class="sw-title">
-        <span>⚡ 3. Hastigheds- &amp; Protokol-Wizard</span>
-      </div>
-      <span class="help-text" style="color:#cbd5e1;">Trin-opsætning øverst · Dato-/tidsudregner nedenunder</span>
+      <div class="sw-title"><span>⚡ 3. Hastigheds- &amp; Protokol-Wizard</span></div>
+      <span class="help-text" style="color:#cbd5e1;">${timingNote}</span>
     </div>
-
     <div class="sw-fieldsets-stack">
-      <!-- Fieldset 1: Trin, hældning, antal trin og tider -->
       <fieldset class="sw-fieldset">
         <legend class="sw-fieldset-legend">
-          <span>1. Trin, tider &amp; laktatprøve</span>
-          <span style="font-size:10.5px;font-weight:600;color:#94a3b8;">${isRunning && !isRamp ? `Trintid: ${wizardState.stepDurationMin} min · Laktat: ${wizardState.lactateSampleSec} sek` : ""}</span>
+          <span>1. ${isCombined ? "Del 1 Submax + Del 2 Max-opsætning" : "Trin &amp; tider"}</span>
+          <span style="font-size:10.5px;font-weight:600;color:#94a3b8;">${!isRunning ? "🚴 Ingen laktatpauser (kontinuerlig kørsel)" : ""}</span>
         </legend>
         <div class="sw-controls-grid">
           <div class="sw-field">
-            <label for="wizStartInt">${isRamp ? `Startfart (${unit})` : is5MinAllOut ? `Sigte-watt (${unit})` : `Start-trin (${unit})`}</label>
+            <label for="wizStartInt">${isRamp ? `Rampefart (${unit})` : is5MinAllOut ? `5-min sigte (${unit})` : `Start-trin (${unit})`}</label>
             <input id="wizStartInt" type="number" step="0.5" class="sw-input sw-input-accent" style="width:78px;" value="${wizardState.startIntensity}" />
           </div>
-
           ${!isRamp && !is5MinAllOut ? `
             <div class="sw-field">
               <label for="wizInc">+ Pr. trin (${unit})</label>
               <input id="wizInc" type="number" step="0.5" class="sw-input" style="width:68px;" value="${wizardState.increment}" />
-            </div>
-          ` : ""}
-
+            </div>` : ""}
           ${isRamp ? `
-            <div class="sw-field">
-              <label for="wizRampFlatMins">Fladt 0% (min)</label>
-              <input id="wizRampFlatMins" type="number" min="1" max="5" step="1" class="sw-input" style="width:64px;" value="${wizardState.rampFlatMinutes}" />
-            </div>
-            <div class="sw-field">
-              <label for="wizRampFirstJump">1. hop (%)</label>
-              <input id="wizRampFirstJump" type="number" step="0.5" class="sw-input" style="width:62px;" value="${wizardState.rampFirstJumpPct}" />
-            </div>
-            <div class="sw-field">
-              <label for="wizRampStepInc">+ Hæld/min (%)</label>
-              <input id="wizRampStepInc" type="number" step="0.5" class="sw-input" style="width:68px;" value="${wizardState.rampInclineStep}" />
-            </div>
+            <div class="sw-field"><label for="wizRampFlatMins">Fladt 0% (min)</label><input id="wizRampFlatMins" type="number" min="1" max="5" step="1" class="sw-input" style="width:64px;" value="${wizardState.rampFlatMinutes}" /></div>
+            <div class="sw-field"><label for="wizRampFirstJump">1. hop (%)</label><input id="wizRampFirstJump" type="number" step="0.5" class="sw-input" style="width:62px;" value="${wizardState.rampFirstJumpPct}" /></div>
+            <div class="sw-field"><label for="wizRampStepInc">+ Hæld/min (%)</label><input id="wizRampStepInc" type="number" step="0.5" class="sw-input" style="width:68px;" value="${wizardState.rampInclineStep}" /></div>
           ` : (isRunning ? `
-            <div class="sw-field">
-              <label for="wizFixedInc">Hældning (%)</label>
-              <input id="wizFixedInc" type="number" step="0.5" class="sw-input" style="width:66px;" value="${wizardState.fixedInclinePct}" />
-            </div>
-          ` : "")}
-
+            <div class="sw-field"><label for="wizFixedInc">Submax hæld (%)</label><input id="wizFixedInc" type="number" step="0.5" class="sw-input" style="width:66px;" value="${wizardState.fixedInclinePct}" /></div>` : "")}
           ${!is5MinAllOut ? `
-            <div class="sw-field">
-              <label for="wizStepsCount">Antal trin</label>
-              <input id="wizStepsCount" type="number" min="1" max="12" step="1" class="sw-input" style="width:60px;" value="${wizardState.stepCount}" />
-            </div>
-          ` : ""}
-
+            <div class="sw-field"><label for="wizStepsCount">${isCombined ? "Submax trin" : "Antal trin"}</label><input id="wizStepsCount" type="number" min="1" max="12" step="1" class="sw-input" style="width:60px;" value="${wizardState.stepCount}" /></div>` : ""}
+          ${!isRamp && !is5MinAllOut ? `
+            <div class="sw-field"><label for="wizStepDurMin">Trintid (min)</label><input id="wizStepDurMin" type="number" min="1" max="15" step="0.5" class="sw-input" style="width:64px;" value="${wizardState.stepDurationMin}" /></div>` : ""}
           ${isRunning && !isRamp ? `
-            <div class="sw-field">
-              <label for="wizStepDurMin">Trintid (min)</label>
-              <input id="wizStepDurMin" type="number" min="1" max="15" step="0.5" class="sw-input" style="width:64px;" value="${wizardState.stepDurationMin}" />
-            </div>
-            <div class="sw-field">
-              <label for="wizLacSec">Laktatprøve (sek)</label>
-              <input id="wizLacSec" type="number" min="5" max="120" step="5" class="sw-input" style="width:68px;" value="${wizardState.lactateSampleSec}" />
-            </div>
-          ` : ""}
+            <div class="sw-field"><label for="wizLacSec">Laktatpause (s)</label><input id="wizLacSec" type="number" min="0" max="120" step="5" class="sw-input" style="width:68px;" value="${wizardState.lactateSampleSec}" /></div>` : ""}
+          ${isCombined && isRunning ? `
+            <div class="sw-field"><label for="wizRampSpeed">Del 2 Rampefart (km/t)</label><input id="wizRampSpeed" type="number" step="0.5" class="sw-input sw-input-accent" style="width:86px;" value="${wizardState.rampSpeedKmh}" /></div>` : ""}
+          ${isCombined && !isRunning ? `
+            <div class="sw-field"><label for="wizAllOutW">Del 2: 5-min sigte (W)</label><input id="wizAllOutW" type="number" step="5" class="sw-input sw-input-accent" style="width:88px;" value="${wizardState.allOutTargetWatt}" /></div>` : ""}
         </div>
       </fieldset>
-
-      <!-- Fieldset 2: Udregner ud fra indtastet distance/tid -->
       <fieldset class="sw-fieldset">
         <legend class="sw-fieldset-legend">
-          <span>2. Udregner ud fra indtastet tid</span>
+          <span>2. Udregner ud fra niveau / tid</span>
           <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-            ${isRunning ? `
-              <div class="sw-dist-pills" role="group" aria-label="Vælg distance">
-                ${[3, 5, 10].map((km) => `<button type="button" class="sw-dist-pill ${d === km ? "active" : ""}" data-km="${km}">${km} km</button>`).join("")}
-              </div>
-            ` : ""}
-            <button type="button" id="wizApplySuggestedBtn" class="sw-apply-btn" title="Kopiér udregnet forslag op i første fieldset">↑ Kopiér forslag til trin</button>
+            ${isRunning ? `<div class="sw-dist-pills" role="group">${[3, 5, 10].map((km) => `<button type="button" class="sw-dist-pill ${d === km ? "active" : ""}" data-km="${km}">${km} km</button>`).join("")}</div>` : ""}
+            <button type="button" id="wizApplySuggestedBtn" class="sw-apply-btn">↑ Kopiér forslag til trin</button>
           </div>
         </legend>
         <div class="sw-controls-grid">
           ${isRunning ? `
-            <div class="sw-field">
-              <label for="wizDistKm">Distance (km)</label>
-              <input id="wizDistKm" type="number" min="1.5" max="21.1" step="0.5" class="sw-input" style="width:64px;" value="${wizardState.raceDistKm}" />
-            </div>
+            <div class="sw-field"><label for="wizDistKm">Distance (km)</label><input id="wizDistKm" type="number" min="1.5" max="21.1" step="0.5" class="sw-input" style="width:64px;" value="${wizardState.raceDistKm}" /></div>
             <div class="sw-field">
               <label>Tid på ${wizardState.raceDistKm} km (min : sek)</label>
               <div style="display:flex;gap:4px;align-items:center;">
@@ -1063,37 +1039,30 @@ function renderWizardInputs() {
                 <span style="font-weight:800;color:#94a3b8;">:</span>
                 <input id="wizRaceSec" type="number" min="0" max="59" step="5" class="sw-input" style="width:58px;" value="${String(wizardState.raceSec).padStart(2, "0")}" />
               </div>
-            </div>
-          ` : `
-            <div class="sw-field">
-              <label for="wizWkg">Skønnet niveau (FTP W/kg)</label>
-              <input id="wizWkg" type="number" min="1.5" max="6.5" step="0.1" class="sw-input" style="width:76px;" value="${wizardState.cyclingWkg}" />
-            </div>
-          `}
+            </div>` : `
+            <div class="sw-field"><label for="wizWkg">Skønnet niveau (FTP W/kg)</label><input id="wizWkg" type="number" min="1.5" max="6.5" step="0.1" class="sw-input" style="width:76px;" value="${wizardState.cyclingWkg}" /></div>`}
         </div>
       </fieldset>
-    </div>
-  `;
+    </div>`;
 
   const updateSummaryPreview = () => {
     if (!sumEl) return;
     const tel = wizardState.telemetry || {};
     const telemetryChips = isRunning && tel.raceSpeedKmh
-      ? `
-        <div class="sw-telemetry-strip">
+      ? `<div class="sw-telemetry-strip">
           <span class="sw-metric-chip">Forslag start: <strong>${Number(tel.startIntensity || wizardState.startIntensity).toFixed(1)} ${unit}</strong></span>
           <span class="sw-metric-chip">${tel.raceDistKm}k tempo: <strong>${tel.racePace} /km</strong> (${tel.raceSpeedKmh.toFixed(1)} km/t)</span>
           ${tel.raceDistKm !== 5 ? `<span class="sw-metric-chip">Ækv. 5k: <strong>${tel.eq5kTime}</strong> (${tel.v5k.toFixed(1)} km/t)</span>` : ""}
           <span class="sw-metric-chip">Est. LT1: <strong>~${tel.estLt1.toFixed(1)} km/t</strong></span>
           <span class="sw-metric-chip">Est. LT2: <strong>~${tel.estLt2.toFixed(1)} km/t</strong> (${speedToPaceMmSs(tel.estLt2)})</span>
         </div>`
-      : (!isRunning && tel.estFtp ? `
-        <div class="sw-telemetry-strip">
+      : (!isRunning && tel.estFtp ? `<div class="sw-telemetry-strip">
           <span class="sw-metric-chip">Est. FTP: <strong>~${Math.round(tel.estFtp)} W</strong> (${wizardState.cyclingWkg.toFixed(1)} W/kg)</span>
+          ${isCombined || is5MinAllOut ? `<span class="sw-metric-chip">Est. 5-min MAP: <strong>~${Math.round(wizardState.allOutTargetWatt)} W</strong></span>` : ""}
         </div>` : "");
 
     const stagePills = [];
-    const cnt = is5MinAllOut ? 1 : Math.max(1, Math.min(12, Number(wizardState.stepCount) || 7));
+    const cnt = is5MinAllOut ? 1 : Math.max(1, Math.min(12, Number(wizardState.stepCount) || 5));
     const flatM = Math.max(1, Math.round(Number(wizardState.rampFlatMinutes) || 2));
     for (let i = 0; i < cnt; i++) {
       if (isRamp) {
@@ -1107,61 +1076,54 @@ function renderWizardInputs() {
         stagePills.push(`<span class="sw-stage-pill">T${i + 1}: <span>${val} ${unit}</span>${paceHint}</span>`);
       }
     }
-
-    sumEl.innerHTML = `
-      ${telemetryChips}
-      <div class="sw-stage-track">${stagePills.join("")}</div>
-    `;
+    if (isCombined && isRunning) stagePills.push(`<span class="sw-stage-pill" style="border-color:#f87171;color:#fecaca;">Pause → Max-Rampe: <span>${wizardState.rampSpeedKmh} km/t + stigning</span></span>`);
+    else if (isCombined && !isRunning) {
+      stagePills.push(`<span class="sw-stage-pill" style="border-color:#fb923c;color:#fed7aa;">Del 2: <span>5 min All-Out (~${wizardState.allOutTargetWatt} W)</span></span>`);
+      stagePills.push(`<span class="sw-stage-pill" style="border-color:#c084fc;color:#e9d5ff;">Del 3: <span>Peak Power sprints</span></span>`);
+    }
+    sumEl.innerHTML = `${telemetryChips}<div class="sw-stage-track">${stagePills.join("")}</div>`;
   };
 
   updateSummaryPreview();
 
-  document.getElementById("wizApplySuggestedBtn")?.addEventListener("click", () => {
-    recalcWizardDefaultsFromFitness(true);
-    renderWizardInputs();
-  });
-
+  document.getElementById("wizApplySuggestedBtn")?.addEventListener("click", () => { recalcWizardDefaultsFromFitness(true); renderWizardInputs(); });
   area.querySelectorAll(".sw-dist-pill").forEach((pill) => {
-    pill.addEventListener("click", () => {
-      const nextKm = Number(pill.dataset.km) || 5;
-      scaleRaceTimeWhenDistanceChanges(wizardState.raceDistKm, nextKm);
-      recalcWizardDefaultsFromFitness(true);
-      renderWizardInputs();
-    });
+    pill.addEventListener("click", () => { scaleRaceTimeWhenDistanceChanges(wizardState.raceDistKm, Number(pill.dataset.km)); recalcWizardDefaultsFromFitness(true); renderWizardInputs(); });
   });
-
   document.getElementById("wizDistKm")?.addEventListener("change", (e) => {
-    const nextKm = Math.max(1.5, Math.min(21.1, Number(e.target.value) || 5));
-    scaleRaceTimeWhenDistanceChanges(wizardState.raceDistKm, nextKm);
-    recalcWizardDefaultsFromFitness(true);
-    renderWizardInputs();
+    scaleRaceTimeWhenDistanceChanges(wizardState.raceDistKm, Math.max(1.5, Math.min(21.1, Number(e.target.value) || 5)));
+    recalcWizardDefaultsFromFitness(true); renderWizardInputs();
   });
 
-  document.getElementById("wizRaceMin")?.addEventListener("change", (e) => {
-    wizardState.raceMin = Number(e.target.value) || 20;
+  const onFitnessChange = () => {
+    if (isRunning) {
+      wizardState.raceMin = Number(document.getElementById("wizRaceMin")?.value) || 0;
+      wizardState.raceSec = Number(document.getElementById("wizRaceSec")?.value) || 0;
+    } else {
+      wizardState.cyclingWkg = Number(document.getElementById("wizWkg")?.value) || 3.0;
+    }
     recalcWizardDefaultsFromFitness(true);
     renderWizardInputs();
-  });
-  document.getElementById("wizRaceSec")?.addEventListener("change", (e) => {
-    wizardState.raceSec = Number(e.target.value) || 0;
-    recalcWizardDefaultsFromFitness(true);
-    renderWizardInputs();
-  });
-  document.getElementById("wizWkg")?.addEventListener("change", (e) => {
-    wizardState.cyclingWkg = Number(e.target.value) || 3.0;
-    recalcWizardDefaultsFromFitness(true);
-    renderWizardInputs();
-  });
+  };
+  ["wizRaceMin", "wizRaceSec", "wizWkg"].forEach((id) => document.getElementById(id)?.addEventListener("change", onFitnessChange));
 
-  document.getElementById("wizStartInt")?.addEventListener("input", (e) => { wizardState.startIntensity = Number(e.target.value) || 10; updateSummaryPreview(); });
-  document.getElementById("wizInc")?.addEventListener("input", (e) => { wizardState.increment = Number(e.target.value) || 1; updateSummaryPreview(); });
-  document.getElementById("wizFixedInc")?.addEventListener("input", (e) => { wizardState.fixedInclinePct = Number(e.target.value) || 0; updateSummaryPreview(); });
-  document.getElementById("wizRampFlatMins")?.addEventListener("input", (e) => { wizardState.rampFlatMinutes = Number(e.target.value) || 2; updateSummaryPreview(); });
-  document.getElementById("wizRampFirstJump")?.addEventListener("input", (e) => { wizardState.rampFirstJumpPct = Number(e.target.value) || 2; updateSummaryPreview(); });
-  document.getElementById("wizRampStepInc")?.addEventListener("input", (e) => { wizardState.rampInclineStep = Number(e.target.value) || 1; updateSummaryPreview(); });
-  document.getElementById("wizStepsCount")?.addEventListener("input", (e) => { wizardState.stepCount = Number(e.target.value) || 7; updateSummaryPreview(); });
-  document.getElementById("wizStepDurMin")?.addEventListener("input", (e) => { wizardState.stepDurationMin = Number(e.target.value) || 3; updateSummaryPreview(); });
-  document.getElementById("wizLacSec")?.addEventListener("input", (e) => { wizardState.lactateSampleSec = Number(e.target.value) || 30; updateSummaryPreview(); });
+  const onManualProtocolTweak = () => {
+    wizardState.startIntensity = Number(document.getElementById("wizStartInt")?.value) || wizardState.startIntensity;
+    const incEl = document.getElementById("wizInc"); if (incEl) wizardState.increment = Number(incEl.value) || 0;
+    const fIncEl = document.getElementById("wizFixedInc"); if (fIncEl) wizardState.fixedInclinePct = Number(fIncEl.value) || 0;
+    const rFlat = document.getElementById("wizRampFlatMins"); if (rFlat) wizardState.rampFlatMinutes = Math.max(1, Math.round(Number(rFlat.value) || 2));
+    const rJump = document.getElementById("wizRampFirstJump"); if (rJump) wizardState.rampFirstJumpPct = Number(rJump.value) || 2.0;
+    const rStep = document.getElementById("wizRampStepInc"); if (rStep) wizardState.rampInclineStep = Number(rStep.value) || 1.0;
+    const cntEl = document.getElementById("wizStepsCount"); if (cntEl) wizardState.stepCount = Math.max(1, Math.min(12, Number(cntEl.value) || 5));
+    const durEl = document.getElementById("wizStepDurMin"); if (durEl) wizardState.stepDurationMin = Math.max(1, Number(durEl.value) || 4);
+    const lacEl = document.getElementById("wizLacSec"); if (lacEl) wizardState.lactateSampleSec = Math.max(0, Number(lacEl.value) || 0);
+    const rsEl = document.getElementById("wizRampSpeed"); if (rsEl) wizardState.rampSpeedKmh = Number(rsEl.value) || wizardState.rampSpeedKmh;
+    const aoEl = document.getElementById("wizAllOutW"); if (aoEl) wizardState.allOutTargetWatt = Number(aoEl.value) || wizardState.allOutTargetWatt;
+    updateSummaryPreview();
+  };
+  ["wizStartInt", "wizInc", "wizFixedInc", "wizRampFlatMins", "wizRampFirstJump", "wizRampStepInc", "wizStepsCount", "wizStepDurMin", "wizLacSec", "wizRampSpeed", "wizAllOutW"].forEach((id) => {
+    document.getElementById(id)?.addEventListener("input", onManualProtocolTweak);
+  });
 }
 
 function confirmCreateTestFromModal() {
@@ -1522,27 +1484,19 @@ function mergeTestListsSmart(localTests = [], remoteTests = [], deletedTestIdsSe
     } else {
       const localSeriesLen = existing.innocor?.series?.length || 0;
       const remoteSeriesLen = rt.innocor?.series?.length || 0;
-      const bestInnocor = localSeriesLen >= remoteSeriesLen
-        ? (existing.innocor || rt.innocor || null)
-        : (rt.innocor || existing.innocor || null);
-
+      const bestInnocor = localSeriesLen >= remoteSeriesLen ? (existing.innocor || rt.innocor || null) : (rt.innocor || existing.innocor || null);
+      const locMpLen = existing.maxPhase?.innocor?.series?.length || 0;
+      const remMpLen = rt.maxPhase?.innocor?.series?.length || 0;
+      const bestMpInnocor = locMpLen >= remMpLen ? (existing.maxPhase?.innocor || rt.maxPhase?.innocor || null) : (rt.maxPhase?.innocor || existing.maxPhase?.innocor || null);
       const lTime = Number(existing.updatedAt) || 0;
       const rTime = Number(rt.updatedAt) || 0;
-      if (rTime > lTime || (rTime === lTime && remoteSeriesLen > localSeriesLen)) {
-        byId.set(key, {
-          ...existing,
-          ...rt,
-          updatedAt: Math.max(lTime, rTime),
-          innocor: bestInnocor
-        });
-      } else {
-        byId.set(key, {
-          ...rt,
-          ...existing,
-          updatedAt: Math.max(lTime, rTime),
-          innocor: bestInnocor
-        });
+      const winner = (rTime > lTime || (rTime === lTime && remoteSeriesLen > localSeriesLen)) ? { ...existing, ...rt } : { ...rt, ...existing };
+      if (winner.maxPhase || bestMpInnocor) {
+        winner.maxPhase = { ...(existing.maxPhase || {}), ...(rt.maxPhase || {}), ...(winner.maxPhase || {}), innocor: bestMpInnocor };
       }
+      winner.updatedAt = Math.max(lTime, rTime);
+      winner.innocor = bestInnocor;
+      byId.set(key, winner);
     }
   }
   return Array.from(byId.values());
@@ -2092,6 +2046,7 @@ function bindEvents() {
 function esc(s) { return String(s || "").replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;"); }
 
 document.addEventListener("DOMContentLoaded", () => {
+  installGlobalFocusGuard();
   if ("serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "localhost" || location.hostname === "127.0.0.1")) {
     window.addEventListener("load", () => {
       navigator.serviceWorker.register("./sw.js").catch((err) => {

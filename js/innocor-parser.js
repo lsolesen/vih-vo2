@@ -763,14 +763,167 @@ export function parsePastedStepsFromOldSheet(rawText, existingSteps = [], modali
 }
 
 // Upgraded interval detector combining VO2 drop + HR pause drop (>= 10 bpm) + final step capture!
-export function autoDetectStepIntervals(innocor) {
+export function detectPauseSplitInSingleInnocor(innocor) {
   const series = innocor?.series || [];
+  if (series.length < 30) {
+    return { splitFound: false, submaxEndRow: series.length, maxStartRow: 1, maxEndRow: series.length };
+  }
+
+  for (let i = 24; i < series.length - 12; i++) {
+    const sPrev = series[i - 1]?.sec;
+    const sCur = series[i]?.sec;
+    if (typeof sPrev === "number" && typeof sCur === "number" && sCur - sPrev >= 50) {
+      const subPrePeak = Math.max(...series.slice(0, i).map((x) => x.vo2Lmin || 0));
+      const maxPostPeak = Math.max(...series.slice(i).map((x) => x.vo2Lmin || 0));
+      if (subPrePeak > 1.1 && maxPostPeak > 1.3) {
+        return {
+          splitFound: true,
+          reason: "clock_gap",
+          submaxEndRow: series[i - 1].seqRow,
+          pauseStartRow: series[i - 1].seqRow,
+          pauseEndRow: series[i].seqRow,
+          maxStartRow: series[i].seqRow,
+          maxEndRow: series[series.length - 1].seqRow
+        };
+      }
+    }
+  }
+
+  const minSubIdx = Math.min(36, Math.floor(series.length * 0.35));
+  const maxSearchEnd = series.length - 14;
+  let bestValley = null;
+  let i = minSubIdx;
+  while (i < maxSearchEnd) {
+    const prePeak = Math.max(...series.slice(Math.max(0, i - 36), i).map((x) => x.vo2Lmin || 0));
+    const restThresh = Math.min(1.25, Math.max(0.85, prePeak * 0.50));
+    if (prePeak >= 1.4 && (series[i].vo2Lmin || 0) <= restThresh) {
+      let j = i;
+      while (j < series.length - 8 && (series[j].vo2Lmin || 0) <= restThresh * 1.12) j++;
+      const valleyLen = j - i;
+      const postPeak = Math.max(...series.slice(j).map((x) => x.vo2Lmin || 0));
+      if (valleyLen >= 5 && postPeak >= prePeak * 0.88) {
+        const score = valleyLen * 100 + (postPeak - prePeak) * 50;
+        if (!bestValley || score > bestValley.score) {
+          let subEndIdx = i - 1;
+          while (subEndIdx > 6 && (series[subEndIdx].vo2Lmin || 0) < prePeak * 0.75) subEndIdx--;
+          let maxStartIdx = j;
+          while (maxStartIdx < series.length - 8 && (series[maxStartIdx].vo2Lmin || 0) < Math.max(0.95, restThresh * 1.15)) maxStartIdx++;
+          bestValley = {
+            score,
+            submaxEndRow: series[subEndIdx].seqRow,
+            pauseStartRow: series[i].seqRow,
+            pauseEndRow: series[Math.max(i, j - 1)].seqRow,
+            maxStartRow: series[maxStartIdx].seqRow,
+            maxEndRow: series[series.length - 1].seqRow
+          };
+        }
+      }
+      i = Math.max(i + 1, j);
+    } else {
+      i++;
+    }
+  }
+
+  if (bestValley) return { splitFound: true, reason: "rest_valley", ...bestValley };
+  return { splitFound: false, submaxEndRow: series[series.length - 1].seqRow, maxStartRow: 1, maxEndRow: series[series.length - 1].seqRow };
+}
+
+export function autoSliceContinuousStepIntervals(innocor, stepDurationMin = 4, rangeOpts = {}) {
+  const fullSeries = innocor?.series || [];
+  const minSeq = Number(rangeOpts.minSeqRow) || 1;
+  const maxSeq = Number(rangeOpts.maxSeqRow) || Infinity;
+  const series = fullSeries.filter((s) => s.seqRow >= minSeq && s.seqRow <= maxSeq);
+  if (series.length < 8) return [];
+
+  const loads = series.map((s) => (typeof s.load === "number" && Number.isFinite(s.load) ? s.load : parseDkFloat(s.load)));
+  const validLoads = loads.filter((v) => typeof v === "number" && v >= 35);
+  if (validLoads.length >= 12 && Math.max(...validLoads) - Math.min(...validLoads) >= 35) {
+    const blocks = [];
+    let bStart = 0;
+    while (bStart < series.length) {
+      const w0 = loads[bStart];
+      if (typeof w0 !== "number" || w0 < 35) { bStart++; continue; }
+      let bEnd = bStart;
+      while (bEnd + 1 < series.length && typeof loads[bEnd + 1] === "number" && Math.abs(loads[bEnd + 1] - w0) <= 10) bEnd++;
+      if (bEnd - bStart + 1 >= 6) {
+        const endSeq = series[bEnd].seqRow;
+        const startSeq = Math.max(series[bStart].seqRow, endSeq - 5);
+        const meanLoad = Math.round(loads.slice(bStart, bEnd + 1).reduce((a, b) => a + b, 0) / (bEnd - bStart + 1));
+        const ex = extractStepAveragesFromInnocor(innocor, startSeq, endSeq);
+        blocks.push({
+          stepIndex: blocks.length + 1,
+          detectedWatt: meanLoad,
+          fromRow: startSeq,
+          toRow: endSeq,
+          startTime: series[bStart].mmss || ex?.fromMmSs || "",
+          endTime: series[bEnd].mmss || ex?.toMmSs || "",
+          ...ex
+        });
+      }
+      bStart = bEnd + 1;
+    }
+    if (blocks.length >= 2) return blocks;
+  }
+
+  let startIdx = 0;
+  while (startIdx < series.length - 8 && (series[startIdx].vo2Lmin || 0) < 0.72) startIdx++;
+
+  let peakVo2 = 0, peakRelIdx = startIdx;
+  for (let i = startIdx; i < series.length; i++) {
+    if ((series[i].vo2Lmin || 0) >= peakVo2) { peakVo2 = series[i].vo2Lmin || 0; peakRelIdx = i; }
+  }
+  let endWorkIdx = series.length - 1;
+  while (endWorkIdx > peakRelIdx && (series[endWorkIdx].vo2Lmin || 0) < peakVo2 * 0.68) endWorkIdx--;
+
+  const durSec = Math.max(60, Math.round((Number(stepDurationMin) || 4) * 60));
+  const samplesPerStep = Math.max(6, Math.round(durSec / 10));
+  const results = [];
+  const startSec0 = typeof series[startIdx].sec === "number" ? series[startIdx].sec : 0;
+
+  let curStart = startIdx, stepNum = 1;
+  while (curStart <= endWorkIdx && results.length < 12) {
+    let curEnd = curStart;
+    if (typeof series[curStart].sec === "number") {
+      const targetEndSec = startSec0 + stepNum * durSec;
+      while (curEnd + 1 <= endWorkIdx && typeof series[curEnd + 1].sec === "number" && series[curEnd + 1].sec <= targetEndSec + 4) curEnd++;
+    } else {
+      curEnd = Math.min(endWorkIdx, curStart + samplesPerStep - 1);
+    }
+
+    const blockLen = curEnd - curStart + 1;
+    if (blockLen < Math.min(5, Math.floor(samplesPerStep * 0.45))) break;
+
+    const endSeq = series[curEnd].seqRow;
+    const steadyWindowSamples = Math.min(6, blockLen);
+    const startSeq = Math.max(series[curStart].seqRow, endSeq - (steadyWindowSamples - 1));
+    const ex = extractStepAveragesFromInnocor(innocor, startSeq, endSeq);
+
+    results.push({
+      stepIndex: stepNum,
+      fromRow: startSeq,
+      toRow: endSeq,
+      startTime: series[curStart].mmss || ex?.fromMmSs || "",
+      endTime: series[curEnd].mmss || ex?.toMmSs || "",
+      ...ex
+    });
+
+    curStart = curEnd + 1;
+    stepNum++;
+  }
+  return results;
+}
+
+export function autoDetectStepIntervals(innocor, rangeOpts = {}) {
+  const fullSeries = innocor?.series || [];
+  const minSeq = Number(rangeOpts.minSeqRow) || 1;
+  const maxSeq = Number(rangeOpts.maxSeqRow) || Infinity;
+  const series = fullSeries.filter((s) => s.seqRow >= minSeq && s.seqRow <= maxSeq);
   if (series.length < 10) return [];
 
   const vo2s = series.map((s) => (s.vo2Lmin || 0) * 1000);
   const hrs = series.map((s) => (typeof s.hr === "number" ? s.hr : null));
   const n = vo2s.length;
-  const detectedEnds = [];
+  const detectedLocalEnds = [];
   let inDip = false;
 
   for (let i = 5; i < n; i++) {
@@ -789,67 +942,52 @@ export function autoDetectStepIntervals(innocor) {
         endIdx > 2 &&
         (vo2s[endIdx] < prevPeak * 0.91 ||
           (prevHrPeak !== null && hrs[endIdx] !== null && prevHrPeak - hrs[endIdx] >= 6))
-      ) {
-        endIdx--;
-      }
-      const seqEnd = endIdx + 1;
-      if (!detectedEnds.length || seqEnd - detectedEnds[detectedEnds.length - 1] >= 12) {
-        detectedEnds.push(seqEnd);
-      }
+      ) endIdx--;
+      if (!detectedLocalEnds.length || endIdx - detectedLocalEnds[detectedLocalEnds.length - 1] >= 12) detectedLocalEnds.push(endIdx);
       inDip = true;
     } else if (inDip && vo2s[i] > prevPeak * 0.91) {
       inDip = false;
     }
   }
 
-  // Capture final completed step at the end of the file if cooldown was cut short
-  const lastEnd = detectedEnds.length ? detectedEnds[detectedEnds.length - 1] : 0;
+  const lastEnd = detectedLocalEnds.length ? detectedLocalEnds[detectedLocalEnds.length - 1] : 0;
   if (n - lastEnd >= 14) {
     let bestRel = 0;
     for (let j = 1; j < n - lastEnd; j++) {
       if (vo2s[lastEnd + j] > vo2s[lastEnd + bestRel]) bestRel = j;
     }
-    const candSeq = lastEnd + bestRel + 1;
-    if (vo2s[lastEnd + bestRel] > 1800 && candSeq - lastEnd >= 12) {
-      detectedEnds.push(candSeq);
-    }
+    const candIdx = lastEnd + bestRel;
+    if (vo2s[candIdx] > 1600 && candIdx - lastEnd >= 11) detectedLocalEnds.push(candIdx);
   }
 
-  // Smart Warmup Filter: In old BBBtable / protocol recordings where warmup + standing briefing (e.g. >70s rest with VO2 < 0.90 L/min)
-  // was recorded in the same file before >= 4 progressive test intervals, automatically skip the warmup blocks before the standing rest!
-  let filteredEnds = detectedEnds;
-  if (detectedEnds.length >= 6) {
+  let filteredEnds = detectedLocalEnds;
+  if (detectedLocalEnds.length >= 6) {
     let lastLongStandingBreakAfterBlock = -1;
-    for (let b = 0; b < Math.min(3, detectedEnds.length - 4); b++) {
-      const pauseStartIdx = detectedEnds[b]; // 0-based index right after block end
-      const nextBlockEndIdx = detectedEnds[b + 1] - 1;
+    for (let b = 0; b < Math.min(3, detectedLocalEnds.length - 4); b++) {
+      const pauseStartIdx = detectedLocalEnds[b] + 1;
+      const nextBlockEndIdx = detectedLocalEnds[b + 1];
       const betweenSlice = vo2s.slice(pauseStartIdx, Math.max(pauseStartIdx + 1, nextBlockEndIdx - 5));
       const lowRestSamples = betweenSlice.filter((v) => v > 0 && v < 900).length;
-      if (lowRestSamples >= 6) { // >= 60 seconds of standing rest (< 0.90 L/min)
-        lastLongStandingBreakAfterBlock = b;
-      }
+      if (lowRestSamples >= 6) lastLongStandingBreakAfterBlock = b;
     }
-    if (lastLongStandingBreakAfterBlock >= 0 && detectedEnds.length - (lastLongStandingBreakAfterBlock + 1) >= 4) {
-      filteredEnds = detectedEnds.slice(lastLongStandingBreakAfterBlock + 1);
+    if (lastLongStandingBreakAfterBlock >= 0 && detectedLocalEnds.length - (lastLongStandingBreakAfterBlock + 1) >= 4) {
+      filteredEnds = detectedLocalEnds.slice(lastLongStandingBreakAfterBlock + 1);
     }
   }
 
-  return filteredEnds.map((endSeq, idx) => {
-    const startSeq = Math.max(1, endSeq - 5);
+  return filteredEnds.map((endLocalIdx, idx) => {
+    const endSeq = series[endLocalIdx].seqRow;
+    const startSeq = Math.max(series[0].seqRow, endSeq - 5);
     const ex = extractStepAveragesFromInnocor(innocor, startSeq, endSeq);
-    return {
-      stepIndex: idx + 1,
-      fromRow: startSeq,
-      toRow: endSeq,
-      startTime: ex?.fromMmSs || "",
-      endTime: ex?.toMmSs || "",
-      ...ex
-    };
+    return { stepIndex: idx + 1, fromRow: startSeq, toRow: endSeq, startTime: ex?.fromMmSs || "", endTime: ex?.toMmSs || "", ...ex };
   });
 }
 
-export function findRowRangeByEndTime(innocor, endTimeStr, windowSamples = 6) {
-  const series = innocor?.series || [];
+export function findRowRangeByEndTime(innocor, endTimeStr, windowSamples = 6, rangeOpts = {}) {
+  const fullSeries = innocor?.series || [];
+  const minSeq = Number(rangeOpts.minSeqRow) || 1;
+  const maxSeq = Number(rangeOpts.maxSeqRow) || Infinity;
+  const series = fullSeries.filter((s) => s.seqRow >= minSeq && s.seqRow <= maxSeq);
   if (!series.length) return null;
   const targetSec = timeToSeconds(endTimeStr);
   if (targetSec === null) return null;
@@ -863,7 +1001,7 @@ export function findRowRangeByEndTime(innocor, endTimeStr, windowSamples = 6) {
   }
   if (bestIdx < 0 || bestDiff > 35) return null;
   const toRow = series[bestIdx].seqRow;
-  return { fromRow: Math.max(1, toRow - (windowSamples - 1)), toRow };
+  return { fromRow: Math.max(minSeq, toRow - (windowSamples - 1)), toRow };
 }
 
 export function extractStepAveragesFromInnocor(innocor, fromRow, toRow) {
@@ -879,14 +1017,11 @@ export function extractStepAveragesFromInnocor(innocor, fromRow, toRow) {
   };
 
   const vo2Vals = slice.map((x) => x.vo2Lmin).filter((v) => typeof v === "number" && Number.isFinite(v) && v > 0);
-  let cvVo2Pct = null;
-  let vo2DriftMl = null;
+  let cvVo2Pct = null, vo2DriftMl = null;
   if (vo2Vals.length >= 2) {
     const mean = vo2Vals.reduce((a, b) => a + b, 0) / vo2Vals.length;
     const variance = vo2Vals.reduce((acc, v) => acc + (v - mean) ** 2, 0) / (vo2Vals.length - 1);
     cvVo2Pct = (Math.sqrt(variance) / mean) * 100;
-
-    // Compare first half vs second half of the window to verify absence of steep upward VO2 drift
     const half = Math.floor(vo2Vals.length / 2);
     if (half >= 2) {
       const firstHalfMean = vo2Vals.slice(0, half).reduce((a, b) => a + b, 0) / half;
@@ -895,21 +1030,9 @@ export function extractStepAveragesFromInnocor(innocor, fromRow, toRow) {
     }
   }
 
-  const firstSec = slice[0].sec;
-  const lastSec = slice[slice.length - 1].sec;
-  const durationSec = Number.isFinite(firstSec) && Number.isFinite(lastSec) && lastSec >= firstSec
-    ? (lastSec - firstSec) + 10
-    : slice.length * 10;
-
-  // True steady-state plateau: at least 60s (>= 6 x 10s samples), CV% <= 5.0%, and |drift| <= 135 mL/min
-  const isSteadyPlateau = Boolean(
-    slice.length >= 6 &&
-    durationSec >= 55 &&
-    cvVo2Pct !== null &&
-    cvVo2Pct <= 5.0 &&
-    (vo2DriftMl === null || Math.abs(vo2DriftMl) <= 135)
-  );
-
+  const firstSec = slice[0].sec, lastSec = slice[slice.length - 1].sec;
+  const durationSec = Number.isFinite(firstSec) && Number.isFinite(lastSec) && lastSec >= firstSec ? (lastSec - firstSec) + 10 : slice.length * 10;
+  const isSteadyPlateau = Boolean(slice.length >= 6 && durationSec >= 55 && cvVo2Pct !== null && cvVo2Pct <= 5.0 && (vo2DriftMl === null || Math.abs(vo2DriftMl) <= 135));
   const hrVals = slice.map((x) => x.hr).filter((v) => typeof v === "number" && Number.isFinite(v) && v > 0);
   const hrAvg = hrVals.length ? Math.round(hrVals.reduce((a, b) => a + b, 0) / hrVals.length) : null;
 
@@ -932,44 +1055,33 @@ export function extractStepAveragesFromInnocor(innocor, fromRow, toRow) {
   };
 }
 
-// Continuous 1-minute slicer for Max-Ramp tests (no pauses -> tight contiguous columns side-by-side!)
-export function autoSliceContinuousRampIntervals(innocor) {
-  const series = innocor?.series || [];
-  if (series.length < 6) return [];
+export function autoSliceContinuousRampIntervals(innocor, rangeOpts = {}) {
+  const fullSeries = innocor?.series || [];
+  const minSeq = Number(rangeOpts.minSeqRow) || 1;
+  const maxSeq = Number(rangeOpts.maxSeqRow) || Infinity;
+  const series = fullSeries.filter((s) => s.seqRow >= minSeq && s.seqRow <= maxSeq);
+  if (series.length < 5) return [];
 
-  // Find active work start (skip any sitting rest < 1.0 L/min at very start) and stop right at peak/exhaustion before cooldown drop
   let startIdx = 0;
-  while (startIdx < series.length - 6 && (series[startIdx].vo2Lmin || 0) < 0.95) {
-    startIdx++;
-  }
+  while (startIdx < series.length - 5 && (series[startIdx].vo2Lmin || 0) < 0.90) startIdx++;
 
   let peakIdx = startIdx;
   for (let i = startIdx; i < series.length; i++) {
-    if ((series[i].vo2Lmin || 0) >= (series[peakIdx].vo2Lmin || 0)) {
-      peakIdx = i;
-    }
+    if ((series[i].vo2Lmin || 0) >= (series[peakIdx].vo2Lmin || 0)) peakIdx = i;
   }
-  // Include up to exhaustion point (before VO2 drops below 86% of peak during recovery)
   let endWorkIdx = peakIdx;
   const peakVo2 = series[peakIdx].vo2Lmin || 0;
-  while (endWorkIdx + 1 < series.length && (series[endWorkIdx + 1].vo2Lmin || 0) >= peakVo2 * 0.88) {
-    endWorkIdx++;
-  }
+  while (endWorkIdx + 1 < series.length && (series[endWorkIdx + 1].vo2Lmin || 0) >= peakVo2 * 0.85) endWorkIdx++;
 
+  const maxSlices = Number(rangeOpts.maxMinutes) || 12;
   const slices = [];
-  let cur = startIdx;
-  let minNum = 1;
-  while (cur <= endWorkIdx) {
-    const remaining = endWorkIdx - cur + 1;
-    if (remaining < 3 && slices.length > 0) {
-      // Merge trailing 10-20s into final stage or stop cleanly
-      break;
-    }
-    const blockEnd = Math.min(endWorkIdx, cur + 5); // 6 samples = 60s contiguous block!
+  let cur = startIdx, minNum = 1;
+  while (cur <= endWorkIdx && slices.length < maxSlices) {
+    if (endWorkIdx - cur + 1 < 3 && slices.length > 0) break;
+    const blockEnd = Math.min(endWorkIdx, cur + 5);
     const fromSeq = series[cur].seqRow;
     const toSeq = series[blockEnd].seqRow;
     const ex = extractStepAveragesFromInnocor(innocor, fromSeq, toSeq);
-    // Standard running ramp incline: Min 1 (0-1'): 0%, Min 2 (1-2'): 0%, Min 3 (2-3'): 2%, Min 4 (3-4'): 3%, Min 5+: +1%/min
     const stdIncline = minNum <= 2 ? 0 : minNum - 1;
     slices.push({
       stepIndex: minNum,
@@ -987,9 +1099,13 @@ export function autoSliceContinuousRampIntervals(innocor) {
   return slices;
 }
 
-export function findPeakVo2Window(innocor, count = 3) {
-  const series = innocor?.series || [];
+export function findPeakVo2Window(innocor, count = 3, rangeOpts = {}) {
+  const fullSeries = innocor?.series || [];
+  const minSeq = Number(rangeOpts.minSeqRow) || 1;
+  const maxSeq = Number(rangeOpts.maxSeqRow) || Infinity;
+  const series = fullSeries.filter((s) => s.seqRow >= minSeq && s.seqRow <= maxSeq);
   if (series.length < count) return null;
+
   let bestAvg = -1, bestStart = 0;
   for (let i = 0; i <= series.length - count; i++) {
     const sub = series.slice(i, i + count);

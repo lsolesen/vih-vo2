@@ -288,8 +288,23 @@ function resolveStepAxisPositions(validSteps, unit, padL, pw) {
 }
 
 // High-resolution 10-second continuous Maxtest Graph: VO2, VCO2 & R-værdi (RER) with every measurement point + 30s MAX highlight!
-export function svgHighResMaxGasChart(test, maxRampAnalysis, { width = 640, height = 285, showHr = false } = {}) {
-  const rawSeries = Array.isArray(test?.innocor?.series) ? test.innocor.series.filter((r) => typeof r.vo2Lmin === "number" && r.vo2Lmin > 0.2) : [];
+export function svgHighResMaxGasChart(test, maxRampAnalysis, { width = 640, height = 285, showHr = false, seriesOverride = null, stageMarkersOverride = null } = {}) {
+  const isComb = test?.protocolType === "combined_submax_max" || test?.templateKey === "run_combined" || test?.templateKey === "cycle_combined";
+  const useSep = Boolean(isComb && test?.maxPhase?.fileMode === "separate_file" && test?.maxPhase?.innocor?.series?.length);
+  let baseSeries = Array.isArray(seriesOverride)
+    ? seriesOverride
+    : (useSep ? test.maxPhase.innocor.series : (Array.isArray(test?.innocor?.series) ? test.innocor.series : []));
+  if (!seriesOverride && isComb && !useSep && baseSeries.length > 15) {
+    const mRows = (test?.maxPhase?.steps || []).map((s) => Number(s.fromRow)).filter((r) => Number.isFinite(r) && r > 1);
+    const mpFrom = Number(test?.maxPhase?.fromRow) || 0;
+    const lastSub = (test?.steps || []).reduce((m, s) => Math.max(m, Number(s.toRow) || 0), 0);
+    const cut = mRows.length ? Math.max(1, Math.min(...mRows) - 3) : (mpFrom > 1 ? Math.max(1, mpFrom - 3) : (lastSub > 1 ? lastSub + 2 : 1));
+    if (cut > 1) {
+      const zoomed = baseSeries.filter((r) => r.seqRow >= cut);
+      if (zoomed.length >= 6) baseSeries = zoomed;
+    }
+  }
+  const rawSeries = baseSeries.filter((r) => typeof r.vo2Lmin === "number" && r.vo2Lmin > 0.2);
   const stages = (maxRampAnalysis?.stages || []).filter((st) => !st.isIncomplete && typeof st.vo2Lmin === "number");
 
   // Use high-resolution 10s Innocor series whenever available (>= 6 points)
@@ -346,7 +361,8 @@ export function svgHighResMaxGasChart(test, maxRampAnalysis, { width = 640, heig
     }
 
     // Subtle vertical stage markers showing incline/speed progression along the timeline!
-    const stageMarkers = (test?.steps || [])
+    const markerSteps = stageMarkersOverride || (isComb && Array.isArray(test?.maxPhase?.steps) && test.maxPhase.steps.length ? test.maxPhase.steps : (test?.steps || []));
+    const stageMarkers = markerSteps
       .filter((s) => Number.isFinite(Number(s.fromRow)) && Number.isFinite(Number(s.toRow)))
       .map((s) => {
         const sx = xSeq(Number(s.fromRow));
@@ -743,6 +759,10 @@ export function svgInnocorTimeline(innocor, steps = [], maxData = null, options 
 
   const isPureMaxTest = Boolean(options.isPureMaxTest);
   const isRunning = options.modality !== "cycling";
+  const svgId = options.svgId || "innocorTimelineSvg";
+  const hoverLineId = options.hoverLineId || "tlHoverLine";
+  const stepKindPrefix = options.stepKindPrefix || "step";
+  const extraMaxPhaseSteps = Array.isArray(options.maxPhaseSteps) ? options.maxPhaseSteps : [];
 
   const width = 1060, height = 232;
   const padL = 46, padR = 46, padT = 28, padB = 30;
@@ -752,274 +772,141 @@ export function svgInnocorTimeline(innocor, steps = [], maxData = null, options 
   const maxVo2 = Math.max(4, ...series.map((s) => s.vo2Lmin || 0)) * 1.08;
   const maxHr = Math.max(205, ...series.map((s) => s.hr || 0));
 
-  // For contiguous back-to-back ramp columns (#1-6, #7-12, #13-18), extend box edges by +/- 0.45 row units so neighboring columns stand tightly side-by-side!
   const xSeq = (seq) => padL + ((seq - 1) / Math.max(1, n - 1)) * pw;
   const rowStepPx = pw / Math.max(1, n - 1);
   const yVo2 = (v) => padT + ph - (v / maxVo2) * ph;
   const yHr = (v) => padT + ph - (v / maxHr) * ph;
 
-  const vo2Pts = series
-    .filter((s) => typeof s.vo2Lmin === "number")
-    .map((s) => `${xSeq(s.seqRow).toFixed(1)},${yVo2(s.vo2Lmin).toFixed(1)}`)
-    .join(" ");
-  const hrPts = series
-    .filter((s) => typeof s.hr === "number" && s.hr > 0)
-    .map((s) => `${xSeq(s.seqRow).toFixed(1)},${yHr(s.hr).toFixed(1)}`)
-    .join(" ");
+  const vo2Pts = series.filter((s) => typeof s.vo2Lmin === "number").map((s) => `${xSeq(s.seqRow).toFixed(1)},${yVo2(s.vo2Lmin).toFixed(1)}`).join(" ");
+  const hrPts = series.filter((s) => typeof s.hr === "number" && s.hr > 0).map((s) => `${xSeq(s.seqRow).toFixed(1)},${yHr(s.hr).toFixed(1)}`).join(" ");
 
-  const hasAnyIncline = isRunning && (steps || []).some((s) => (Number(s.inclineOrWkg) || 0) > 0);
+  const renderStepBoxGroup = (stepList, prefix, isMaxStyle) => {
+    const hasAnyIncline = isRunning && (stepList || []).some((s) => (Number(s.inclineOrWkg) || 0) > 0);
+    return (stepList || [])
+      .map((s, idx) => ({ s, idx }))
+      .filter(({ s }) => !s.isIncomplete && Number.isFinite(Number(s.fromRow)) && Number.isFinite(Number(s.toRow)) && Number(s.fromRow) >= 1 && Number(s.toRow) >= 1)
+      .map(({ s, idx }) => {
+        const r1 = Math.max(1, Math.min(n, Number(s.fromRow)));
+        const r2 = Math.max(r1, Math.min(n, Number(s.toRow)));
+        const x1 = Math.max(padL, xSeq(r1) - rowStepPx * 0.42);
+        const x2 = Math.min(width - padR, xSeq(r2) + rowStepPx * 0.42);
+        const w = Math.max(8, x2 - x1);
+        const cx = x1 + w / 2;
 
-  const stepBoxes = (steps || [])
-    .map((s, idx) => ({ s, idx }))
-    .filter(({ s }) => !s.isIncomplete && Number.isFinite(Number(s.fromRow)) && Number.isFinite(Number(s.toRow)) && Number(s.fromRow) >= 1 && Number(s.toRow) >= 1)
-    .map(({ s, idx }) => {
-      const r1 = Math.max(1, Math.min(n, Number(s.fromRow)));
-      const r2 = Math.max(r1, Math.min(n, Number(s.toRow)));
-      // Expand box slightly (+/- 0.42 sample width) so adjacent steps (#1-6 and #7-12) sit tightly side-by-side!
-      const x1 = Math.max(padL, xSeq(r1) - rowStepPx * 0.42);
-      const x2 = Math.min(width - padR, xSeq(r2) + rowStepPx * 0.42);
-      const w = Math.max(8, x2 - x1);
-      const cx = x1 + w / 2;
+        const sampleCnt = r2 - r1 + 1;
+        const isGoodCv = typeof s.cvVo2Pct === "number" ? s.cvVo2Pct <= 5.0 : true;
+        const isSteadyPlateau = !isMaxStyle && !isPureMaxTest && Boolean(s.metrics?.isSteadyPlateau ?? (sampleCnt >= 6 && typeof s.cvVo2Pct === "number" && s.cvVo2Pct <= 5.0));
+        const isStepIncomplete = Boolean(s.isIncomplete);
 
-      const sampleCnt = r2 - r1 + 1;
-      const isGoodCv = typeof s.cvVo2Pct === "number" ? s.cvVo2Pct <= 5.0 : true;
-      const isSteadyPlateau = !isPureMaxTest && Boolean(
-        s.metrics?.isSteadyPlateau ?? (sampleCnt >= 6 && typeof s.cvVo2Pct === "number" && s.cvVo2Pct <= 5.0)
-      );
+        const strokeCol = isMaxStyle ? "#be123c" : (isStepIncomplete ? "#d97706" : (isPureMaxTest ? "#0f5c8a" : (isSteadyPlateau ? "#15803d" : (isGoodCv ? "#0f5c8a" : "#d97706"))));
+        const fillCol = isMaxStyle ? "#e11d48" : (isStepIncomplete ? "#f59e0b" : (isPureMaxTest ? "#0f5c8a" : (isSteadyPlateau ? "#16a34a" : (isGoodCv ? "#0f5c8a" : "#f59e0b"))));
 
-      const isStepIncomplete = Boolean(s.isIncomplete);
-      const strokeCol = isStepIncomplete ? "#d97706" : (isPureMaxTest ? "#0f5c8a" : (isSteadyPlateau ? "#15803d" : (isGoodCv ? "#0f5c8a" : "#d97706")));
-      const fillCol = isStepIncomplete ? "#f59e0b" : (isPureMaxTest ? "#0f5c8a" : (isSteadyPlateau ? "#16a34a" : (isGoodCv ? "#0f5c8a" : "#f59e0b")));
+        const hasSpd = s.intensity !== null && s.intensity !== undefined && s.intensity !== "";
+        const incVal = Number(s.inclineOrWkg) || 0;
+        const tagLetter = isMaxStyle ? "M" : "T";
+        let badgeTxt = `${tagLetter}${idx + 1}`;
+        if (hasSpd && isRunning && (hasAnyIncline || isPureMaxTest || isMaxStyle)) badgeTxt = `${s.intensity} · ${incVal}%`;
+        else if (hasSpd) badgeTxt = `${tagLetter}${idx + 1} · ${s.intensity}`;
+        else if (isRunning && (hasAnyIncline || isPureMaxTest || isMaxStyle)) badgeTxt = `${tagLetter}${idx + 1} · ${incVal}%`;
 
-      // Build clear intensity badge text including incline when running with incline / max ramp!
-      const hasSpd = s.intensity !== null && s.intensity !== undefined && s.intensity !== "";
-      const incVal = Number(s.inclineOrWkg) || 0;
-      let badgeTxt = `T${idx + 1}`;
-      if (hasSpd && isRunning && (hasAnyIncline || isPureMaxTest)) {
-        badgeTxt = `${s.intensity} · ${incVal}%`;
-      } else if (hasSpd) {
-        badgeTxt = `T${idx + 1} · ${s.intensity}`;
-      } else if (isRunning && (hasAnyIncline || isPureMaxTest)) {
-        badgeTxt = `T${idx + 1} · ${incVal}%`;
-      }
+        const pillW = Math.max(44, Math.min(w - 2 > 46 ? 68 : 58, badgeTxt.length * 5.6 + 10));
+        const staggerY = (isPureMaxTest || isMaxStyle) && w < 52 && idx % 2 === 1 ? -11 : 0;
 
-      const pillW = Math.max(44, Math.min(w - 2 > 46 ? 68 : 58, badgeTxt.length * 5.6 + 10));
-      // Stagger top badge Y slightly on very narrow contiguous ramp columns if needed so labels never collide!
-      const staggerY = isPureMaxTest && w < 52 && idx % 2 === 1 ? -11 : 0;
+        const plateauPillSvg = isStepIncomplete
+          ? `<rect x="${(cx - 33).toFixed(1)}" y="${(padT + ph - 17).toFixed(1)}" width="66" height="14" rx="7" fill="#fef3c7" stroke="#d97706" stroke-width="1.1" style="pointer-events:none;" /><text x="${cx.toFixed(1)}" y="${(padT + ph - 7).toFixed(1)}" text-anchor="middle" font-size="7.8" font-weight="800" fill="#92400e" style="pointer-events:none;">⚠ Ufuldstændig</text>`
+          : isSteadyPlateau
+          ? `<rect x="${(cx - 24).toFixed(1)}" y="${(padT + ph - 17).toFixed(1)}" width="48" height="14" rx="7" fill="#dcfce7" stroke="#16a34a" stroke-width="1" style="pointer-events:none;" /><text x="${cx.toFixed(1)}" y="${(padT + ph - 7).toFixed(1)}" text-anchor="middle" font-size="8" font-weight="800" fill="#166534" style="pointer-events:none;">✓ Plateau</text>`
+          : "";
 
-      const plateauPillSvg = isStepIncomplete
-        ? `
-          <rect
-            x="${(cx - 33).toFixed(1)}"
-            y="${(padT + ph - 17).toFixed(1)}"
-            width="66"
-            height="14"
-            rx="7"
-            fill="#fef3c7"
-            stroke="#d97706"
-            stroke-width="1.1"
-            style="pointer-events:none;"
-          />
-          <text
-            x="${cx.toFixed(1)}"
-            y="${(padT + ph - 7).toFixed(1)}"
-            text-anchor="middle"
-            font-size="7.8"
-            font-weight="800"
-            fill="#92400e"
-            style="pointer-events:none;"
-          >⚠ Ufuldstændig</text>`
-        : isSteadyPlateau
-        ? `
-          <rect
-            x="${(cx - 24).toFixed(1)}"
-            y="${(padT + ph - 17).toFixed(1)}"
-            width="48"
-            height="14"
-            rx="7"
-            fill="#dcfce7"
-            stroke="#16a34a"
-            stroke-width="1"
-            style="pointer-events:none;"
-          />
-          <text
-            x="${cx.toFixed(1)}"
-            y="${(padT + ph - 7).toFixed(1)}"
-            text-anchor="middle"
-            font-size="8"
-            font-weight="800"
-            fill="#166534"
-            style="pointer-events:none;"
-          >✓ Plateau</text>`
-        : "";
+        return `
+          <g class="tl-step-group" data-step-id="${s.id}">
+            <rect data-drag-kind="${prefix}-move" data-step-id="${s.id}" x="${x1.toFixed(1)}" y="${padT}" width="${w.toFixed(1)}" height="${ph}" fill="${fillCol}" fill-opacity="${isMaxStyle ? "0.13" : "0.15"}" stroke="${strokeCol}" stroke-width="1.4" ${isStepIncomplete ? 'stroke-dasharray="4 2"' : ''} stroke-opacity="0.82" style="cursor:grab;" />
+            <rect data-drag-kind="${prefix}-move" data-step-id="${s.id}" x="${(cx - pillW / 2).toFixed(1)}" y="${(padT - 15 + staggerY).toFixed(1)}" width="${pillW.toFixed(1)}" height="14.5" rx="4" fill="${strokeCol}" style="cursor:grab;" />
+            <text data-drag-kind="${prefix}-move" data-step-id="${s.id}" x="${cx.toFixed(1)}" y="${(padT - 4.5 + staggerY).toFixed(1)}" text-anchor="middle" font-size="8.4" font-weight="700" fill="#ffffff" style="cursor:grab;pointer-events:none;">${badgeTxt}</text>
+            ${plateauPillSvg}
+            <rect data-drag-kind="${prefix}-left" data-step-id="${s.id}" x="${(x1 - 3.5).toFixed(1)}" y="${padT}" width="7" height="${ph}" fill="transparent" style="cursor:ew-resize;" />
+            <rect data-drag-kind="${prefix}-right" data-step-id="${s.id}" x="${(x1 + w - 3.5).toFixed(1)}" y="${padT}" width="7" height="${ph}" fill="transparent" style="cursor:ew-resize;" />
+          </g>`;
+      }).join("");
+  };
 
-      return `
-        <g class="tl-step-group" data-step-id="${s.id}">
-          <rect
-            data-drag-kind="step-move"
-            data-step-id="${s.id}"
-            x="${x1.toFixed(1)}"
-            y="${padT}"
-            width="${w.toFixed(1)}"
-            height="${ph}"
-            fill="${fillCol}"
-            fill-opacity="${isSteadyPlateau ? "0.15" : "0.16"}"
-            stroke="${strokeCol}"
-            stroke-width="1.4" ${isStepIncomplete ? 'stroke-dasharray="4 2"' : ''}
-            stroke-opacity="0.8"
-            style="cursor:grab;"
-          />
-          <rect
-            data-drag-kind="step-move"
-            data-step-id="${s.id}"
-            x="${(cx - pillW / 2).toFixed(1)}"
-            y="${(padT - 15 + staggerY).toFixed(1)}"
-            width="${pillW.toFixed(1)}"
-            height="14.5"
-            rx="4"
-            fill="${strokeCol}"
-            style="cursor:grab;"
-          />
-          <text
-            data-drag-kind="step-move"
-            data-step-id="${s.id}"
-            x="${cx.toFixed(1)}"
-            y="${(padT - 4.5 + staggerY).toFixed(1)}"
-            text-anchor="middle"
-            font-size="8.4"
-            font-weight="700"
-            fill="#ffffff"
-            style="cursor:grab;pointer-events:none;"
-          >${badgeTxt}</text>
+  const stepBoxes = renderStepBoxGroup(steps, stepKindPrefix, stepKindPrefix === "maxstep");
+  const extraMaxBoxes = extraMaxPhaseSteps.length ? renderStepBoxGroup(extraMaxPhaseSteps, "maxstep", true) : "";
 
-          ${plateauPillSvg}
-
-          <rect
-            data-drag-kind="step-left"
-            data-step-id="${s.id}"
-            x="${(x1 - 3.5).toFixed(1)}"
-            y="${padT}"
-            width="7"
-            height="${ph}"
-            fill="transparent"
-            style="cursor:ew-resize;"
-          />
-          <rect
-            data-drag-kind="step-right"
-            data-step-id="${s.id}"
-            x="${(x1 + w - 3.5).toFixed(1)}"
-            y="${padT}"
-            width="7"
-            height="${ph}"
-            fill="transparent"
-            style="cursor:ew-resize;"
-          />
-        </g>
-      `;
-    })
-    .join("");
-
-  const maxBox =
-    maxData && Number.isFinite(Number(maxData.fromRow)) && Number.isFinite(Number(maxData.toRow))
-      ? (() => {
-          const r1 = Math.max(1, Math.min(n, Number(maxData.fromRow)));
-          const r2 = Math.max(r1, Math.min(n, Number(maxData.toRow)));
-          const x1 = Math.max(padL, xSeq(r1) - rowStepPx * 0.35);
-          const x2 = Math.min(width - padR, xSeq(r2) + rowStepPx * 0.35);
-          const w = Math.max(8, x2 - x1);
-          const cx = x1 + w / 2;
-          return `
-            <g class="tl-max-group">
-              <rect
-                data-drag-kind="max-move"
-                x="${x1.toFixed(1)}"
-                y="${padT}"
-                width="${w.toFixed(1)}"
-                height="${ph}"
-                fill="#dc2626"
-                fill-opacity="0.24"
-                stroke="#b91c1c"
-                stroke-width="1.8"
-                stroke-dasharray="3 2"
-                style="cursor:grab;"
-              />
-              <rect
-                data-drag-kind="max-move"
-                x="${(cx - 19).toFixed(1)}"
-                y="${padT + 4}"
-                width="38"
-                height="14"
-                rx="3"
-                fill="#b91c1c"
-                style="cursor:grab;"
-              />
-              <text
-                x="${cx.toFixed(1)}"
-                y="${padT + 14}"
-                text-anchor="middle"
-                font-size="8.5"
-                font-weight="800"
-                fill="#ffffff"
-                style="pointer-events:none;"
-              >MAX</text>
-              <rect
-                data-drag-kind="max-left"
-                x="${(x1 - 4).toFixed(1)}"
-                y="${padT}"
-                width="8"
-                height="${ph}"
-                fill="transparent"
-                style="cursor:ew-resize;"
-              />
-              <rect
-                data-drag-kind="max-right"
-                x="${(x1 + w - 4).toFixed(1)}"
-                y="${padT}"
-                width="8"
-                height="${ph}"
-                fill="transparent"
-                style="cursor:ew-resize;"
-              />
-            </g>`;
-        })()
-      : "";
+  const maxBox = maxData && Number.isFinite(Number(maxData.fromRow)) && Number.isFinite(Number(maxData.toRow))
+    ? (() => {
+        const r1 = Math.max(1, Math.min(n, Number(maxData.fromRow)));
+        const r2 = Math.max(r1, Math.min(n, Number(maxData.toRow)));
+        const x1 = Math.max(padL, xSeq(r1) - rowStepPx * 0.35);
+        const x2 = Math.min(width - padR, xSeq(r2) + rowStepPx * 0.35);
+        const w = Math.max(8, x2 - x1);
+        const cx = x1 + w / 2;
+        return `
+          <g class="tl-max-group">
+            <rect data-drag-kind="max-move" x="${x1.toFixed(1)}" y="${padT}" width="${w.toFixed(1)}" height="${ph}" fill="#dc2626" fill-opacity="0.24" stroke="#b91c1c" stroke-width="1.8" stroke-dasharray="3 2" style="cursor:grab;" />
+            <rect data-drag-kind="max-move" x="${(cx - 19).toFixed(1)}" y="${padT + 4}" width="38" height="14" rx="3" fill="#b91c1c" style="cursor:grab;" />
+            <text x="${cx.toFixed(1)}" y="${padT + 14}" text-anchor="middle" font-size="8.5" font-weight="800" fill="#ffffff" style="pointer-events:none;">MAX</text>
+            <rect data-drag-kind="max-left" x="${(x1 - 4).toFixed(1)}" y="${padT}" width="8" height="${ph}" fill="transparent" style="cursor:ew-resize;" />
+            <rect data-drag-kind="max-right" x="${(x1 + w - 4).toFixed(1)}" y="${padT}" width="8" height="${ph}" fill="transparent" style="cursor:ew-resize;" />
+          </g>`;
+      })()
+    : "";
 
   const ticks = [];
   const stepTick = Math.max(6, Math.round(n / 10));
   for (let i = 0; i < n; i += stepTick) {
     const s = series[i];
-    const xx = xSeq(s.seqRow);
-    ticks.push(`<text x="${xx.toFixed(1)}" y="${height - 8}" text-anchor="middle" font-size="9" fill="#475569">${s.mmss} (#${s.seqRow})</text>`);
+    ticks.push(`<text x="${xSeq(s.seqRow).toFixed(1)}" y="${height - 8}" text-anchor="middle" font-size="9" fill="#475569">${s.mmss} (#${s.seqRow})</text>`);
   }
 
   return `
-    <svg
-      id="innocorTimelineSvg"
-      data-total-rows="${n}"
-      data-pad-l="${padL}"
-      data-pad-r="${padR}"
-      data-pad-t="${padT}"
-      data-plot-h="${ph}"
-      data-width="${width}"
-      viewBox="0 0 ${width} ${height}"
-      class="svg-chart timeline-chart-wrap"
-    >
+    <svg id="${svgId}" data-total-rows="${n}" data-pad-l="${padL}" data-pad-r="${padR}" data-pad-t="${padT}" data-plot-h="${ph}" data-width="${width}" viewBox="0 0 ${width} ${height}" class="svg-chart timeline-chart-wrap">
       <rect data-drag-kind="bg" x="${padL}" y="${padT}" width="${pw}" height="${ph}" fill="#f8fafc" />
       <line x1="${padL}" y1="${padT}" x2="${width - padR}" y2="${padT}" stroke="#e2e8f0" />
       <line x1="${padL}" y1="${padT + ph / 2}" x2="${width - padR}" y2="${padT + ph / 2}" stroke="#e2e8f0" />
       <line x1="${padL}" y1="${padT + ph}" x2="${width - padR}" y2="${padT + ph}" stroke="#94a3b8" />
-
       <polyline fill="none" stroke="#0f5c8a" stroke-width="2" style="pointer-events:none;" points="${vo2Pts}" />
       ${hrPts ? `<polyline fill="none" stroke="#dc2626" stroke-width="1.5" stroke-opacity="0.82" style="pointer-events:none;" points="${hrPts}" />` : ""}
-
       ${stepBoxes}
+      ${extraMaxBoxes}
       ${maxBox}
-
-      <line id="tlHoverLine" x1="0" y1="${padT}" x2="0" y2="${padT + ph}" stroke="#334155" stroke-width="1" stroke-dasharray="2 2" style="display:none;pointer-events:none;" />
-
+      <line id="${hoverLineId}" x1="0" y1="${padT}" x2="0" y2="${padT + ph}" stroke="#334155" stroke-width="1" stroke-dasharray="2 2" style="display:none;pointer-events:none;" />
       <text x="${padL - 5}" y="${padT + 8}" text-anchor="end" font-size="9" fill="#0f5c8a">${maxVo2.toFixed(1)} L</text>
       <text x="${padL - 5}" y="${padT + ph}" text-anchor="end" font-size="9" fill="#0f5c8a">0</text>
       ${hrPts ? `<text x="${width - padR + 5}" y="${padT + 8}" text-anchor="start" font-size="9" fill="#dc2626">${maxHr} bpm</text>` : ""}
       ${ticks.join("")}
     </svg>`;
+}
+
+export function svgCyclingPowerProfileChart(powerProfile, weightKg = 75, { width = 580, height = 225 } = {}) {
+  if (!powerProfile) return `<p class="help-text">Indtast tærskler, 5-min All-Out og/eller Peak Power for at se effektpyramiden.</p>`;
+  const bars = [
+    { label: "LT1 (Aerob base)", sub: "Udholdenhed", watt: powerProfile.lt1Watt, wkg: powerProfile.lt1Wkg, color: "#0284c7" },
+    { label: "LT2 (~FTP / Tærskel)", sub: "60 min kapacitet", watt: powerProfile.lt2Watt, wkg: powerProfile.lt2Wkg, color: "#059669" },
+    { label: "5 min All-Out (MAP)", sub: "VO2max-effekt", watt: powerProfile.map5MinWatt, wkg: powerProfile.map5MinWkg, color: "#d97706" },
+    { label: "Peak Power (Sprint)", sub: "Neuromuskulær max", watt: powerProfile.bestPeakWatt, wkg: powerProfile.bestPeakWkg, color: "#7c3aed" }
+  ].filter((b) => typeof b.watt === "number" && b.watt > 0);
+  if (!bars.length) return `<p class="help-text">Indtast watt-værdier på submax, 5-min All-Out eller Peak Power for at vise effektprofilen.</p>`;
+
+  const maxW = Math.max(400, ...bars.map((b) => b.watt)) * 1.18;
+  const padL = 152, padR = 115, padT = 16, padB = 16;
+  const pw = width - padL - padR;
+  const rowH = Math.min(46, (height - padT - padB) / Math.max(1, bars.length));
+
+  const rowsSvg = bars.map((b, i) => {
+    const y = padT + i * rowH;
+    const barH = Math.max(20, rowH - 12);
+    const bw = Math.max(8, (b.watt / maxW) * pw);
+    const wkgTxt = b.wkg ? ` (${b.wkg.toFixed(2)} W/kg)` : (weightKg > 0 ? ` (${(b.watt / weightKg).toFixed(2)} W/kg)` : "");
+    return `
+      <g>
+        <text x="${padL - 10}" y="${(y + barH / 2 + 1).toFixed(1)}" text-anchor="end" font-size="11" font-weight="800" fill="#0f1d2d">${b.label}</text>
+        <text x="${padL - 10}" y="${(y + barH / 2 + 12).toFixed(1)}" text-anchor="end" font-size="9" fill="#64748b">${b.sub}</text>
+        <rect x="${padL}" y="${y.toFixed(1)}" width="${pw}" height="${barH.toFixed(1)}" rx="6" fill="#f1f5f9" />
+        <rect x="${padL}" y="${y.toFixed(1)}" width="${bw.toFixed(1)}" height="${barH.toFixed(1)}" rx="6" fill="${b.color}" />
+        <text x="${(padL + bw + 8).toFixed(1)}" y="${(y + barH / 2 + 4).toFixed(1)}" font-size="11.5" font-weight="800" fill="#0f1d2d">${Math.round(b.watt)} W<tspan font-size="10" font-weight="600" fill="#475569">${wkgTxt}</tspan></text>
+      </g>`;
+  }).join("");
+
+  return `<svg viewBox="0 0 ${width} ${height}" class="svg-chart" role="img" aria-label="Cykel Effektprofil">${rowsSvg}</svg>`;
 }

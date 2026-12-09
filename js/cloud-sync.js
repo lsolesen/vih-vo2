@@ -137,6 +137,28 @@ function isEmailAllowed(email) {
   return Boolean(email && allowed.includes(email.trim().toLowerCase()));
 }
 
+const initializedFirestoreByApp = new Map();
+
+function getOrInitFirestore(sdk, app) {
+  if (initializedFirestoreByApp.has(app.name)) {
+    return initializedFirestoreByApp.get(app.name);
+  }
+  let dbInstance = null;
+  if (typeof sdk.initializeFirestore === "function") {
+    try {
+      dbInstance = sdk.initializeFirestore(app, {
+        experimentalAutoDetectLongPolling: true
+      });
+    } catch {
+      dbInstance = sdk.getFirestore(app);
+    }
+  } else {
+    dbInstance = sdk.getFirestore(app);
+  }
+  initializedFirestoreByApp.set(app.name, dbInstance);
+  return dbInstance;
+}
+
 function getWorkspaceId() {
   return (cloudCfg.workspaceId || "vo2-testcenter-default").trim().replace(/[^a-zA-Z0-9_-]/g, "_");
 }
@@ -193,7 +215,8 @@ function serializeAthleteForCloud(ath) {
       tests: (ath.tests || []).map((t) => ({
         ...t,
         updatedAt: Number(t.updatedAt) || Number(ath.updatedAt) || 0,
-        innocor: compactInnocorForCloud(t.innocor, maxRowsPerTest)
+        innocor: compactInnocorForCloud(t.innocor, maxRowsPerTest),
+        maxPhase: t.maxPhase ? { ...t.maxPhase, innocor: compactInnocorForCloud(t.maxPhase.innocor, maxRowsPerTest) } : null
       }))
     })
   );
@@ -209,7 +232,8 @@ function serializeMetaForCloud(state) {
           ...item.athlete,
           tests: (item.athlete.tests || []).map((t) => ({
             ...t,
-            innocor: compactInnocorForCloud(t.innocor, 300)
+            innocor: compactInnocorForCloud(t.innocor, 300),
+            maxPhase: t.maxPhase ? { ...t.maxPhase, innocor: compactInnocorForCloud(t.maxPhase.innocor, 200) } : null
           }))
         }
       : null
@@ -222,7 +246,8 @@ function serializeMetaForCloud(state) {
     test: item.test
       ? {
           ...item.test,
-          innocor: compactInnocorForCloud(item.test.innocor, 300)
+          innocor: compactInnocorForCloud(item.test.innocor, 300),
+          maxPhase: item.test.maxPhase ? { ...item.test.maxPhase, innocor: compactInnocorForCloud(item.test.maxPhase.innocor, 200) } : null
         }
       : null
   }));
@@ -307,7 +332,7 @@ export async function initCloudSync({ onRemoteStateMerge, onRemoteMetaMerge, get
     const existingApps = sdk.getApps ? sdk.getApps() : [];
     const appName = `vo2lab_${cloudCfg.firebaseConfig.projectId}`;
     fbApp = existingApps.find((a) => a.name === appName) || sdk.initializeApp(cloudCfg.firebaseConfig, appName);
-    fbDb = sdk.getFirestore(fbApp);
+    fbDb = getOrInitFirestore(sdk, fbApp);
     fbAuth = sdk.getAuth(fbApp);
 
     let resolveFirstAuth = null;
@@ -384,7 +409,7 @@ export async function signInWithGoogle() {
       const existingApps = sdk.getApps ? sdk.getApps() : [];
       fbApp = existingApps.find((a) => a.name === appName) || sdk.initializeApp(cloudCfg.firebaseConfig, appName);
       fbAuth = sdk.getAuth(fbApp);
-      fbDb = sdk.getFirestore(fbApp);
+      fbDb = getOrInitFirestore(sdk, fbApp);
     }
     const provider = new sdk.GoogleAuthProvider();
     await sdk.signInWithPopup(fbAuth, provider);
@@ -472,7 +497,13 @@ function startRealtimeListener(sdk, getCurrentLocalState) {
     },
     (err) => {
       console.error("Firestore snapshot fejl:", err);
-      emitStatus("error", `Adgang afvist eller netværksfejl: ${err.code || err.message}`);
+      const code = String(err?.code || "");
+      const msg = String(err?.message || "");
+      if (code === "not-found" || msg.includes("404") || msg.includes("not exist")) {
+        emitStatus("error", "Firestore-databasen blev ikke fundet (404) — tjek projectId og at 'Firestore Database' (default) er oprettet i Firebase Console.");
+      } else {
+        emitStatus("error", `Adgang afvist eller netværksfejl: ${code || msg}`);
+      }
     }
   );
 }

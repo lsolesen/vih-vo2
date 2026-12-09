@@ -1310,3 +1310,54 @@
 .sw-apply-btn:hover {
   background: #0369a1;
 }
+
+
+/* Combined Test Modules (Del 1 Submax / Del 2 Max / Del 3 Peak Power) */
+.combined-module-card {
+  border: 1.5px solid #cbd5e1;
+  border-radius: 12px;
+  background: #ffffff;
+  margin-bottom: 14px;
+  overflow: hidden;
+}
+.combined-module-card.mod-submax { border-top: 4px solid #0f5c8a; }
+.combined-module-card.mod-max { border-top: 4px solid #b91c1c; }
+.combined-module-card.mod-peak { border-top: 4px solid #7c3aed; }
+.phase-step-pill {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 2px 9px; border-radius: 999px;
+  font-size: 11px; font-weight: 800; letter-spacing: 0.02em; text-transform: uppercase;
+}
+.phase-step-pill.p1 { background: #e0f2fe; color: #075985; border: 1px solid #bae6fd; }
+.phase-step-pill.p2 { background: #fee2e2; color: #991b1b; border: 1px solid #fecaca; }
+.phase-step-pill.p3 { background: #f3e8ff; color: #6b21a8; border: 1px solid #e9d5ff; }
+.file-mode-switch {
+  display: inline-flex; background: #f1f5f9; border: 1px solid #cbd5e1;
+  border-radius: 8px; padding: 2px; gap: 2px;
+}
+.file-mode-btn {
+  border: none; background: transparent; color: #475569;
+  font-size: 11.5px; font-weight: 700; padding: 5px 10px;
+  border-radius: 6px; cursor: pointer; transition: all 0.14s ease;
+}
+.file-mode-btn.active {
+  background: #ffffff; color: #0f1d2d; box-shadow: 0 1px 3px rgba(15, 29, 45, 0.12);
+}
+.analysis-subtabs-bar {
+  display: flex; flex-wrap: wrap; gap: 6px;
+  background: #f1f5f9; border: 1px solid #cbd5e1;
+  border-radius: 10px; padding: 5px; margin-bottom: 14px;
+}
+.analysis-subtab-btn {
+  flex: 1 1 200px; display: inline-flex; align-items: center; justify-content: center; gap: 7px;
+  padding: 8px 14px; border: 1px solid transparent; border-radius: 7px;
+  background: transparent; color: #334155; font-size: 12.8px; font-weight: 700; cursor: pointer;
+}
+.analysis-subtab-btn:hover { background: rgba(255, 255, 255, 0.65); }
+.analysis-subtab-btn.active {
+  background: #ffffff; color: #0f5c8a; border-color: #cbd5e1;
+  box-shadow: 0 1px 3px rgba(15, 29, 45, 0.08);
+}
+.util-gauge-row { margin-bottom: 10px; }
+.util-gauge-track { height: 10px; background: #e2e8f0; border-radius: 999px; overflow: hidden; margin-top: 4px; }
+.util-gauge-fill { height: 100%; border-radius: 999px; }

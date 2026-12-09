@@ -98,6 +98,11 @@ export function ensureLabSettings(state) {
       if (t.equipment.lactateMeter && !state.labSettings.knownLactateMeters.includes(t.equipment.lactateMeter.trim())) {
         state.labSettings.knownLactateMeters.push(t.equipment.lactateMeter.trim());
       }
+      if (t.templateKey === "run_combined" || t.templateKey === "cycle_combined" || t.protocolType === "combined_submax_max") {
+        t.protocolType = "combined_submax_max";
+        t.isMaxTest = true;
+        ensureMaxPhaseOnTest(t);
+      }
     }
     if (!ath.profile) ath.profile = { name: "Udøver", sex: "Mand", dob: "", category: "", groupTag: "" };
     const cleanSex = normalizeSexValue(ath.profile.sex);
@@ -153,15 +158,64 @@ export function isExampleAthlete(ath) {
 
 export const PROTOCOLS_BY_MODALITY = {
   running: [
-    { key: "run_submax_to_max", label: "Trappetest til Max (Submax → Max)", protocolType: "vo2_submax_to_max", isMaxTest: true, desc: "Trin på 3–4 min med laktat hele vejen op til udmattelse/max." },
-    { key: "run_submax_cutoff", label: "Submax trappetest (med cutoff)", protocolType: "submax_vo2", isMaxTest: false, desc: "Afbrydes ved LT2/submax. Fokus på løbeøkonomi, tærskler og zoner." },
-    { key: "run_vo2_ramp", label: "Maksimal Rampetest (VO2max)", protocolType: "vo2_max", isMaxTest: true, desc: "Kontinuerlig rampe med stigende hældning (5–10 min) til udmattelse for præcis VO2max." },
-    { key: "run_combined", label: "Kombineret test (Submax + Rampe)", protocolType: "vo2_submax_to_max", isMaxTest: true, desc: "Først submax trappetest til LT2, pause og afsluttende rampetest for VO2max." }
+    {
+      key: "run_combined",
+      label: "Submax + Max-Rampe (Kombineret)",
+      protocolType: "combined_submax_max",
+      isMaxTest: true,
+      desc: "Del 1: Submax trappetest (økonomi, LT1 & LT2) · Pause · Del 2: Max-rampetest for ægte VO2max (virker med både 1 samlet fil eller 2 adskilte filer)."
+    },
+    {
+      key: "run_submax_to_max",
+      label: "Trappetest direkte til Max",
+      protocolType: "vo2_submax_to_max",
+      isMaxTest: true,
+      desc: "Kontinuerlig trappetest med 3–4 min trin og laktat hele vejen op til udmattelse uden separat rampetest."
+    },
+    {
+      key: "run_submax_cutoff",
+      label: "Submax trappetest (med cutoff)",
+      protocolType: "submax_vo2",
+      isMaxTest: false,
+      desc: "Afbrydes ved LT2/submax. Fokus på løbeøkonomi, tærskler og zoner."
+    },
+    {
+      key: "run_vo2_ramp",
+      label: "Maksimal Rampetest (kun VO2max)",
+      protocolType: "vo2_max",
+      isMaxTest: true,
+      desc: "Kontinuerlig rampe med stigende hældning (5–10 min) til udmattelse for præcis VO2max."
+    }
   ],
   cycling: [
-    { key: "cycle_submax_step", label: "Submax trappetest (med cutoff)", protocolType: "submax_vo2", isMaxTest: false, desc: "Submaksimale watt-trin med laktat og VO2." },
-    { key: "cycle_step_to_max", label: "Trappetest til Max (Watt)", protocolType: "vo2_submax_to_max", isMaxTest: true, desc: "Trappetest med laktat og ilt hele vejen til udmattelse." },
-    { key: "cycle_5min_allout", label: "5 min All-Out + Peak Watt", protocolType: "vo2_max", isMaxTest: true, desc: "5 minutters maksimal all-out for VO2max samt mulighed for 2 peak watt tests uden maske." }
+    {
+      key: "cycle_combined",
+      label: "Kombineret: Submax → 5 min All-Out → Peak Power",
+      protocolType: "combined_submax_max",
+      isMaxTest: true,
+      desc: "Del 1: Submax watt-trin (laktat uden pauser) · Del 2: 5 min All-Out (VO2max & MAP) · Del 3: Peak Power sprints uden maske (1 eller 2 filer)."
+    },
+    {
+      key: "cycle_submax_step",
+      label: "Submax trappetest (med cutoff)",
+      protocolType: "submax_vo2",
+      isMaxTest: false,
+      desc: "Kontinuerlige submaksimale watt-trin uden pauser (laktat tages mens der cykles)."
+    },
+    {
+      key: "cycle_step_to_max",
+      label: "Trappetest direkte til Max (Watt)",
+      protocolType: "vo2_submax_to_max",
+      isMaxTest: true,
+      desc: "Kontinuerlige watt-trin uden laktatpauser hele vejen til udmattelse."
+    },
+    {
+      key: "cycle_5min_allout",
+      label: "5 min All-Out + Peak Power",
+      protocolType: "vo2_max",
+      isMaxTest: true,
+      desc: "5 minutters maksimal all-out for VO2max samt mulighed for 2 Peak Power sprints uden maske."
+    }
   ]
 };
 
@@ -174,9 +228,108 @@ export function findProtocolMeta(modality, key) {
   return list.find((p) => p.key === key) || list[0];
 }
 
+export function buildDefaultMaxPhase(modality, weightKg = 75, wizardConfig = null, existingSteps = []) {
+  const isCycling = modality === "cycling";
+  if (isCycling) {
+    const lastSubW = Number(existingSteps?.[existingSteps.length - 1]?.intensity) || Math.round(weightKg * 3.2);
+    const target5m = Number(wizardConfig?.allOutTargetWatt) || Math.round((lastSubW * 1.18) / 5) * 5;
+    const steps = Array.from({ length: 5 }, (_, idx) => ({
+      id: `ms_${Date.now()}_${idx + 1}`,
+      name: `Min ${idx}–${idx + 1}`,
+      startTime: `${String(idx).padStart(2, "0")}:00`,
+      endTime: `${String(idx + 1).padStart(2, "0")}:00`,
+      intensity: target5m,
+      lactate: null,
+      hr: null,
+      inclineOrWkg: weightKg > 0 ? +(target5m / weightKg).toFixed(2) : 0,
+      fromRow: null,
+      toRow: null,
+      vo2Lmin: null,
+      vco2Lmin: null,
+      veLmin: null,
+      rf: null,
+      rq: null,
+      cvVo2Pct: null
+    }));
+    return {
+      fileMode: "same_file",
+      innocor: null,
+      allOutWatt: null,
+      targetAllOutWatt: target5m,
+      allOutDurationSec: 300,
+      fromRow: null,
+      toRow: null,
+      rampStartSpeed: null,
+      steps
+    };
+  } else {
+    const lastSubSpd = Number(existingSteps?.[existingSteps.length - 1]?.intensity) || 13.0;
+    const rampSpeed = Number(wizardConfig?.rampSpeedKmh) || lastSubSpd;
+    const flatMins = Number.isFinite(Number(wizardConfig?.rampFlatMinutes)) ? Math.max(1, Math.round(Number(wizardConfig.rampFlatMinutes))) : 2;
+    const firstJump = Number.isFinite(Number(wizardConfig?.rampFirstJumpPct)) ? Number(wizardConfig.rampFirstJumpPct) : 2.0;
+    const incStep = Number.isFinite(Number(wizardConfig?.rampInclineStep)) ? Number(wizardConfig.rampInclineStep) : 1.0;
+    const steps = Array.from({ length: 7 }, (_, idx) => {
+      const incPct = idx < flatMins ? 0 : +(firstJump + (idx - flatMins) * incStep).toFixed(1);
+      return {
+        id: `ms_${Date.now()}_${idx + 1}`,
+        name: `Min ${idx}–${idx + 1}`,
+        startTime: `${String(idx).padStart(2, "0")}:00`,
+        endTime: `${String(idx + 1).padStart(2, "0")}:00`,
+        intensity: rampSpeed,
+        lactate: null,
+        hr: null,
+        inclineOrWkg: incPct,
+        fromRow: null,
+        toRow: null,
+        vo2Lmin: null,
+        vco2Lmin: null,
+        veLmin: null,
+        rf: null,
+        rq: null,
+        cvVo2Pct: null
+      };
+    });
+    return {
+      fileMode: "same_file",
+      innocor: null,
+      allOutWatt: null,
+      targetAllOutWatt: null,
+      allOutDurationSec: null,
+      fromRow: null,
+      toRow: null,
+      rampStartSpeed: rampSpeed,
+      steps
+    };
+  }
+}
+
+export function ensureMaxPhaseOnTest(test, wizardConfig = null) {
+  if (!test || typeof test !== "object") return test;
+  const weightKg = Number(test.sessionMetrics?.weightKg) || 75;
+  if (!test.maxPhase || typeof test.maxPhase !== "object") {
+    test.maxPhase = buildDefaultMaxPhase(test.modality, weightKg, wizardConfig, test.steps || []);
+  } else {
+    if (!test.maxPhase.fileMode) test.maxPhase.fileMode = test.maxPhase.innocor?.series?.length ? "separate_file" : "same_file";
+    if (!Array.isArray(test.maxPhase.steps)) {
+      const def = buildDefaultMaxPhase(test.modality, weightKg, wizardConfig, test.steps || []);
+      test.maxPhase.steps = def.steps;
+    }
+  }
+  if (!Array.isArray(test.peakPowerAttempts) || test.peakPowerAttempts.length < 2) {
+    const ex0 = test.peakPowerAttempts?.[0] || {};
+    const ex1 = test.peakPowerAttempts?.[1] || {};
+    test.peakPowerAttempts = [
+      { label: ex0.label || "Sprint #1 (uden maske)", maxWatt: ex0.maxWatt ?? null, avgWatt: ex0.avgWatt ?? null, durationSec: ex0.durationSec ?? 6 },
+      { label: ex1.label || "Sprint #2 (uden maske)", maxWatt: ex1.maxWatt ?? null, avgWatt: ex1.avgWatt ?? null, durationSec: ex1.durationSec ?? 6 }
+    ];
+  }
+  return test;
+}
+
 export function createTestOption(modality, tplKey, testNumber = 1, baseMetrics = {}, wizardConfig = null, labSettings = null) {
   const tpl = findProtocolMeta(modality, tplKey);
   const isCycling = modality === "cycling";
+  const isCombined = tpl.protocolType === "combined_submax_max";
   const weightKg = Number(baseMetrics.weightKg) || 75;
   const heightCm = Number(baseMetrics.heightCm) || 178;
   const lab = labSettings || DEFAULT_LAB_SETTINGS;
@@ -203,10 +356,6 @@ export function createTestOption(modality, tplKey, testNumber = 1, baseMetrics =
       cvVo2Pct: null
     }];
   } else if (!isCycling && tpl.protocolType === "vo2_max") {
-    // Standard Running Max-Ramp Protocol:
-    // Min 0–2: Fast startfart (~LT2 eller 5k-fart minus 1 km/t) @ 0% hældning
-    // Min 2–3: Første hældningsstigning (+2% -> 2%)
-    // Min 3+: Kontinuerlig rampe (+1% hvert minut -> 3%, 4%, 5%, 6%, 7%...)
     const baseSpeed = Number(wizardConfig?.startIntensity) || 13.5;
     const flatMins = Number.isFinite(Number(wizardConfig?.rampFlatMinutes)) ? Math.max(1, Math.round(Number(wizardConfig.rampFlatMinutes))) : 2;
     const firstJump = Number.isFinite(Number(wizardConfig?.rampFirstJumpPct)) ? Number(wizardConfig.rampFirstJumpPct) : 2.0;
@@ -214,10 +363,7 @@ export function createTestOption(modality, tplKey, testNumber = 1, baseMetrics =
     const count = Number(wizardConfig?.stepCount) || 8;
 
     steps = Array.from({ length: count }, (_, idx) => {
-      let incPct = 0;
-      if (idx >= flatMins) {
-        incPct = +(firstJump + (idx - flatMins) * incStep).toFixed(1);
-      }
+      let incPct = idx >= flatMins ? +(firstJump + (idx - flatMins) * incStep).toFixed(1) : 0;
       return {
         id: `s_${Date.now()}_${idx + 1}`,
         name: `Min ${idx}–${idx + 1}`,
@@ -238,19 +384,31 @@ export function createTestOption(modality, tplKey, testNumber = 1, baseMetrics =
       };
     });
   } else {
-    // Step tests (Running km/t or Cycling Watt — submax cutoff or INEOS submax -> max)
-    const count = Number(wizardConfig?.stepCount) || (tpl.isMaxTest ? 6 : 5);
+    const defaultCount = isCombined ? 5 : (tpl.isMaxTest ? 6 : 5);
+    const count = Number(wizardConfig?.stepCount) || defaultCount;
     const startVal = Number(wizardConfig?.startIntensity) || (isCycling ? 150 : 10);
     const incVal = Number(wizardConfig?.increment) || (isCycling ? 30 : 1.0);
-    const fixedInc = Number.isFinite(Number(wizardConfig?.fixedInclinePct)) ? Number(wizardConfig.fixedInclinePct) : 0;
+    const fixedInc = isCycling ? 0 : (Number.isFinite(Number(wizardConfig?.fixedInclinePct)) ? Number(wizardConfig.fixedInclinePct) : 1.0);
+    const stepDurMin = Number.isFinite(Number(wizardConfig?.stepDurationMin))
+      ? Number(wizardConfig.stepDurationMin)
+      : (isCycling ? (tpl.protocolType === "vo2_submax_to_max" ? 3 : 4) : (isCombined ? 4 : (tpl.protocolType === "vo2_submax_to_max" ? 3 : 4)));
 
     steps = Array.from({ length: count }, (_, idx) => {
       const val = +(startVal + idx * incVal).toFixed(1);
+      const cycEndMin = (idx + 1) * stepDurMin;
+      const wholeMin = Math.floor(cycEndMin);
+      const remSec = Math.round((cycEndMin - wholeMin) * 60);
+      const defaultEndStr = isCycling ? `${String(wholeMin).padStart(2, "0")}:${String(remSec).padStart(2, "0")}` : "";
+      const prevMin = idx * stepDurMin;
+      const pWhole = Math.floor(prevMin);
+      const pSec = Math.round((prevMin - pWhole) * 60);
+      const defaultStartStr = isCycling ? `${String(pWhole).padStart(2, "0")}:${String(pSec).padStart(2, "0")}` : "";
+
       return {
         id: `s_${Date.now()}_${idx + 1}`,
         name: `Interval ${idx + 1}`,
-        startTime: "",
-        endTime: "",
+        startTime: defaultStartStr,
+        endTime: defaultEndStr,
         intensity: val,
         lactate: null,
         hr: null,
@@ -267,12 +425,17 @@ export function createTestOption(modality, tplKey, testNumber = 1, baseMetrics =
     });
   }
 
+  const defaultStepDur = Number.isFinite(Number(wizardConfig?.stepDurationMin))
+    ? Number(wizardConfig.stepDurationMin)
+    : (isCycling ? (tpl.protocolType === "vo2_submax_to_max" ? 3 : 4) : (isCombined ? 4 : (tpl.protocolType === "vo2_submax_to_max" ? 3 : (tpl.protocolType === "submax_vo2" ? 5 : 4))));
+  const defaultLacSec = isCycling ? 0 : (Number.isFinite(Number(wizardConfig?.lactateSampleSec)) ? Number(wizardConfig.lactateSampleSec) : 30);
+
   return {
     id: `test_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
     updatedAt: Date.now(),
     testNumber,
     templateKey: tpl.key,
-    label: `Test #${testNumber} – ${isCycling ? "Cykel" : "Løb"}`,
+    label: `Test #${testNumber} – ${isCycling ? "Cykel" : "Løb"}${isCombined ? " (Kombineret)" : ""}`,
     date: new Date().toISOString().slice(0, 10),
     time: new Date().toTimeString().slice(0, 8),
     protocolType: tpl.protocolType,
@@ -280,7 +443,7 @@ export function createTestOption(modality, tplKey, testNumber = 1, baseMetrics =
     modality,
     compareWithTestId: null,
     reportCompareEnabled: true,
-    fixedInclinePct: Number.isFinite(Number(wizardConfig?.fixedInclinePct)) ? Number(wizardConfig.fixedInclinePct) : 0,
+    fixedInclinePct: isCycling ? 0 : (Number.isFinite(Number(wizardConfig?.fixedInclinePct)) ? Number(wizardConfig.fixedInclinePct) : 1.0),
     equipment: {
       gasAnalyzer: lab.defaultGasAnalyzer || "Innocor",
       lactateMeter: lab.defaultLactateMeter || "Lactate Pro 2",
@@ -304,9 +467,10 @@ export function createTestOption(modality, tplKey, testNumber = 1, baseMetrics =
       veLmin: null,
       rq: null
     },
+    maxPhase: isCombined ? buildDefaultMaxPhase(modality, weightKg, wizardConfig, steps) : null,
     peakPowerAttempts: [
-      { label: "Peak Watt #1 (uden maske)", maxWatt: null, avgWatt: null, durationSec: 10 },
-      { label: "Peak Watt #2 (uden maske)", maxWatt: null, avgWatt: null, durationSec: 10 }
+      { label: "Sprint #1 (uden maske)", maxWatt: null, avgWatt: null, durationSec: 6 },
+      { label: "Sprint #2 (uden maske)", maxWatt: null, avgWatt: null, durationSec: 6 }
     ],
     environment: {
       barometricPressureMmHg: 760,
@@ -316,12 +480,8 @@ export function createTestOption(modality, tplKey, testNumber = 1, baseMetrics =
       btpsEksp: null,
       hrSource: ""
     },
-    stepDurationMin: Number.isFinite(Number(wizardConfig?.stepDurationMin))
-      ? Number(wizardConfig.stepDurationMin)
-      : (tpl.protocolType === "vo2_submax_to_max" ? 3 : (tpl.protocolType === "submax_vo2" ? 5 : 4)),
-    lactateSampleSec: Number.isFinite(Number(wizardConfig?.lactateSampleSec))
-      ? Number(wizardConfig.lactateSampleSec)
-      : 30,
+    stepDurationMin: defaultStepDur,
+    lactateSampleSec: defaultLacSec,
     manualLt1: { enabled: false, intensity: null, lactate: null, hr: null },
     manualLt2: { enabled: false, intensity: null, lactate: null, hr: null },
     coachFeedback: "",

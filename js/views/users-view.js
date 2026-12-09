@@ -1,3 +1,4 @@
+import { installGlobalFocusGuard, restorePendingFocus } from "../focus-guard.js";
 import { parseAthleteTags, normalizeSexValue } from "../storage.js";
 
 // js/views/users-view.js — Clean dedicated Users page with inline Category & Group/Tag assignment + Category, Group & Tester filters
@@ -19,6 +20,7 @@ export function renderUsersPage({
   onDeleteUser,
   onCloseUsersPage
 }) {
+  installGlobalFocusGuard();
   const container = document.getElementById("usersPageContent");
   if (!container) return;
 
@@ -213,6 +215,8 @@ export function renderUsersPage({
   container.querySelectorAll(".del-user-btn").forEach((b) => b.addEventListener("click", () => {
     if (confirm("Slet denne udøver og alle tilhørende tests?")) onDeleteUser(b.dataset.uid);
   }));
+
+  restorePendingFocus(container);
 }
 
 function esc(s) { return String(s || "").replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;"); }

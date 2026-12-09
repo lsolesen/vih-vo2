@@ -216,12 +216,21 @@ export function renderOverviewReportPage({ athlete, test, logoSrc = "", logoFall
       </tr>`;
   }).join("");
 
+  const isCombined = Boolean(analysis.isCombinedTest);
   const mx = test.maxData || {};
+  const maxRowLabel = isCombined
+    ? (isRunning
+        ? `Maksimal (Rampe${analysis.maxStepIncline ? ` · ${analysis.maxStepIncline.toFixed(0)}%` : ""})`
+        : "5 min All-Out (VO2max)")
+    : "Maksimal";
+  const maxRowIntDisplay = isCombined && !isRunning && analysis.allOut5MinWatt
+    ? `${Math.round(analysis.allOut5MinWatt)}`
+    : (analysis.peakIntensity ? analysis.peakIntensity.toFixed(1) : "–");
   const maxRowHtml = (mx.vo2Lmin || analysis.vo2MaxLmin) && analysis.isMaxTest
     ? `
       <tr style="background:#eef2f7;font-weight:700;border-top:2px solid #0f1d2d;">
-        <td>Maksimal</td>
-        <td>${analysis.peakIntensity ? analysis.peakIntensity.toFixed(1) : "–"}</td>
+        <td>${esc(maxRowLabel)}</td>
+        <td>${maxRowIntDisplay}</td>
         ${isPureMax && isRunning ? `<td>${analysis.maxStepIncline ? analysis.maxStepIncline.toFixed(1) + "%" : "–"}</td>` : ""}
         ${!isPureMax ? `<td>${analysis.peakLactate ? analysis.peakLactate.toFixed(1) : "–"}</td>` : ""}
         <td>${Math.round(analysis.maxHr)}</td>
@@ -243,14 +252,30 @@ export function renderOverviewReportPage({ athlete, test, logoSrc = "", logoFall
     return `<span style="font-size:10px;color:#475569;font-weight:600;white-space:nowrap;">(${sign}${diff.toFixed(dec)}${suffix})</span>`;
   };
 
-  const peakPowerSummary = !isRunning && Array.isArray(test.peakPowerAttempts) && test.peakPowerAttempts.some((a) => a.maxWatt)
+  const peakPowerSummary = !isRunning && (
+    (Array.isArray(test.peakPowerAttempts) && test.peakPowerAttempts.some((a) => a.maxWatt)) ||
+    (isCombined && analysis.allOut5MinWatt)
+  )
     ? `
       <div style="margin-top:8px;">
-        <div class="rep-section-bar" style="margin-top:0;">Peak Watt (uden maske)</div>
+        <div class="rep-section-bar" style="margin-top:0;">${isCombined ? "5 min All-Out &amp; Peak Power" : "Peak Watt (uden maske)"}</div>
         <table class="rep-kv-table">
-          ${test.peakPowerAttempts.filter((a) => a.maxWatt).map((a, i) => `
-            <tr><td>Forsøg #${i + 1}</td><td><strong>${a.maxWatt} W</strong> (${analysis.weightKg ? (a.maxWatt / analysis.weightKg).toFixed(2) + " W/kg" : ""})${a.avgWatt ? ` · Gns: ${a.avgWatt} W` : ""}</td></tr>
+          ${isCombined && analysis.allOut5MinWatt ? `
+            <tr style="background:#fffbeb;">
+              <td><strong>5 min All-Out (MAP)</strong></td>
+              <td><strong>${Math.round(analysis.allOut5MinWatt)} W</strong> (${analysis.weightKg ? (analysis.allOut5MinWatt / analysis.weightKg).toFixed(2) + " W/kg" : "–"})</td>
+            </tr>` : ""}
+          ${(test.peakPowerAttempts || []).filter((a) => a.maxWatt).map((a, i) => `
+            <tr>
+              <td><strong>Peak Sprint #${i + 1}</strong></td>
+              <td><strong>${Math.round(a.maxWatt)} W</strong> (${analysis.weightKg ? (a.maxWatt / analysis.weightKg).toFixed(2) + " W/kg" : ""})${a.avgWatt ? ` · ${a.durationSec || 6}s gns: ${Math.round(a.avgWatt)} W` : ""}</td>
+            </tr>
           `).join("")}
+          ${analysis.powerProfile?.aprWatt ? `
+            <tr>
+              <td>Anaerob Reserve (APR)</td>
+              <td>+${Math.round(analysis.powerProfile.aprWatt)} W over 5-min All-Out</td>
+            </tr>` : ""}
         </table>
       </div>`
     : "";
@@ -471,11 +496,11 @@ export function renderOverviewReportPage({ athlete, test, logoSrc = "", logoFall
       ${peakPowerSummary}
     `;
 
-    const stepHeroHighlight = analysis.isMaxStepTest
+    const stepHeroHighlight = (analysis.isMaxStepTest || isCombined)
       ? `
         <div class="rep-hero-kpis" style="grid-template-columns: repeat(2, minmax(0, 1fr));margin-bottom:8px;">
           <div class="rep-hero-kpi kpi-kond">
-            <div class="rep-hero-kpi-lbl">Kondital (*)</div>
+            <div class="rep-hero-kpi-lbl">${isCombined ? "Kondital (VO2max)" : "Kondital (*)"}</div>
             <div class="rep-hero-kpi-val" style="color:#059669;">${dispKond ? `${dispKond.toFixed(1)} mL/kg/min` : "–"}</div>
             <div class="rep-hero-kpi-sub">Vægt: ${analysis.weightKg} kg</div>
           </div>
@@ -487,12 +512,12 @@ export function renderOverviewReportPage({ athlete, test, logoSrc = "", logoFall
         </div>`
       : "";
 
-    const stepCriteriaAndNormRow = analysis.isMaxStepTest
+    const stepCriteriaAndNormRow = (analysis.isMaxStepTest || isCombined)
       ? `
         <div class="step-criteria-and-norm-row">
           ${buildCompactCriteriaColumnHtml(analysis.taylorCriteria)}
           <div class="kond-panel-equal">
-            ${buildKonditalOwnAgeCompactHtml(dispKond, prof, test.date, { basedOnVo2Peak: analysis.isMaxStepTest })}
+            ${buildKonditalOwnAgeCompactHtml(dispKond, prof, test.date, { basedOnVo2Peak: analysis.isMaxStepTest && !isCombined })}
           </div>
         </div>`
       : "";
@@ -553,7 +578,7 @@ export function renderOverviewReportPage({ athlete, test, logoSrc = "", logoFall
           <div class="rep-meta-pairs">
             <span><strong>Dato:</strong></span><span>${esc(test.date || "–")}</span>
             <span><strong>Højde / Vægt:</strong></span><span class="rep-hw-inline">${hwText}</span>
-            <span><strong>Protokol:</strong></span><span>${isPureMax ? "Maksimal Rampetest" : (analysis.isMaxTest ? "Submax → Max" : "Submax trappetest")}${isRunning && !isPureMax && test.fixedInclinePct ? ` (${test.fixedInclinePct}% hældning)` : ""}</span>
+            <span><strong>Protokol:</strong></span><span>${isCombined ? (isRunning ? "Kombineret (Submax + Max-Rampe)" : "Kombineret (Submax → 5 min All-Out → Peak Power)") : (isPureMax ? "Maksimal Rampetest" : (analysis.isMaxTest ? "Submax → Max" : "Submax trappetest"))}${isRunning && !isPureMax && test.fixedInclinePct ? ` (${test.fixedInclinePct}% submax hældning)` : ""}</span>
           </div>
         </div>
         <div id="repCommentBlock" class="${String(test.coachFeedback || "").trim() ? "" : "hidden"}">
@@ -609,14 +634,21 @@ export function renderOverviewReportPage({ athlete, test, logoSrc = "", logoFall
       ${!isPureMax ? `
         <div class="rep-charts-2col mb-12">
           <div class="chart-card" style="box-shadow:none;">
-            <div class="chart-header">
-              <h3 class="chart-title">Distribution fedt og kulhydrat (kcal/min)</h3>
-              <div class="chart-legend">
-                <span class="legend-item"><span class="legend-swatch" style="background:#b91c1c"></span>CHO</span>
-                <span class="legend-item"><span class="legend-swatch" style="background:#2563eb"></span>Fedt</span>
+            ${isCombined && !isRunning && analysis.powerProfile?.bestPeakWatt ? `
+              <div class="chart-header">
+                <h3 class="chart-title">Effektprofil: Tærskler → 5 min All-Out → Peak Power</h3>
               </div>
-            </div>
-            ${svgFatChoAreaChart(steps, unit, { width: 500, height: 215 })}
+              ${svgCyclingPowerProfileChart(analysis.powerProfile, analysis.weightKg, { width: 500, height: 215 })}
+            ` : `
+              <div class="chart-header">
+                <h3 class="chart-title">Distribution fedt og kulhydrat (kcal/min)</h3>
+                <div class="chart-legend">
+                  <span class="legend-item"><span class="legend-swatch" style="background:#b91c1c"></span>CHO</span>
+                  <span class="legend-item"><span class="legend-swatch" style="background:#2563eb"></span>Fedt</span>
+                </div>
+              </div>
+              ${svgFatChoAreaChart(steps, unit, { width: 500, height: 215 })}
+            `}
           </div>
 
           <div class="chart-card" style="box-shadow:none;">
