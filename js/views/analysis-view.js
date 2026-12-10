@@ -1,12 +1,12 @@
-import { areTestsSameProtocolKind } from "../storage.js?v=125";
-import { installGlobalFocusGuard, restorePendingFocus } from "../focus-guard.js?v=125";
+import { areTestsSameProtocolKind } from "../storage.js?v=128";
+import { installGlobalFocusGuard, restorePendingFocus } from "../focus-guard.js?v=128";
 // js/views/analysis-view.js — Tab 2: Visual curves, quick calculation table (NO 2/4 mM), manual LT1/LT2, supporting threshold graphs & protocol-aware diagnostics
-import { analyzeTest, analyzeFatigueAndRecovery, toFiniteNum } from "../physiology.js?v=125";
-import { svgLactateAndHrChart, svgHrAndVo2Chart, svgWassermanChart, svgFatChoAreaChart, svgVentilationRfChart, svgMaxTestMultiDevelopmentChart, svgHighResMaxGasChart, svgCyclingPowerProfileChart, buildCogganBenchmarkCardHtml, buildTaylorTrafficLightsHtml } from "../charts-svg.js?v=125";
+import { analyzeTest, analyzeFatigueAndRecovery, toFiniteNum } from "../physiology.js?v=128";
+import { svgLactateAndHrChart, svgHrAndVo2Chart, svgWassermanChart, svgFatChoAreaChart, svgVentilationRfChart, svgMaxTestMultiDevelopmentChart, svgHighResMaxGasChart, svgCyclingPowerProfileChart, buildCogganBenchmarkCardHtml, buildTaylorTrafficLightsHtml } from "../charts-svg.js?v=128";
 
 let activeCombinedAnalysisSubTab = "submax";
 let visualThresholdClickTarget = null; // null | "lt1" | "lt2"
-import { buildAnomalyAlertsHtml, bindAnomalyAlertEvents } from "../anomaly-banner.js?v=125";
+import { buildAnomalyAlertsHtml, bindAnomalyAlertEvents } from "../anomaly-banner.js?v=128";
 
 export function renderAnalysisPage({ athlete, test, onSave }) {
   installGlobalFocusGuard();

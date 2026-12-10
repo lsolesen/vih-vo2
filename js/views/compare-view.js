@@ -1,7 +1,7 @@
 // js/views/compare-view.js — Like-for-Like Protocol Curve Comparison + Bottom Cross-Protocol VO2max & Kondital Section across all Max Tests
-import { analyzeTest, toFiniteNum, speedToPaceMmSs } from "../physiology.js?v=125";
-import { getCanonicalTestKind } from "../storage.js?v=125";
-import { svgCogganProfileCompareChart, svgRiderProfileShiftChart } from "../charts-svg.js?v=125";
+import { analyzeTest, toFiniteNum, speedToPaceMmSs } from "../physiology.js?v=128";
+import { getCanonicalTestKind } from "../storage.js?v=128";
+import { svgCogganProfileCompareChart, svgRiderProfileShiftChart } from "../charts-svg.js?v=128";
 
 const PALETTE = [
   "#0f5c8a", // Primary active test (Deep Ocean Blue)
@@ -1293,7 +1293,7 @@ function buildCompareCalibrationReviewCardHtml(visibleAnalyzed, { athlete, isCyc
     insights.push({
       severity: "info",
       title: "Skift af laktatmåler mellem tests",
-      detail: `Der er brugt forskellige laktatmålere (${distinctMeters.map((m) => `<strong>${esc(m)}</strong>`).join(" vs. ")}). Forskellige håndholdte målere kan ligge ~0,3–0,6 mmol/L forskudt i absolut niveau, så kurvens knæk (visuel LT1/LT2 og Bsln + Δ) er mere sammenligneligt end faste 2,0 / 4,0 mM-grænser.`
+      detail: `Der er brugt forskellige laktatmålere (${distinctMeters.map((m) => `<strong>${esc(m)}</strong>`).join(" vs. ")}). Forskellige håndholdte målere kan ligge ~0,3–0,6 mmol/L forskudt i absolut niveau, så kurvens knæk og stigning over testens egen bundlinje (visuel LT1/LT2 og Bsln + Δ) altid bør vægtes frem for rå laktatniveauer.`
     });
   }
 

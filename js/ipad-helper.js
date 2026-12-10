@@ -2,10 +2,10 @@
 // Includes: zero-flash boot, compact connection icon, toggleable standalone stopwatch with 30s pre-end warning,
 // default-closed HR column toggle, instant touch Time Quick-Picker, highlighted Submax incline,
 // non-overwriting auto-EndTime, locked Start-Now when filled, and Running Max-Ramp Incline (%) entry mode.
-import { generateQrSvg } from "./qr-svg.js?v=125";
-import { getFirestoreForLiveCapture, getCloudState } from "./cloud-sync.js?v=125";
-import { findRowRangeByEndTime, extractStepAveragesFromInnocor } from "./innocor-parser.js?v=125";
-import { findProtocolMeta, parseAthleteTags, DEFAULT_CATEGORIES, DEFAULT_LAB_SETTINGS } from "./storage.js?v=125";
+import { generateQrSvg } from "./qr-svg.js?v=128";
+import { getFirestoreForLiveCapture, getCloudState } from "./cloud-sync.js?v=128";
+import { findRowRangeByEndTime, extractStepAveragesFromInnocor } from "./innocor-parser.js?v=128";
+import { findProtocolMeta, parseAthleteTags, DEFAULT_CATEGORIES, DEFAULT_LAB_SETTINGS } from "./storage.js?v=128";
 
 const LIVE_COLLECTION = "vo2_live_captures";
 const IPAD_BACKUPS_KEY = "vo2_ipad_local_backups_v1";
@@ -151,6 +151,277 @@ export async function cleanupExpiredLiveCaptures() {
   saveHostSessionsLog(remaining);
 }
 
+function normalizeDobToIso(rawDob) {
+  const s = String(rawDob || "").trim();
+  if (!s) return "";
+  const isoM = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+  if (isoM) {
+    return `${isoM[1]}-${isoM[2].padStart(2, "0")}-${isoM[3].padStart(2, "0")}`;
+  }
+  const dkM = s.match(/^(\d{1,2})[-./](\d{1,2})[-./](\d{4})$/);
+  if (dkM) {
+    return `${dkM[3]}-${dkM[2].padStart(2, "0")}-${dkM[1].padStart(2, "0")}`;
+  }
+  return s;
+}
+
+export function evaluateLiveSubmaxLt2Guide(steps, { isCycling = false, isCombined = false, isSubmaxToMax = false } = {}) {
+  const validPts = (Array.isArray(steps) ? steps : [])
+    .map((s, idx) => ({
+      idx,
+      name: s?.name || `Trin ${idx + 1}`,
+      intensity: numOrNull(s?.intensity),
+      lac: numOrNull(s?.lactate)
+    }))
+    .filter((p) => typeof p.lac === "number" && p.lac > 0.2 && p.lac < 30);
+
+  const n = validPts.length;
+  const unit = isCycling ? "W" : "km/t";
+
+  if (n === 0) {
+    return {
+      state: "idle",
+      dotLabel: "Klar",
+      badge: "0 / min. 5 trin",
+      title: "LT2-guide klar — vurderer ud fra individuel Bsln + stigning og kurveknæk",
+      detail: "Sigt efter mindst 5 trin på en normal kurve (flad bundlinje Bsln → Bsln + 0,5 → Bsln + 1,5 → tydeligt knæk over Bsln + 2,0 mM).",
+      trail: [],
+      bsln: null
+    };
+  }
+
+  const lacs = validPts.map((p) => p.lac);
+  const bsln = Math.min(...lacs);
+  const lastLac = lacs[n - 1];
+  const trail = validPts.map((p) => ({
+    label: p.intensity !== null ? `${p.intensity} ${unit}` : `#${p.idx + 1}`,
+    lac: p.lac
+  }));
+
+  // --- 1 STEP MEASURED ---
+  if (n === 1) {
+    if (lastLac >= 3.6) {
+      return {
+        state: "orange",
+        dotLabel: "Høj start",
+        badge: `1. trin: ${lastLac.toFixed(1)} mM`,
+        title: `Meget høj laktat allerede på 1. trin (${lastLac.toFixed(1)} mmol/L) — tjek dråbe eller skru helt ned`,
+        detail: isCycling
+          ? "Tør sved af og tag evt. en kontroldråbe. Er tallet reelt, fanges bundlinjen (Bsln) ikke her: skru ned til 80–100 W helt let rul i 6–8 min (aktiv udrensning), slet 1. trin og start lavere."
+          : "Tør sved af og tag evt. en kontroldråbe. Er tallet reelt, fanges bundlinjen (Bsln) ikke her: skru ned til helt let lunt/gang i 6–8 min (aktiv udrensning), slet 1. trin og start lavere.",
+        trail,
+        bsln
+      };
+    }
+    if (lastLac >= 2.5) {
+      return {
+        state: "yellow",
+        dotLabel: "Obs start",
+        badge: `1. trin: ${lastLac.toFixed(1)} mM`,
+        title: `Forhøjet startlaktat (${lastLac.toFixed(1)} mmol/L) — se om den falder på 2. trin eller sænk belastningen`,
+        detail: isCycling
+          ? "Kan skyldes opvarmningslaktat (falder ofte ned på Bsln på 2. trin). Virker wattene allerede tunge, kan du skrue 40–50 W ned nu, køre 5–6 min roligt for at etablere bundlinjen og slette 1. trin."
+          : "Kan skyldes opvarmningslaktat (falder ofte ned på Bsln på 2. trin). Virker farten allerede for høj, kan du skrue ~2,0 km/t ned nu, løbe 5–6 min roligt for at etablere bundlinjen og slette 1. trin.",
+        trail,
+        bsln
+      };
+    }
+    return {
+      state: "idle",
+      dotLabel: "Bund OK",
+      badge: `1 / min. 5 trin · Bsln ${bsln.toFixed(1)} mM`,
+      title: `Rolig 1. måling (${lastLac.toFixed(1)} mmol/L) — foreløbig Bsln = ${bsln.toFixed(1)} mM`,
+      detail: "Fortsæt planlagt opbygning. Sigt efter mindst 5 målinger, så både flad Bsln og det eksponentielle knæk fanges.",
+      trail,
+      bsln
+    };
+  }
+
+  const prevLac = lacs[n - 2];
+  const dLast = lastLac - prevLac;
+  const dPrev = n >= 3 ? prevLac - lacs[n - 3] : 0;
+  const riseOverBsln = lastLac - bsln;
+  const hasFlatStart = (lacs[1] - lacs[0]) <= 0.35 && bsln <= 2.5;
+
+  // --- SWEAT / SINGLE-DROP SPIKE GUARD (any step n >= 2) ---
+  // Protects against a sudden huge jump directly from a flat baseline without any preceding rise!
+  if (dLast >= 2.1 && (prevLac - bsln) <= 0.45 && (n === 2 || dPrev <= 0.30)) {
+    return {
+      state: "orange",
+      dotLabel: "Tjek dråbe",
+      badge: `Pludseligt hop +${dLast.toFixed(1)} mM`,
+      title: `Direkte spring fra bundlinje (${prevLac.toFixed(1)} → ${lastLac.toFixed(1)} mM) — tjek for sved før stop`,
+      detail: "Et stort hop direkte fra flad Bsln uden mellemtrin skyldes ofte sved i bloddråben. Tag en kontroldråbe (eller 1 trin mere) før du afbryder testen.",
+      trail,
+      bsln
+    };
+  }
+
+  // --- 2 STEPS MEASURED ---
+  if (n === 2) {
+    const l0 = lacs[0];
+    const l1 = lacs[1];
+    // Steep immediate climb from an already elevated first step -> missing true Bsln!
+    if (l0 >= 2.5 && dLast >= 0.8) {
+      return {
+        state: "orange",
+        dotLabel: "For høj start",
+        badge: `Ingen bund (${l0.toFixed(1)} → ${l1.toFixed(1)} mM)`,
+        title: "Stiger stejlt allerede fra 1. til 2. trin uden bundlinje — kræver 6–8 min aktiv udrensning",
+        detail: isCycling
+          ? "Den sande Bsln er ikke fanget. Skru ned til 80–100 W helt let rul i 6–8 min så laktaten udrenses aktivt, slet trinnene og genstart lavere."
+          : "Den sande Bsln er ikke fanget. Skru ned til helt let lunt/gang i 6–8 min så laktaten udrenses aktivt, slet trinnene og genstart lavere.",
+        trail,
+        bsln
+      };
+    }
+    if (dLast >= 0.45 && (l0 >= 2.1 || dLast >= 0.70)) {
+      return {
+        state: "orange",
+        dotLabel: "Mangler flad bund",
+        badge: `Stiger direkte (+${dLast.toFixed(1)} mM)`,
+        title: `Laktat stiger direkte fra 1. til 2. trin (${l0.toFixed(1)} → ${l1.toFixed(1)} mM) — flad Bsln mangler`,
+        detail: isCycling
+          ? "Red bundlinjen uden pause: Skru 40–60 W ned med det samme, kør 5–6 min på det lavere trin så laktaten falder til en stabil Bsln, slet de første 2 trin og byg op derfra."
+          : "Red bundlinjen uden pause: Skru 2,0–2,5 km/t ned med det samme, løb 5–6 min roligt så laktaten falder til en stabil Bsln, slet de første 2 trin og byg op derfra.",
+        trail,
+        bsln
+      };
+    }
+    if (bsln > 2.6) {
+      return {
+        state: "yellow",
+        dotLabel: "Høj Bsln",
+        badge: `2 / min. 5 trin · Bsln ${bsln.toFixed(1)} mM`,
+        title: dLast < -0.2
+          ? `Opvarmningslaktat falder (${l0.toFixed(1)} → ${l1.toFixed(1)} mM) — afvent om den flader ud lavere`
+          : `Flad men relativt høj bundlinje (${l0.toFixed(1)} → ${l1.toFixed(1)} mM)`,
+        detail: "Fortsæt 3. trin — falder den yderligere, bliver det nye lavpunkt automatisk testens Bsln.",
+        trail,
+        bsln
+      };
+    }
+    return {
+      state: "idle",
+      dotLabel: "Bund OK",
+      badge: `2 / min. 5 trin · Bsln ${bsln.toFixed(1)} mM`,
+      title: dLast <= -0.15
+        ? `Opvarmningslaktat udrenses (${l0.toFixed(1)} → ${l1.toFixed(1)} mM) — Bsln bekræftet (${bsln.toFixed(1)} mM)`
+        : `Flad bundlinje bekræftet (${l0.toFixed(1)} → ${l1.toFixed(1)} mM · Bsln ${bsln.toFixed(1)} mM)`,
+      detail: "Mindst 3 trin endnu for at tegne hele kurveforløbet forbi Bsln + 1,5 / + 2,0 mM.",
+      trail,
+      bsln
+    };
+  }
+
+  // --- 3+ STEPS MEASURED ---
+  // Unexpected mid/late drop check
+  if (dLast <= -0.45 && (prevLac - bsln) >= 1.0) {
+    return {
+      state: "yellow",
+      dotLabel: "Fald på trin",
+      badge: `${n} trin · Fald ${dLast.toFixed(1)} mM`,
+      title: `Laktat faldt på seneste trin (${prevLac.toFixed(1)} → ${lastLac.toFixed(1)} mmol/L)`,
+      detail: "Forrige måling kan have haft lidt sved i dråben. Fortsæt trappetesten, så kurvens reelle knæk over Bsln bekræftes.",
+      trail,
+      bsln
+    };
+  }
+
+  // STRICT GREEN: Purely relative to Bsln + curve dynamics (ZERO fixed 2.0/4.0 mM threshold cutoffs!)
+  // Requires:
+  // 1) >= 5 points on the curve
+  // 2) Relative rise >= +2.0 mmol/L above Bsln (`riseOverBsln >= 2.0`)
+  // 3) Two consecutive rising steps (`dPrev >= 0.25` and `dLast >= 0.85`)
+  // 4) Clear exponential knee / acceleration (`dLast >= dPrev + 0.20`, OR steep sustained climb, OR >= +2.6 mM above Bsln)
+  const hasTwoStepClimb = dPrev >= 0.25 && dLast >= 0.85;
+  const hasExponentialKnee =
+    dLast >= dPrev + 0.20 ||
+    (dLast >= 1.25 && dPrev >= 0.60) ||
+    (riseOverBsln >= 2.6 && dLast >= 0.75);
+
+  if (n >= 5 && riseOverBsln >= 2.0 && hasTwoStepClimb && hasExponentialKnee) {
+    let actionDetail = "";
+    if (isCombined) {
+      actionDetail = `Komplet kurve (${n} trin · Bsln ${bsln.toFixed(1)} + ${riseOverBsln.toFixed(1)} mM, seneste hop +${dLast.toFixed(1)} mM). Stop submax-delen nu, så benene spares til Del 2 (Max)!`;
+    } else if (isSubmaxToMax) {
+      actionDetail = `Tærskelkurven er sikkert i hus (${n} trin · Bsln ${bsln.toFixed(1)} + ${riseOverBsln.toFixed(1)} mM). Fortsæt trappetesten mod VO2max/udmattelse (husk slut-laktat).`;
+    } else if (n === 5 && riseOverBsln < 2.5) {
+      actionDetail = `Kurven er nået +${riseOverBsln.toFixed(1)} mM over Bsln (${bsln.toFixed(1)} mM) med tydeligt knæk (+${dLast.toFixed(1)} mM). Du kan stoppe nu — eller tage 1 ekstra trin for en endnu tydeligere eksponentiel hale på ren submax.`;
+    } else {
+      actionDetail = `Komplet kurve med ${n} punkter, +${riseOverBsln.toFixed(1)} mM over Bsln (${bsln.toFixed(1)} mM) og tydeligt eksponentielt knæk (+${dLast.toFixed(1)} mM). Klar til at afslutte submax.`;
+    }
+    return {
+      state: "green",
+      dotLabel: "Over LT2 ✓",
+      badge: `✓ Bsln + ${riseOverBsln.toFixed(1)} mM · ${n} trin`,
+      title: `LT2 er sikkert passeret (+${riseOverBsln.toFixed(1)} mM over Bsln) — kurven er komplet`,
+      detail: actionDetail,
+      trail,
+      bsln
+    };
+  }
+
+  // ESCAPE HATCH when < 5 steps (n === 3 or 4):
+  // Triggered ONLY by unmistakable steep multi-step accumulation (`riseOverBsln >= 2.2` + two consecutive steep jumps, OR uncaptured baseline with steep accelerating climb `dPrev >= 0.8` & `dLast >= 1.3`)
+  const clearlyPastOnShortCurve =
+    n < 5 &&
+    ((riseOverBsln >= 2.2 && dPrev >= 0.45 && dLast >= 1.05) ||
+     (!hasFlatStart && riseOverBsln >= 1.9 && dPrev >= 0.75 && dLast >= 1.25));
+
+  if (clearlyPastOnShortCurve) {
+    const shortDetail = isCombined
+      ? `Kun ${n} trin, men laktat er allerede +${riseOverBsln.toFixed(1)} mM over laveste måling med stejl acceleration (+${dPrev.toFixed(1)} → +${dLast.toFixed(1)} mM). Flere trin genskaber ikke bundlinjen og trætter kun benene før Del 2 (Max) — stop submax her.`
+      : isSubmaxToMax
+      ? `Stejl eksponentiel stigning (+${riseOverBsln.toFixed(1)} mM over laveste punkt på ${n} trin). Fortsæt direkte mod VO2max/udmattelse.`
+      : `Stejl eksponentiel stigning (+${riseOverBsln.toFixed(1)} mM over laveste punkt, seneste hop +${dLast.toFixed(1)} mM), men kun ${n} punkter pga. høj start/store spring. Flere trin i toppen genskaber ikke bundlinjen — stop her.`;
+    return {
+      state: "orange",
+      dotLabel: "Over LT2 (kort)",
+      badge: `Bsln + ${riseOverBsln.toFixed(1)} mM · kun ${n} trin`,
+      title: `Tydeligt over LT2 trods få målinger (${n} trin · +${riseOverBsln.toFixed(1)} mM over bund)`,
+      detail: shortDetail,
+      trail,
+      bsln
+    };
+  }
+
+  // YELLOW: Approaching or around LT2 (`Bsln + 1.1` to `+2.0 mM`, or already `>= Bsln + 2.0` without exponential confirmation / <5 points)
+  const isAroundLt2Zone =
+    riseOverBsln >= 1.10 ||
+    (riseOverBsln >= 0.85 && dLast >= 0.45 && dLast > dPrev + 0.15);
+
+  if (isAroundLt2Zone) {
+    const missingFor5 = Math.max(1, 5 - n);
+    return {
+      state: "yellow",
+      dotLabel: "Omkring LT2",
+      badge: `${n} trin · Bsln + ${riseOverBsln.toFixed(1)} mM`,
+      title: n < 5
+        ? `Omkring LT2 (Bsln + ${riseOverBsln.toFixed(1)} mM) — tag mindst ${missingFor5} trin mere for komplet kurve`
+        : `Omkring LT2 (Bsln + ${riseOverBsln.toFixed(1)} mM) — tag 1 bekræftende trin mere så vi er ≥ +2,0 mM med knæk`,
+      detail: `Bundlinje Bsln = ${bsln.toFixed(1)} mM · aktuel stigning +${riseOverBsln.toFixed(1)} mM (seneste hop +${dLast.toFixed(1)} mM). Stop ikke endnu — kurven skal tydeligt forbi Bsln + 2,0 mM med eksponentiel hale.`,
+      trail,
+      bsln
+    };
+  }
+
+  // IDLE / BUILDING CURVE (`< Bsln + 1.1 mM`)
+  return {
+    state: "idle",
+    dotLabel: n < 5 ? `${n}/5 trin` : "Under LT2",
+    badge: `${n} trin · Bsln + ${riseOverBsln.toFixed(1)} mM`,
+    title: riseOverBsln >= 0.45
+      ? `Mellem LT1 og LT2 (Bsln + ${riseOverBsln.toFixed(1)} mM) — fortsæt trappetesten`
+      : `Stabil aerob bundlinje (Bsln = ${bsln.toFixed(1)} mM) — fortsæt trappetesten`,
+    detail: n < 5
+      ? `Mangler mindst ${5 - n} trin for minimum 5 punkter — fortsæt op forbi Bsln + 2,0 mM.`
+      : `Lang, rolig bundlinje (${n} punkter) — fortsæt indtil kurven knækker tydeligt op forbi Bsln + 2,0 mM.`,
+    trail,
+    bsln
+  };
+}
+
 function formatDobDanish(rawDob) {
   const s = String(rawDob || "").trim();
   if (!s) return "";
@@ -284,6 +555,9 @@ function buildSkeletonFromTest(test, athlete, labSettings = null) {
   ])).map((g) => String(g || "").trim()).filter((g) => Boolean(g) && !g.includes("@"));
 
   const cleanEmail = String(prof.email || "").trim();
+  const initH = numOrNull(sm.heightCm);
+  const initW = numOrNull(sm.weightKg);
+  const initDob = normalizeDobToIso(prof.dob);
   const athleteInfo = {
     consentAccepted: Boolean(prof.consentAccepted),
     consentAcceptedAt: prof.consentAcceptedAt || null,
@@ -292,10 +566,14 @@ function buildSkeletonFromTest(test, athlete, labSettings = null) {
     category: String(prof.category || "").trim(),
     selectedTag: existingTags[0] || "",
     extraTags: existingTags.slice(1),
-    activeHeightCm: numOrNull(sm.heightCm),
-    activeWeightKg: numOrNull(sm.weightKg),
-    activeDob: String(prof.dob || "").trim(),
-    userEditedOnIpad: false
+    activeHeightCm: initH,
+    activeWeightKg: initW,
+    activeDob: initDob,
+    initialHeightPrefilled: Boolean(initH && initH > 0),
+    initialWeightPrefilled: Boolean(initW && initW > 0),
+    initialDobPrefilled: Boolean(initDob),
+    userEditedOnIpad: false,
+    bioEditedOnIpad: false
   };
 
   return {
@@ -459,43 +737,75 @@ function applyRemoteCaptureToHostTest(test, capData, targetAthlete = null) {
   const isCycling = test.modality === "cycling";
   const isPureRunningMax = !isCycling && test.protocolType === "vo2_max";
   const rawWKg = Number(test.sessionMetrics?.weightKg);
-  const wKg = Number.isFinite(rawWKg) && rawWKg > 0 ? rawWKg : null;
+  let wKg = Number.isFinite(rawWKg) && rawWKg > 0 ? rawWKg : null;
 
-  // Sync Athlete Consent, Email, Category & Predefined Tag entered on iPad back to Host Athlete Profile!
+  // Sync Athlete Consent, Email, Category, Tag AND missing/edited DOB, Height & Weight entered on iPad back to Host!
   const ai = capData.athleteInfo;
-  if (targetAthlete && ai && typeof ai === "object" && (capData.ipadConnectedAt || capData.hasIpadEdits || ai.userEditedOnIpad)) {
-    if (!targetAthlete.profile) {
-      targetAthlete.profile = { name: "Udøver", sex: "Mand", dob: "", email: "", consentAccepted: false, consentAcceptedAt: null, category: "", groupTag: "" };
-    }
-    const tp = targetAthlete.profile;
-    if (ai.consentAccepted === true && !tp.consentAccepted) {
-      tp.consentAccepted = true;
-      tp.consentAcceptedAt = ai.consentAcceptedAt || new Date().toISOString();
-      changed = true;
-    }
-    if (ai.userEditedOnIpad) {
-      const nextEmail = String(ai.email || "").trim();
-      if (nextEmail && tp.email !== nextEmail) {
-        tp.email = nextEmail;
+  if (ai && typeof ai === "object" && (capData.ipadConnectedAt || capData.hasIpadEdits || ai.userEditedOnIpad || ai.bioEditedOnIpad)) {
+    if (targetAthlete) {
+      if (!targetAthlete.profile) {
+        targetAthlete.profile = { name: "Udøver", sex: "Mand", dob: "", email: "", consentAccepted: false, consentAcceptedAt: null, category: "", groupTag: "" };
+      }
+      const tp = targetAthlete.profile;
+      if (ai.consentAccepted === true && !tp.consentAccepted) {
+        tp.consentAccepted = true;
+        tp.consentAcceptedAt = ai.consentAcceptedAt || new Date().toISOString();
         changed = true;
       }
-      if (ai.category !== undefined) {
-        const nextCat = String(ai.category || "").trim();
-        if ((tp.category || "") !== nextCat) {
-          tp.category = nextCat;
+      if (ai.userEditedOnIpad) {
+        const nextEmail = String(ai.email || "").trim();
+        if (nextEmail && tp.email !== nextEmail) {
+          tp.email = nextEmail;
+          changed = true;
+        }
+        if (ai.category !== undefined) {
+          const nextCat = String(ai.category || "").trim();
+          if ((tp.category || "") !== nextCat) {
+            tp.category = nextCat;
+            changed = true;
+          }
+        }
+        if (ai.selectedTag !== undefined) {
+          const chosenTag = String(ai.selectedTag || "").trim();
+          const extra = Array.isArray(ai.extraTags) ? ai.extraTags.map((x) => String(x || "").trim()).filter(Boolean) : [];
+          const combinedTags = Array.from(new Set([chosenTag, ...extra].filter((t) => Boolean(t) && !t.includes("@"))));
+          const nextGroupTag = combinedTags.join(", ");
+          if ((tp.groupTag || "") !== nextGroupTag) {
+            tp.groupTag = nextGroupTag;
+            tp.tags = combinedTags;
+            changed = true;
+          }
+        }
+      }
+      if (ai.bioEditedOnIpad || ai.userEditedOnIpad) {
+        const nextDob = normalizeDobToIso(ai.activeDob);
+        if (nextDob && /^\d{4}-\d{2}-\d{2}$/.test(nextDob) && tp.dob !== nextDob) {
+          tp.dob = nextDob;
           changed = true;
         }
       }
-      if (ai.selectedTag !== undefined) {
-        const chosenTag = String(ai.selectedTag || "").trim();
-        const extra = Array.isArray(ai.extraTags) ? ai.extraTags.map((x) => String(x || "").trim()).filter(Boolean) : [];
-        const combinedTags = Array.from(new Set([chosenTag, ...extra].filter((t) => Boolean(t) && !t.includes("@"))));
-        const nextGroupTag = combinedTags.join(", ");
-        if ((tp.groupTag || "") !== nextGroupTag) {
-          tp.groupTag = nextGroupTag;
-          tp.tags = combinedTags;
-          changed = true;
+    }
+
+    if (ai.bioEditedOnIpad || ai.userEditedOnIpad) {
+      if (!test.sessionMetrics) test.sessionMetrics = {};
+      const nextH = numOrNull(ai.activeHeightCm);
+      if (nextH !== null && nextH >= 80 && nextH <= 250 && test.sessionMetrics.heightCm !== nextH) {
+        test.sessionMetrics.heightCm = nextH;
+        changed = true;
+      }
+      const nextW = numOrNull(ai.activeWeightKg);
+      if (nextW !== null && nextW >= 18 && nextW <= 260 && test.sessionMetrics.weightKg !== nextW) {
+        test.sessionMetrics.weightKg = nextW;
+        wKg = nextW;
+        if (isCycling && Array.isArray(test.steps)) {
+          for (const st of test.steps) {
+            const stInt = numOrNull(st.intensity);
+            if (stInt !== null && stInt > 0) {
+              st.inclineOrWkg = +(stInt / nextW).toFixed(2);
+            }
+          }
         }
+        changed = true;
       }
     }
   }
@@ -852,9 +1162,9 @@ export async function openHostIpadQrModal({ test, athlete, labSettings = null, r
             ? {
                 ...refreshedSkeleton.athleteInfo,
                 ...existingData.athleteInfo,
-                activeHeightCm: refreshedSkeleton.athleteInfo.activeHeightCm,
-                activeWeightKg: refreshedSkeleton.athleteInfo.activeWeightKg,
-                activeDob: refreshedSkeleton.athleteInfo.activeDob
+                activeHeightCm: refreshedSkeleton.athleteInfo.activeHeightCm ?? existingData.athleteInfo.activeHeightCm ?? null,
+                activeWeightKg: refreshedSkeleton.athleteInfo.activeWeightKg ?? existingData.athleteInfo.activeWeightKg ?? null,
+                activeDob: refreshedSkeleton.athleteInfo.activeDob || existingData.athleteInfo.activeDob || ""
               }
             : refreshedSkeleton.athleteInfo;
           await sdk.updateDoc(docRef, {
@@ -1266,8 +1576,10 @@ export async function initIpadHelperMode() {
       return {
         showUserPanel: saved?.showUserPanel !== undefined ? Boolean(saved.showUserPanel) : true,
         unlockEmailEdit: Boolean(saved?.unlockEmailEdit),
+        unlockBioEdit: Boolean(saved?.unlockBioEdit),
         showProtocolCard: saved?.showProtocolCard !== undefined ? Boolean(saved.showProtocolCard) : true,
         showClockWidget: saved?.showClockWidget !== undefined ? Boolean(saved.showClockWidget) : true,
+        showLt2Guide: saved?.showLt2Guide !== undefined ? Boolean(saved.showLt2Guide) : true,
         showHrCol: saved?.showHrCol !== undefined ? Boolean(saved.showHrCol) : false,
         activePhaseTab: saved?.activePhaseTab === "max_ramp" ? "max_ramp" : "submax",
         activeStepIdxSubmax: Number.isInteger(saved?.activeStepIdxSubmax) ? saved.activeStepIdxSubmax : 0,
@@ -1277,8 +1589,10 @@ export async function initIpadHelperMode() {
       return {
         showUserPanel: true,
         unlockEmailEdit: false,
+        unlockBioEdit: false,
         showProtocolCard: true,
         showClockWidget: true,
+        showLt2Guide: true,
         showHrCol: false,
         activePhaseTab: "submax",
         activeStepIdxSubmax: 0,
@@ -1361,6 +1675,87 @@ export async function initIpadHelperMode() {
       if (curTag) {
         curTag.classList.toggle("hidden", !isCurrent);
       }
+    });
+  }
+
+  function isSubmaxLactateGuideApplicable() {
+    if (!sessionState || sessionState.status === "locked" || sessionState.status === "wiped") return false;
+    if (sessionState.isPureMax || sessionState.isPureRunningMax || sessionState.protocolType === "vo2_max") return false;
+    if (isCurrentlyInclineRampMode()) return false;
+    return true;
+  }
+
+  function computeCurrentLt2Eval() {
+    const isCycling = sessionState?.modality === "cycling";
+    const isCombined = Boolean(sessionState?.isCombined);
+    const isSubmaxToMax = Boolean(!isCombined && sessionState?.isMaxTest && !sessionState?.isPureMax);
+    return evaluateLiveSubmaxLt2Guide(sessionState?.steps || [], {
+      isCycling,
+      isCombined,
+      isSubmaxToMax
+    });
+  }
+
+  function buildLt2TrafficLightInnerHtml(ev) {
+    const lightState = ev.state; // 'idle' | 'yellow' | 'orange' | 'green'
+    const isRedAmber = lightState === "orange";
+    const isYellow = lightState === "yellow";
+    const isGreen = lightState === "green";
+
+    const trailHtml = ev.trail.length
+      ? `<div class="ipad-lt2-trail" aria-label="Indtastede laktatpunkter">
+          ${ev.trail.map((pt, i) => `
+            <span class="ipad-lt2-pt ${i === ev.trail.length - 1 ? "is-latest" : ""}" title="${esc(pt.label)}">${pt.lac.toFixed(1)}</span>
+          `).join(`<span class="ipad-lt2-arr">→</span>`)}
+          <span class="ipad-lt2-unit">mM</span>
+         </div>`
+      : "";
+
+    return `
+      <div class="ipad-lt2-lamp-housing" aria-hidden="true">
+        <span class="ipad-lt2-bulb bulb-amber ${isRedAmber ? "is-lit" : ""}"></span>
+        <span class="ipad-lt2-bulb bulb-yellow ${isYellow ? "is-lit" : ""}"></span>
+        <span class="ipad-lt2-bulb bulb-green ${isGreen ? "is-lit" : ""}"></span>
+      </div>
+      <div class="ipad-lt2-main">
+        <div class="ipad-lt2-head-row">
+          <span class="ipad-lt2-badge st-${esc(lightState)}">${esc(ev.badge)}</span>
+          <strong class="ipad-lt2-title">${esc(ev.title)}</strong>
+          ${trailHtml}
+        </div>
+        <div class="ipad-lt2-detail">${esc(ev.detail)}</div>
+      </div>
+      ${sessionState?.isCombined && sessionState?.modality !== "cycling" && uiPrefs.activePhaseTab !== "max_ramp" && (isGreen || (isRedAmber && ev.dotLabel.startsWith("Over LT2"))) ? `
+        <button type="button" id="ipadJumpToMaxRampBtn" class="btn btn-primary btn-xs ipad-lt2-jump-max-btn" title="Skift direkte til Del 2: VO2max-Rampe (uret kører videre)">
+          ⛰️ Del 2: VO2max-Rampe →
+        </button>
+      ` : ""}
+      <button type="button" id="ipadHideLt2GuideBtn" class="ipad-lt2-close-btn" title="Skjul LT2-guide (kan slås til igen på 🚦 LT2-guide i topbaren)" aria-label="Skjul LT2-guide">✕</button>
+    `;
+  }
+
+  function updateLt2TrafficLightDomInPlace() {
+    if (!isSubmaxLactateGuideApplicable()) return;
+    const ev = computeCurrentLt2Eval();
+
+    const topDot = document.getElementById("ipadTopbarLt2Dot");
+    if (topDot) {
+      topDot.className = `ipad-lt2-top-dot st-${ev.state}`;
+    }
+
+    const barEl = document.getElementById("ipadLt2StickyBar");
+    if (!barEl) return;
+    barEl.className = `ipad-lt2-sticky-bar st-${ev.state}`;
+    barEl.innerHTML = buildLt2TrafficLightInnerHtml(ev);
+    barEl.querySelector("#ipadHideLt2GuideBtn")?.addEventListener("click", () => {
+      uiPrefs.showLt2Guide = false;
+      saveUiPrefs();
+      renderIpadScreen();
+    });
+    barEl.querySelector("#ipadJumpToMaxRampBtn")?.addEventListener("click", () => {
+      uiPrefs.activePhaseTab = "max_ramp";
+      saveUiPrefs();
+      renderIpadScreen();
     });
   }
 
@@ -2200,14 +2595,23 @@ export async function initIpadHelperMode() {
         activeHeightCm: null,
         activeWeightKg: null,
         activeDob: "",
-        userEditedOnIpad: false
+        initialHeightPrefilled: false,
+        initialWeightPrefilled: false,
+        initialDobPrefilled: false,
+        userEditedOnIpad: false,
+        bioEditedOnIpad: false
       };
+    } else {
+      const a = sessionState.athleteInfo;
+      if (a.initialHeightPrefilled === undefined) a.initialHeightPrefilled = Boolean(typeof a.activeHeightCm === "number" && a.activeHeightCm > 0);
+      if (a.initialWeightPrefilled === undefined) a.initialWeightPrefilled = Boolean(typeof a.activeWeightKg === "number" && a.activeWeightKg > 0);
+      if (a.initialDobPrefilled === undefined) a.initialDobPrefilled = Boolean(String(a.activeDob || "").trim());
     }
     return sessionState.athleteInfo;
   }
 
   // ============================================================================
-  // 1) USER CONSENT & PROFILE CARD — Fixed, non-shifting layout + ✕ corner close!
+  // 1) USER CONSENT & PROFILE CARD — Fixed, non-shifting layout + editable missing DOB / Height / Weight!
   // ============================================================================
   function renderUserConsentAndProfileHtml(isLocked) {
     if (!uiPrefs.showUserPanel) return "";
@@ -2223,8 +2627,24 @@ export async function initIpadHelperMode() {
 
     const hasHeight = typeof ai.activeHeightCm === "number" && ai.activeHeightCm > 0;
     const hasWeight = typeof ai.activeWeightKg === "number" && ai.activeWeightKg > 0;
-    const hasDob = Boolean(String(ai.activeDob || "").trim());
+    const isoDob = normalizeDobToIso(ai.activeDob);
+    const hasDob = Boolean(isoDob);
+
     const showReadonlyEmailChip = Boolean(ai.initialEmailPrefilled && ai.email && !uiPrefs.unlockEmailEdit);
+    const showWeightInput = !isLocked && (!ai.initialWeightPrefilled || uiPrefs.unlockBioEdit);
+    const showHeightInput = !isLocked && (!ai.initialHeightPrefilled || uiPrefs.unlockBioEdit);
+    const showDobInput = !isLocked && (!ai.initialDobPrefilled || uiPrefs.unlockBioEdit);
+
+    const readonlyBioPills = [];
+    if (!showWeightInput && hasWeight) {
+      readonlyBioPills.push(`<span class="ipad-bio-pill is-active">⚖️ Vægt: <strong>${ai.activeWeightKg} kg</strong></span>`);
+    }
+    if (!showHeightInput && hasHeight) {
+      readonlyBioPills.push(`<span class="ipad-bio-pill is-active">📏 Højde: <strong>${ai.activeHeightCm} cm</strong></span>`);
+    }
+    if (!showDobInput && hasDob) {
+      readonlyBioPills.push(`<span class="ipad-bio-pill is-active">🎂 Født: <strong>${esc(formatDobDanish(isoDob))}</strong></span>`);
+    }
 
     return `
       <div id="ipadUserConsentCard" class="ipad-user-card ipad-closable-card ${consented ? "is-consented" : "needs-consent"} mb-8">
@@ -2243,7 +2663,7 @@ export async function initIpadHelperMode() {
           >${consented ? "✓ Samtykke givet" : "OK — Giv samtykke"}</button>
         </div>
 
-        <!-- Row 2: Fixed Profile Fields (identical position & state before and after consent!) -->
+        <!-- Row 2: Fixed Profile Fields + Missing/Editable Bio Inputs (Weight, Height, DOB) -->
         <div class="ipad-user-grid">
           <div class="ipad-user-field ipad-uf-email">
             <label for="ipadUserEmailInp">E-mail</label>
@@ -2282,11 +2702,50 @@ export async function initIpadHelperMode() {
             </select>
           </div>
 
-          ${(hasHeight || hasWeight || hasDob) ? `
+          ${showWeightInput ? `
+            <div class="ipad-user-field ipad-uf-bio-num ${!hasWeight ? "is-missing-bio" : ""}">
+              <label for="ipadUserWeightInp">⚖️ Vægt (kg)</label>
+              <input
+                id="ipadUserWeightInp"
+                type="text"
+                inputmode="decimal"
+                class="ipad-user-input"
+                placeholder="f.eks. 72,5"
+                value="${ai.activeWeightKg ?? ""}"
+              />
+            </div>
+          ` : ""}
+
+          ${showHeightInput ? `
+            <div class="ipad-user-field ipad-uf-bio-num ${!hasHeight ? "is-missing-bio" : ""}">
+              <label for="ipadUserHeightInp">📏 Højde (cm)</label>
+              <input
+                id="ipadUserHeightInp"
+                type="text"
+                inputmode="decimal"
+                class="ipad-user-input"
+                placeholder="f.eks. 180"
+                value="${ai.activeHeightCm ?? ""}"
+              />
+            </div>
+          ` : ""}
+
+          ${showDobInput ? `
+            <div class="ipad-user-field ipad-uf-bio-dob ${!hasDob ? "is-missing-bio" : ""}">
+              <label for="ipadUserDobInp">🎂 Fødselsdato</label>
+              <input
+                id="ipadUserDobInp"
+                type="date"
+                class="ipad-user-input"
+                value="${esc(/^\d{4}-\d{2}-\d{2}$/.test(isoDob) ? isoDob : "")}"
+              />
+            </div>
+          ` : ""}
+
+          ${readonlyBioPills.length ? `
             <div class="ipad-active-bio-strip" aria-label="Registreret højde, vægt og fødselsdato">
-              ${hasHeight ? `<span class="ipad-bio-pill is-active">📏 Højde: <strong>${ai.activeHeightCm} cm</strong></span>` : ""}
-              ${hasWeight ? `<span class="ipad-bio-pill is-active">⚖️ Vægt: <strong>${ai.activeWeightKg} kg</strong></span>` : ""}
-              ${hasDob ? `<span class="ipad-bio-pill is-active">🎂 Født: <strong>${esc(formatDobDanish(ai.activeDob))}</strong></span>` : ""}
+              ${readonlyBioPills.join("")}
+              ${!isLocked ? `<button type="button" id="ipadUnlockBioBtn" class="ipad-mini-edit-btn" style="height:34px;padding:0 9px;" title="Ret vægt, højde eller fødselsdato">Ret</button>` : ""}
             </div>
           ` : ""}
         </div>
@@ -2634,7 +3093,7 @@ export async function initIpadHelperMode() {
                 </button>
                 ${!isLocked ? `
                   ${suggestedStartMmSs ? `<button type="button" class="ipad-inline-btn ipad-inline-sug ipad-use-sug" data-idx="${idx}" data-sug="${suggestedStartMmSs}" title="Sæt starttid til ${suggestedStartMmSs} og vælg interval">${suggestedStartMmSs}</button>` : ""}
-                  ${clockIsActive && !hasStartEntered ? `<button type="button" class="ipad-inline-btn ipad-now-start" data-idx="${idx}" title="Sæt starttid til stopuret nu">Nu</button>` : ""}
+                  ${clockIsActive && (!hasStartEntered || (isInclineRampMode && idx === 0 && st.startTime === "00:00" && !st.timeEnteredByUser && getTimerElapsedSec() >= 30)) ? `<button type="button" class="ipad-inline-btn ipad-now-start" data-idx="${idx}" title="Sæt starttid til stopuret nu og forskyd 1-minuts trin">Nu</button>` : ""}
                 ` : ""}
               </div>
             </div>
@@ -2708,6 +3167,11 @@ export async function initIpadHelperMode() {
                 ⏱ <span id="ipadTopbarMiniClock">${clockIsActive ? (secToMmSs(getTimerElapsedSec()) || "00:00") : "Ur"}</span>
               </button>
             ` : ""}
+            ${!isLocked && !sessionState.isPureMax && !sessionState.isPureRunningMax && sessionState.protocolType !== "vo2_max" ? `
+              <button type="button" id="ipadToggleLt2GuideBtn" class="ipad-top-toggle ${uiPrefs.showLt2Guide ? "active" : ""}" title="Vis/skjul LT2- og kurve-trafiklys i bunden af skærmen">
+                <span id="ipadTopbarLt2Dot" class="ipad-lt2-top-dot st-${computeCurrentLt2Eval().state}"></span> LT2-guide
+              </button>
+            ` : ""}
             <button type="button" id="ipadToggleBackupsBtn" class="ipad-top-toggle ${backupsDrawerOpen ? "active" : ""}" title="Lokale sikkerhedskopier på denne iPad">
               📂 <span id="ipadBackupsCountSpan">${bCount}</span>
             </button>
@@ -2727,7 +3191,36 @@ export async function initIpadHelperMode() {
         ${renderProtocolInfoCardHtml(isLocked, { isCycling, isInclineRampMode, durMinTxt, pauseSec, fixedIncline })}
         ${renderBackupsDrawerHtml()}
 
-        <!-- Toggleable Stopwatch Widget with Machine Sync & ✕ Corner Close -->
+        <!-- Combined Running Phase Switcher ABOVE Stopwatch (Del 1 Submax vs. Del 2 VO2max-Rampe — Stopwatch runs seamlessly across both!) -->
+        ${sessionState.isCombined && !isCycling ? (() => {
+          const subDoneCnt = (sessionState.steps || []).filter((s) => s && s.lactate !== null && s.lactate !== undefined && s.lactate !== "").length;
+          const subTotCnt = (sessionState.steps || []).length;
+          const rampStepsArr = sessionState.maxPhaseSteps || [];
+          const rampSpd = rampStepsArr[0]?.intensity ? `${rampStepsArr[0].intensity} km/t` : "Fast fart";
+          const isSubActive = uiPrefs.activePhaseTab !== "max_ramp";
+          return `
+            <div class="ipad-phase-tabs-card mb-8" role="tablist" aria-label="Skift mellem Submax og VO2max-Rampe">
+              <button type="button" role="tab" aria-selected="${isSubActive}" class="ipad-phase-tab is-submax-tab ${isSubActive ? "active" : ""}" data-phasetab="submax">
+                <span class="ipt-icon" aria-hidden="true">🩸</span>
+                <span class="ipt-text">
+                  <span class="ipt-kicker">DEL 1 · SUBMAX TRAPPETEST</span>
+                  <span class="ipt-main">Laktat &amp; Tærskler (${fixedIncline}% hældning)</span>
+                </span>
+                <span class="ipt-pill">${subDoneCnt}/${subTotCnt} trin</span>
+              </button>
+              <button type="button" role="tab" aria-selected="${!isSubActive}" class="ipad-phase-tab is-max-tab ${!isSubActive ? "active" : ""}" data-phasetab="max_ramp">
+                <span class="ipt-icon" aria-hidden="true">⛰️</span>
+                <span class="ipt-text">
+                  <span class="ipt-kicker">DEL 2 · VO2MAX-RAMPE</span>
+                  <span class="ipt-main">${esc(rampSpd)} + stigende % · Slut-laktat</span>
+                </span>
+                <span class="ipt-pill">${rampStepsArr.length} min</span>
+              </button>
+            </div>
+          `;
+        })() : ""}
+
+        <!-- Toggleable Stopwatch Widget (placed below Phase Switcher so it visibly governs whichever phase is active!) -->
         ${showClock ? `
           <div id="ipadStandaloneClockCard" class="ipad-clock-widget ipad-closable-card mb-8">
             <div class="ipad-clock-left">
@@ -2741,23 +3234,16 @@ export async function initIpadHelperMode() {
                 <button type="button" id="ipadTimerSyncMachineBtn" class="btn btn-ghost btn-xs ipad-clock-sync-btn" title="Synkronisér stopuret præcist med tiden på Innocor / løbebånd">
                   🔄 Synk med maskine
                 </button>
+                ${sessionState.isCombined && !isCycling && uiPrefs.activePhaseTab === "max_ramp" && clockIsActive ? `
+                  <button type="button" id="ipadStampRampStartNowBtn" class="btn btn-accent btn-xs" style="font-weight:800;" title="Sætter Min 0–1 Starttid til stopuret nu og forskyder alle 1-minuts trin automatisk">
+                    ⛰️ Start Rampe nu (${secToMmSs(getTimerElapsedSec())})
+                  </button>
+                ` : ""}
                 <button type="button" id="ipadTimerResetBtn" class="btn btn-ghost btn-xs ipad-clock-reset" title="Nulstil ur til 00:00">↺</button>
               </div>
             </div>
             <div id="ipadClockCountdownStatus" class="ipad-clock-center" style="padding-right:26px;"></div>
             <button type="button" id="ipadHideClockBtn" class="ipad-clock-close ipad-corner-close-dark" title="Skjul stopur (kan vises igen på ⏱ Ur øverst)" aria-label="Luk">✕</button>
-          </div>
-        ` : ""}
-
-        <!-- Combined Running Phase Switcher (Del 1 Submax vs. Del 2 Max-Rampe med Hældning %) -->
-        ${sessionState.isCombined && !isCycling ? `
-          <div class="ipad-phase-tabs mb-8">
-            <button type="button" class="ipad-phase-tab ${uiPrefs.activePhaseTab !== "max_ramp" ? "active" : ""}" data-phasetab="submax">
-              1. Submax trappetest (Laktat · ${fixedIncline}% hældning)
-            </button>
-            <button type="button" class="ipad-phase-tab ${uiPrefs.activePhaseTab === "max_ramp" ? "active" : ""}" data-phasetab="max_ramp">
-              2. Max-Rampe (Skriv Hældning % · kun Slut-laktat)
-            </button>
           </div>
         ` : ""}
 
@@ -2841,46 +3327,89 @@ export async function initIpadHelperMode() {
           ` : ""}
         </div>
 
-        <!-- Compact Bottom Strip: Slut-laktat, Maxpuls, Borg & Cycling Peak Power -->
-        <div class="ipad-bottom-card">
-          <div class="ipad-summary-strip">
-            <div class="ipad-sum-title">🏁 Slut / Max</div>
-            <div class="ipad-sum-field">
-              <label for="ipadEndLacInp"><strong>Slut-laktat (mM)</strong></label>
-              <input id="ipadEndLacInp" type="text" inputmode="decimal" class="ipad-input ${isInclineRampMode ? "ipad-input-highlight" : ""}" ${isLocked ? "disabled" : ""} placeholder="mmol/L" value="${ms.endLactate ?? ""}" />
-            </div>
-            <div class="ipad-sum-field">
-              <label for="ipadMaxHrInp">Maxpuls (bpm)</label>
-              <input id="ipadMaxHrInp" type="text" inputmode="numeric" class="ipad-input" ${isLocked ? "disabled" : ""} placeholder="bpm" value="${ms.measuredMaxHr ?? ""}" />
-            </div>
-            <div class="ipad-sum-field">
-              <label for="ipadBorgInp">Borg (6–20)</label>
-              <input id="ipadBorgInp" type="text" inputmode="numeric" class="ipad-input" ${isLocked ? "disabled" : ""} placeholder="6-20" value="${ms.borgPeak ?? ""}" />
-            </div>
-            ${isCycling ? `
-              <div class="ipad-sum-field">
-                <label for="ipadAllOutWInp">5m All-Out (W)</label>
-                <input id="ipadAllOutWInp" type="text" inputmode="numeric" class="ipad-input" ${isLocked ? "disabled" : ""} placeholder="Watt" value="${ms.allOutWatt ?? ""}" />
-              </div>
-            ` : ""}
-          </div>
+        <!-- Phase-Aware Bottom Summary Card: makes ownership 100% clear & shows Maxpuls ONLY when ❤️ Puls is toggled ON (or already entered) -->
+        ${(() => {
+          const isCombRunOnSubmax = Boolean(sessionState.isCombined && !isCycling && uiPrefs.activePhaseTab !== "max_ramp");
+          const hasAnyEndData = Boolean(
+            (ms.endLactate !== null && ms.endLactate !== undefined && ms.endLactate !== "") ||
+            (ms.measuredMaxHr !== null && ms.measuredMaxHr !== undefined && ms.measuredMaxHr !== "") ||
+            (ms.borgPeak !== null && ms.borgPeak !== undefined && ms.borgPeak !== "")
+          );
+          const showEndHrField = Boolean(showHr || (ms.measuredMaxHr !== null && ms.measuredMaxHr !== undefined && ms.measuredMaxHr !== ""));
 
-          ${isCycling ? `
-            <div class="ipad-peak-strip">
-              <div class="ipad-sum-title" style="color:#6b21a8;">⚡ Peak Power</div>
-              ${[0, 1].map((i) => {
-                const p = pps[i] || { maxWatt: null, avgWatt: null, durationSec: 6 };
-                return `
-                  <div class="ipad-sprint-group">
-                    <span class="ipad-sprint-lbl">#${i + 1}</span>
-                    <input type="text" inputmode="numeric" class="ipad-input ipad-pw-max" data-pwi="${i}" ${isLocked ? "disabled" : ""} placeholder="Peak W" value="${p.maxWatt ?? ""}" />
-                    <input type="text" inputmode="numeric" class="ipad-input ipad-pw-avg" data-pwi="${i}" ${isLocked ? "disabled" : ""} placeholder="Gns W" value="${p.avgWatt ?? ""}" />
-                    <input type="text" inputmode="numeric" class="ipad-input ipad-pw-dur" style="width:52px;flex:0 0 52px;" data-pwi="${i}" ${isLocked ? "disabled" : ""} title="Sekunder" value="${p.durationSec ?? 6}" />
-                  </div>`;
-              }).join("")}
-            </div>
-          ` : ""}
-        </div>
+          if (isCombRunOnSubmax && !hasAnyEndData) {
+            return `
+              <div class="ipad-bottom-card ipad-bottom-phase-hint">
+                <div class="flex-between" style="gap:10px;flex-wrap:wrap;">
+                  <div style="font-size:12.5px;color:#334155;">
+                    <strong>⛰️ Del 2 · VO2max-Rampe:</strong> Slut-laktat, Borg${showHr ? " og Maxpuls" : ""} hører til <strong>VO2max-rampen</strong> og udfyldes på fane 2 (uret kører bare videre, når I skifter).
+                  </div>
+                  <button type="button" id="ipadBottomSwitchToRampBtn" class="btn btn-secondary btn-xs" style="font-weight:800;">
+                    ⛰️ Åbn Del 2: VO2max-Rampe →
+                  </button>
+                </div>
+              </div>`;
+          }
+
+          const sumTitleHtml = sessionState.isCombined && !isCycling
+            ? `<div class="ipad-sum-title is-max-phase">⛰️ Slut · Del 2 (Max-Rampe)</div>`
+            : sessionState.isCombined && isCycling
+            ? `<div class="ipad-sum-title is-max-phase">🏁 Del 2 · 5 min All-Out (Max)</div>`
+            : isInclineRampMode
+            ? `<div class="ipad-sum-title is-max-phase">⛰️ Slut · VO2max-Rampe</div>`
+            : sessionState.isMaxTest
+            ? `<div class="ipad-sum-title is-max-phase">🏁 Slut · Max-afslutning</div>`
+            : `<div class="ipad-sum-title">🏁 Afslutning (Submax)</div>`;
+
+          return `
+            <div class="ipad-bottom-card ${sessionState.isMaxTest || sessionState.isCombined || isInclineRampMode ? "is-max-card" : ""}">
+              <div class="ipad-summary-strip">
+                ${sumTitleHtml}
+                <div class="ipad-sum-field">
+                  <label for="ipadEndLacInp"><strong>Slut-laktat (mM)</strong></label>
+                  <input id="ipadEndLacInp" type="text" inputmode="decimal" class="ipad-input ${isInclineRampMode || sessionState.isCombined ? "ipad-input-highlight" : ""}" ${isLocked ? "disabled" : ""} placeholder="mmol/L" value="${ms.endLactate ?? ""}" />
+                </div>
+                ${showEndHrField ? `
+                  <div class="ipad-sum-field">
+                    <label for="ipadMaxHrInp">${sessionState.isMaxTest || sessionState.isCombined || isInclineRampMode ? "Maxpuls (bpm)" : "Slutpuls (bpm)"}</label>
+                    <input id="ipadMaxHrInp" type="text" inputmode="numeric" class="ipad-input" ${isLocked ? "disabled" : ""} placeholder="bpm" value="${ms.measuredMaxHr ?? ""}" />
+                  </div>
+                ` : ""}
+                <div class="ipad-sum-field">
+                  <label for="ipadBorgInp">Borg (6–20)</label>
+                  <input id="ipadBorgInp" type="text" inputmode="numeric" class="ipad-input" ${isLocked ? "disabled" : ""} placeholder="6-20" value="${ms.borgPeak ?? ""}" />
+                </div>
+                ${isCycling ? `
+                  <div class="ipad-sum-field">
+                    <label for="ipadAllOutWInp">5m All-Out (W)</label>
+                    <input id="ipadAllOutWInp" type="text" inputmode="numeric" class="ipad-input" ${isLocked ? "disabled" : ""} placeholder="Watt" value="${ms.allOutWatt ?? ""}" />
+                  </div>
+                ` : ""}
+              </div>
+
+              ${isCycling ? `
+                <div class="ipad-peak-strip">
+                  <div class="ipad-sum-title" style="color:#6b21a8;">⚡ Del 3 · Peak Power</div>
+                  ${[0, 1].map((i) => {
+                    const p = pps[i] || { maxWatt: null, avgWatt: null, durationSec: 6 };
+                    return `
+                      <div class="ipad-sprint-group">
+                        <span class="ipad-sprint-lbl">#${i + 1}</span>
+                        <input type="text" inputmode="numeric" class="ipad-input ipad-pw-max" data-pwi="${i}" ${isLocked ? "disabled" : ""} placeholder="Peak W" value="${p.maxWatt ?? ""}" />
+                        <input type="text" inputmode="numeric" class="ipad-input ipad-pw-avg" data-pwi="${i}" ${isLocked ? "disabled" : ""} placeholder="Gns W" value="${p.avgWatt ?? ""}" />
+                        <input type="text" inputmode="numeric" class="ipad-input ipad-pw-dur" style="width:52px;flex:0 0 52px;" data-pwi="${i}" ${isLocked ? "disabled" : ""} title="Sekunder" value="${p.durationSec ?? 6}" />
+                      </div>`;
+                  }).join("")}
+                </div>
+              ` : ""}
+            </div>`;
+        })()}
+
+        ${isSubmaxLactateGuideApplicable() && uiPrefs.showLt2Guide ? (() => {
+          const lt2Ev = computeCurrentLt2Eval();
+          return `<div id="ipadLt2StickyBar" class="ipad-lt2-sticky-bar st-${esc(lt2Ev.state)}" role="status" aria-live="polite">${buildLt2TrafficLightInnerHtml(lt2Ev)}</div>`;
+        })() : ""}
+
         ${renderLockedFullModalHtml()}
       </div>`;
 
@@ -2926,6 +3455,17 @@ export async function initIpadHelperMode() {
       renderIpadScreen();
     });
 
+    document.getElementById("ipadToggleLt2GuideBtn")?.addEventListener("click", () => {
+      uiPrefs.showLt2Guide = !uiPrefs.showLt2Guide;
+      saveUiPrefs();
+      renderIpadScreen();
+    });
+    document.getElementById("ipadHideLt2GuideBtn")?.addEventListener("click", () => {
+      uiPrefs.showLt2Guide = false;
+      saveUiPrefs();
+      renderIpadScreen();
+    });
+
     document.getElementById("ipadToggleHrColBtn")?.addEventListener("click", () => {
       uiPrefs.showHrCol = !uiPrefs.showHrCol;
       saveUiPrefs();
@@ -2938,6 +3478,18 @@ export async function initIpadHelperMode() {
         saveUiPrefs();
         renderIpadScreen();
       });
+    });
+
+    document.getElementById("ipadBottomSwitchToRampBtn")?.addEventListener("click", () => {
+      uiPrefs.activePhaseTab = "max_ramp";
+      saveUiPrefs();
+      renderIpadScreen();
+    });
+
+    document.getElementById("ipadJumpToMaxRampBtn")?.addEventListener("click", () => {
+      uiPrefs.activePhaseTab = "max_ramp";
+      saveUiPrefs();
+      renderIpadScreen();
     });
 
     bindBackupDrawerEvents();
@@ -3080,6 +3632,33 @@ export async function initIpadHelperMode() {
       renderIpadScreen();
     });
 
+    document.getElementById("ipadUnlockBioBtn")?.addEventListener("click", () => {
+      uiPrefs.unlockBioEdit = true;
+      saveUiPrefs();
+      renderIpadScreen();
+    });
+
+    document.getElementById("ipadUserWeightInp")?.addEventListener("input", (e) => {
+      ai.activeWeightKg = numOrNull(e.target.value);
+      ai.bioEditedOnIpad = true;
+      ai.userEditedOnIpad = true;
+      queuePushToCloud();
+    });
+
+    document.getElementById("ipadUserHeightInp")?.addEventListener("input", (e) => {
+      ai.activeHeightCm = numOrNull(e.target.value);
+      ai.bioEditedOnIpad = true;
+      ai.userEditedOnIpad = true;
+      queuePushToCloud();
+    });
+
+    document.getElementById("ipadUserDobInp")?.addEventListener("change", (e) => {
+      ai.activeDob = normalizeDobToIso(e.target.value);
+      ai.bioEditedOnIpad = true;
+      ai.userEditedOnIpad = true;
+      queuePushToCloud();
+    });
+
     // Overall Submax Fixed Incline controls inside Protocol Info Card (syncs to Host PC!)
     const applyNewFixedIncline = (nextVal, shouldRerender = true) => {
       const clean = Math.max(0, +(Number(nextVal) || 0).toFixed(1));
@@ -3163,6 +3742,16 @@ export async function initIpadHelperMode() {
     document.getElementById("ipadTimerSyncMachineBtn")?.addEventListener("click", () => {
       openMachineClockSyncModal();
     });
+    document.getElementById("ipadStampRampStartNowBtn")?.addEventListener("click", () => {
+      const nowMmSs = secToMmSs(getTimerElapsedSec()) || "00:00";
+      const rampArr = getActiveStepsArray();
+      if (rampArr[0]) {
+        rampArr[0].timeEnteredByUser = true;
+      }
+      applyStartTimeSmart(0, nowMmSs);
+      queuePushToCloud();
+      renderIpadScreen();
+    });
     document.getElementById("ipadTimerResetBtn")?.addEventListener("click", () => {
       if ((timerState.elapsedMs > 0 || timerState.running) && !confirm("Nulstil stopuret til 00:00?")) return;
       timerState = { running: false, startedAtMs: 0, elapsedMs: 0 };
@@ -3193,6 +3782,7 @@ export async function initIpadHelperMode() {
     rootEl.querySelectorAll(".ipad-now-start").forEach((btn) => {
       btn.addEventListener("click", () => {
         const idx = Number(btn.dataset.idx);
+        if (activeSteps[idx]) activeSteps[idx].timeEnteredByUser = true;
         applyStartTimeSmart(idx, secToMmSs(getTimerElapsedSec()) || "00:00");
         queuePushToCloud();
         renderIpadScreen();
@@ -3241,6 +3831,7 @@ export async function initIpadHelperMode() {
         const idx = Number(inp.dataset.idx);
         if (activeSteps[idx]) {
           activeSteps[idx].intensity = numOrNull(inp.value);
+          updateLt2TrafficLightDomInPlace();
           queuePushToCloud();
         }
       });
@@ -3269,13 +3860,19 @@ export async function initIpadHelperMode() {
       });
     });
 
-    // Lactate & HR inputs — updates green completed row highlight live without closing the iPad keyboard!
+    // Lactate & HR inputs — updates green completed row highlight AND sticky LT2 traffic-light live without closing the iPad keyboard!
     rootEl.querySelectorAll(".ipad-lac-inp").forEach((inp) => {
       inp.addEventListener("input", () => {
         const idx = Number(inp.dataset.idx);
         if (activeSteps[idx]) {
           activeSteps[idx].lactate = numOrNull(inp.value);
           applyRowHighlightDomInPlace();
+          updateLt2TrafficLightDomInPlace();
+          const subTabPill = rootEl.querySelector(".ipad-phase-tab.is-submax-tab .ipt-pill");
+          if (subTabPill && Array.isArray(sessionState.steps)) {
+            const doneCnt = sessionState.steps.filter((s) => s && s.lactate !== null && s.lactate !== undefined && s.lactate !== "").length;
+            subTabPill.textContent = `${doneCnt}/${sessionState.steps.length} trin`;
+          }
           queuePushToCloud();
         }
       });
@@ -3470,10 +4067,10 @@ export async function initIpadHelperMode() {
           if (remote.protocolSummary) sessionState.protocolSummary = remote.protocolSummary;
           if (Array.isArray(remote.knownCategories)) sessionState.knownCategories = remote.knownCategories;
           if (Array.isArray(remote.knownGroups)) sessionState.knownGroups = remote.knownGroups;
-          if (remote.athleteInfo && sessionState.athleteInfo) {
-            if ("activeHeightCm" in remote.athleteInfo) sessionState.athleteInfo.activeHeightCm = remote.athleteInfo.activeHeightCm;
-            if ("activeWeightKg" in remote.athleteInfo) sessionState.athleteInfo.activeWeightKg = remote.athleteInfo.activeWeightKg;
-            if ("activeDob" in remote.athleteInfo) sessionState.athleteInfo.activeDob = remote.athleteInfo.activeDob;
+          if (!isTypingOnIpad && remote.athleteInfo && sessionState.athleteInfo && (!sessionState.athleteInfo.bioEditedOnIpad || (remote.updatedAt || 0) > (sessionState.updatedAt || 0))) {
+            if ("activeHeightCm" in remote.athleteInfo && remote.athleteInfo.activeHeightCm !== null) sessionState.athleteInfo.activeHeightCm = remote.athleteInfo.activeHeightCm;
+            if ("activeWeightKg" in remote.athleteInfo && remote.athleteInfo.activeWeightKg !== null) sessionState.athleteInfo.activeWeightKg = remote.athleteInfo.activeWeightKg;
+            if ("activeDob" in remote.athleteInfo && remote.athleteInfo.activeDob) sessionState.athleteInfo.activeDob = remote.athleteInfo.activeDob;
           }
 
           if (!isTypingOnIpad && (remote.updatedAt || 0) > (sessionState.updatedAt || 0)) {

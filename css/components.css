@@ -4966,3 +4966,334 @@
   border-color: #bbf7d0;
   border-left-color: #16a34a;
 }
+
+
+/* v126: Editable missing Bio Fields (Weight, Height, DOB) under iPad Bruger + Sticky LT2 Traffic-Light Bar */
+.ipad-user-field.ipad-uf-bio-num {
+  flex: 0.7 1 108px;
+  min-width: 102px;
+}
+.ipad-user-field.ipad-uf-bio-dob {
+  flex: 0.95 1 146px;
+  min-width: 140px;
+}
+.ipad-user-field.is-missing-bio label {
+  color: #b45309;
+}
+.ipad-user-field.is-missing-bio .ipad-user-input {
+  border-color: #f59e0b;
+  background: #fffbeb;
+}
+
+/* Topbar mini dot on LT2-guide button */
+.ipad-lt2-top-dot {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  margin-right: 4px;
+  vertical-align: middle;
+  background: #94a3b8;
+  box-shadow: 0 0 0 1.5px rgba(255, 255, 255, 0.55);
+}
+.ipad-lt2-top-dot.st-yellow {
+  background: #facc15;
+}
+.ipad-lt2-top-dot.st-orange {
+  background: #f97316;
+}
+.ipad-lt2-top-dot.st-green {
+  background: #22c55e;
+}
+
+/* Sticky Bottom LT2 & Curve Traffic-Light Bar */
+.ipad-lt2-sticky-bar {
+  position: sticky;
+  bottom: calc(8px + env(safe-area-inset-bottom, 0px));
+  z-index: 45;
+  margin-top: 10px;
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 9px 34px 9px 11px;
+  border-radius: 12px;
+  background: #ffffff;
+  border: 2px solid #cbd5e1;
+  box-shadow: 0 6px 20px rgba(15, 29, 45, 0.14);
+  transition: border-color 0.18s ease, background-color 0.18s ease;
+}
+.ipad-lt2-sticky-bar.st-idle {
+  background: #f8fafc;
+  border-color: #94a3b8;
+}
+.ipad-lt2-sticky-bar.st-yellow {
+  background: #fefce8;
+  border-color: #eab308;
+}
+.ipad-lt2-sticky-bar.st-orange {
+  background: #fff7ed;
+  border-color: #ea580c;
+}
+.ipad-lt2-sticky-bar.st-green {
+  background: #f0fdf4;
+  border-color: #16a34a;
+}
+
+/* 3-Bulb Traffic-Light Housing */
+.ipad-lt2-lamp-housing {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 5px;
+  border-radius: 999px;
+  background: #0f1d2d;
+  flex-shrink: 0;
+  box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.45);
+}
+.ipad-lt2-bulb {
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  background: #334155;
+  opacity: 0.35;
+  transition: opacity 0.18s ease, transform 0.18s ease, box-shadow 0.18s ease;
+}
+.ipad-lt2-bulb.bulb-amber.is-lit {
+  background: #fb923c;
+  opacity: 1;
+  transform: scale(1.08);
+  box-shadow: 0 0 8px #f97316;
+}
+.ipad-lt2-bulb.bulb-yellow.is-lit {
+  background: #fde047;
+  opacity: 1;
+  transform: scale(1.08);
+  box-shadow: 0 0 8px #eab308;
+}
+.ipad-lt2-bulb.bulb-green.is-lit {
+  background: #4ade80;
+  opacity: 1;
+  transform: scale(1.08);
+  box-shadow: 0 0 8px #22c55e;
+}
+
+.ipad-lt2-main {
+  flex: 1;
+  min-width: 0;
+}
+.ipad-lt2-head-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.ipad-lt2-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 800;
+  white-space: nowrap;
+  background: #e2e8f0;
+  color: #1e293b;
+}
+.ipad-lt2-badge.st-yellow {
+  background: #fef08a;
+  color: #854d0e;
+}
+.ipad-lt2-badge.st-orange {
+  background: #fed7aa;
+  color: #9a3412;
+}
+.ipad-lt2-badge.st-green {
+  background: #bbf7d0;
+  color: #166534;
+}
+.ipad-lt2-title {
+  font-size: 13px;
+  line-height: 1.25;
+  color: #0f1d2d;
+}
+.ipad-lt2-detail {
+  margin-top: 2px;
+  font-size: 11.8px;
+  line-height: 1.35;
+  color: #334155;
+}
+.ipad-lt2-trail {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  margin-left: auto;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: rgba(15, 29, 45, 0.05);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  font-weight: 700;
+  color: #334155;
+}
+.ipad-lt2-pt.is-latest {
+  color: #0f1d2d;
+  font-weight: 900;
+  text-decoration: underline;
+}
+.ipad-lt2-arr {
+  color: #94a3b8;
+  font-size: 10px;
+}
+.ipad-lt2-unit {
+  color: #64748b;
+  font-size: 10px;
+  margin-left: 2px;
+}
+.ipad-lt2-close-btn {
+  position: absolute;
+  top: 6px;
+  right: 7px;
+  width: 24px;
+  height: 24px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: #64748b;
+  font-size: 13px;
+  font-weight: 800;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.ipad-lt2-close-btn:hover {
+  background: rgba(15, 29, 45, 0.08);
+  color: #0f1d2d;
+}
+@media (max-width: 720px) {
+  .ipad-lt2-trail {
+    margin-left: 0;
+  }
+}
+
+
+/* v128: Prominent Combined Running Phase Switcher Cards (above Stopwatch) & Phase-Clear Bottom Summary */
+.ipad-phase-tabs-card {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  background: #e2e8f0;
+  padding: 5px;
+  border-radius: 12px;
+  border: 1.5px solid #cbd5e1;
+}
+.ipad-phase-tabs-card .ipad-phase-tab {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  text-align: left;
+  padding: 8px 12px;
+  border-radius: 9px;
+  border: 2px solid transparent;
+  background: rgba(255, 255, 255, 0.52);
+  color: #475569;
+  cursor: pointer;
+  transition: all 0.16s ease;
+}
+.ipad-phase-tabs-card .ipad-phase-tab:hover {
+  background: rgba(255, 255, 255, 0.85);
+}
+.ipad-phase-tabs-card .ipad-phase-tab .ipt-icon {
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 17px;
+  background: rgba(15, 29, 45, 0.06);
+  flex-shrink: 0;
+}
+.ipad-phase-tabs-card .ipad-phase-tab .ipt-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+}
+.ipad-phase-tabs-card .ipad-phase-tab .ipt-kicker {
+  font-size: 10px;
+  font-weight: 900;
+  letter-spacing: 0.04em;
+  color: #64748b;
+}
+.ipad-phase-tabs-card .ipad-phase-tab .ipt-main {
+  font-size: 13px;
+  font-weight: 800;
+  color: #1e293b;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ipad-phase-tabs-card .ipad-phase-tab .ipt-pill {
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 800;
+  background: #cbd5e1;
+  color: #334155;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.ipad-phase-tabs-card .ipad-phase-tab.is-submax-tab.active {
+  background: #ffffff;
+  border-color: #0284c7;
+  box-shadow: 0 2px 8px rgba(2, 132, 199, 0.16);
+}
+.ipad-phase-tabs-card .ipad-phase-tab.is-submax-tab.active .ipt-icon {
+  background: #e0f2fe;
+}
+.ipad-phase-tabs-card .ipad-phase-tab.is-submax-tab.active .ipt-kicker {
+  color: #0369a1;
+}
+.ipad-phase-tabs-card .ipad-phase-tab.is-submax-tab.active .ipt-pill {
+  background: #0284c7;
+  color: #ffffff;
+}
+.ipad-phase-tabs-card .ipad-phase-tab.is-max-tab.active {
+  background: #ffffff;
+  border-color: #dc2626;
+  box-shadow: 0 2px 8px rgba(220, 38, 38, 0.16);
+}
+.ipad-phase-tabs-card .ipad-phase-tab.is-max-tab.active .ipt-icon {
+  background: #fee2e2;
+}
+.ipad-phase-tabs-card .ipad-phase-tab.is-max-tab.active .ipt-kicker {
+  color: #b91c1c;
+}
+.ipad-phase-tabs-card .ipad-phase-tab.is-max-tab.active .ipt-pill {
+  background: #dc2626;
+  color: #ffffff;
+}
+
+.ipad-bottom-card.ipad-bottom-phase-hint {
+  background: #f8fafc;
+  border-style: dashed;
+  border-color: #cbd5e1;
+}
+.ipad-bottom-card.is-max-card {
+  border-color: #fca5a5;
+  background: #fffafa;
+}
+.ipad-sum-title.is-max-phase {
+  color: #991b1b;
+}
+.ipad-lt2-jump-max-btn {
+  flex-shrink: 0;
+  font-weight: 800;
+  white-space: nowrap;
+}
+
+@media (max-width: 700px) {
+  .ipad-phase-tabs-card {
+    grid-template-columns: 1fr;
+  }
+}

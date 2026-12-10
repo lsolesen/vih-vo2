@@ -1,5 +1,5 @@
 // js/views/zones-view.js — Tab 3: Running (5-zone & 3-zone) and Cycling (Andrew Coggan 7-zone Indendørs & Udendørs with adjustable Watt offset)
-import { analyzeTest } from "../physiology.js?v=125";
+import { analyzeTest } from "../physiology.js?v=128";
 
 export function renderZonesPage({ athlete, test, onSave }) {
   const container = document.getElementById("zonesContent");

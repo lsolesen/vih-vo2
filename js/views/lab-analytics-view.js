@@ -1,6 +1,6 @@
 // js/views/lab-analytics-view.js — Cross-athlete & cross-test Lab Analytics with Top-Measurements Leaderboards on Core Metrics, Scatterplots, Progress & Equipment check
-import { analyzeTest, speedToPaceMmSs } from "../physiology.js?v=125";
-import { parseAthleteTags, isArchivedAthlete } from "../storage.js?v=125";
+import { analyzeTest, speedToPaceMmSs } from "../physiology.js?v=128";
+import { parseAthleteTags, isArchivedAthlete } from "../storage.js?v=128";
 
 export function renderLabAnalyticsPage({ state, filters = {}, onFilterChange, onOpenAthleteTest, onCloseLabPage }) {
   const container = document.getElementById("labPageContent");
@@ -844,7 +844,7 @@ function buildEquipmentQcViewHtml(filtered, { isCycling }) {
           <strong style="font-size:14px;color:#0f1d2d;">🩸 ${esc(meter)}</strong>
           <span class="badge ${mStatusCls}">${esc(mStatusLbl)}</span>
         </div>
-        <div class="help-text mb-8">${recs.length} ${recs.length === 1 ? "test" : "tests"} · Typisk bundniveau: 0,9–2,0 mmol/L · LT2 ofte ~3,2–4,5 mmol/L</div>
+        <div class="help-text mb-8">${recs.length} ${recs.length === 1 ? "test" : "tests"} · Typisk hvile-/bundniveau (Bsln): 0,8–2,0 mmol/L · Tærskler vurderes relativt til Bsln & kurveknæk</div>
         <div class="qc-mini-kpis">
           <div>
             <div class="help-text" style="font-size:10.5px;">Median Bund-laktat</div>

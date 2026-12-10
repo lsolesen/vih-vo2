@@ -1,18 +1,18 @@
-import { unpackSrmRawRows, getSrmRawCount } from "./srm-parser.js?v=125";
-import { isIpadHelperMode, initIpadHelperMode, buildFirestoreLiveCaptureRuleSnippet, cleanupExpiredLiveCaptures } from "./ipad-helper.js?v=125";
-import { installGlobalFocusGuard } from "./focus-guard.js?v=125";
+import { unpackSrmRawRows, getSrmRawCount } from "./srm-parser.js?v=128";
+import { isIpadHelperMode, initIpadHelperMode, buildFirestoreLiveCaptureRuleSnippet, cleanupExpiredLiveCaptures } from "./ipad-helper.js?v=128";
+import { installGlobalFocusGuard } from "./focus-guard.js?v=128";
 // js/app.js — Main application controller (v19: Equipment & Tester tracking, Start-Speed Wizard, Deep Single-Test Physiology & Cross-Athlete Lab Analytics)
-import { loadState, saveState, ensureLabSettings, getSeedState, resetStorageToSeed, clearStorageCompletely, createTestOption, PROTOCOLS_BY_MODALITY, parseAthleteTags, normalizeSexValue, isExampleAthlete, isArchivedAthlete, areTestsSameProtocolKind, STATIC_DEFAULT_LOGO_CANDIDATES } from "./storage.js?v=125";
-import { renderTestsHubPage } from "./views/tests-hub-view.js?v=125";
-import { analyzeTest, calcTheoreticalMaxHr, calculateWizardProtocol, speedToPaceMmSs } from "./physiology.js?v=125";
-import { renderDataPage } from "./views/data-view.js?v=125";
-import { renderAnalysisPage } from "./views/analysis-view.js?v=125";
-import { renderZonesPage } from "./views/zones-view.js?v=125";
-import { renderOverviewReportPage } from "./views/overview-report-view.js?v=125";
-import { renderComparePage } from "./views/compare-view.js?v=125";
-import { renderUsersPage } from "./views/users-view.js?v=125";
-import { renderLabAnalyticsPage } from "./views/lab-analytics-view.js?v=125";
-import { initCloudSync, getCloudState, saveCloudConfig, parseFirebaseConfigInput, onCloudStatusChange, pushFullStateToCloud, queueCloudSync, deleteAthleteFromCloud, unmarkAthleteDeleted, syncDeletedIdsFromState, signInWithGoogle, signOutFromGoogle, stopCloudSync, pingCloudNow } from "./cloud-sync.js?v=125";
+import { loadState, saveState, ensureLabSettings, getSeedState, resetStorageToSeed, clearStorageCompletely, createTestOption, PROTOCOLS_BY_MODALITY, parseAthleteTags, normalizeSexValue, isExampleAthlete, isArchivedAthlete, areTestsSameProtocolKind, STATIC_DEFAULT_LOGO_CANDIDATES } from "./storage.js?v=128";
+import { renderTestsHubPage } from "./views/tests-hub-view.js?v=128";
+import { analyzeTest, calcTheoreticalMaxHr, calculateWizardProtocol, speedToPaceMmSs } from "./physiology.js?v=128";
+import { renderDataPage } from "./views/data-view.js?v=128";
+import { renderAnalysisPage } from "./views/analysis-view.js?v=128";
+import { renderZonesPage } from "./views/zones-view.js?v=128";
+import { renderOverviewReportPage } from "./views/overview-report-view.js?v=128";
+import { renderComparePage } from "./views/compare-view.js?v=128";
+import { renderUsersPage } from "./views/users-view.js?v=128";
+import { renderLabAnalyticsPage } from "./views/lab-analytics-view.js?v=128";
+import { initCloudSync, getCloudState, saveCloudConfig, parseFirebaseConfigInput, onCloudStatusChange, pushFullStateToCloud, queueCloudSync, deleteAthleteFromCloud, unmarkAthleteDeleted, syncDeletedIdsFromState, signInWithGoogle, signOutFromGoogle, stopCloudSync, pingCloudNow } from "./cloud-sync.js?v=128";
 
 const TAB_ACTIVE_SEL_KEY = "vo2_tab_active_selection_v1";
 
@@ -3177,7 +3177,7 @@ function bindEvents() {
 
 function esc(s) { return String(s || "").replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;"); }
 
-const APP_BUILD_VERSION = "v125";
+const APP_BUILD_VERSION = "v128";
 const LS_LATEST_SEEN_VERSION_KEY = "vo2_latest_seen_app_version";
 let activeSwRegistration = null;
 
