@@ -15,6 +15,7 @@ export function renderLabAnalyticsPage({ state, filters = {}, onFilterChange, on
   const groupFilter = filters.groupTag || "all";
   const bestPerPersonOnly = filters.bestPerPerson !== false; // default true: show each person's best measurement in top lists
   const tableSortBy = filters.sortBy || "kondital"; // 'kondital' | 'vo2max' | 'lt2' | 'lt1' | 'economy' | 'date'
+  const labSubTab = filters.subTab === "equipment" ? "equipment" : "cohort";
 
   const allRecords = [];
   const metersSet = new Set();
@@ -352,6 +353,15 @@ export function renderLabAnalyticsPage({ state, filters = {}, onFilterChange, on
           </div>
         </div>
 
+        <div class="analysis-subtabs-bar mb-12" role="tablist" aria-label="Tværanalyse visning">
+          <button type="button" class="analysis-subtab-btn lab-subtab-btn ${labSubTab === "cohort" ? "active" : ""}" data-labtab="cohort">
+            <span>📊 Kohorte, Ranglister &amp; Fremgang</span>
+          </button>
+          <button type="button" class="analysis-subtab-btn lab-subtab-btn ${labSubTab === "equipment" ? "active" : ""}" data-labtab="equipment">
+            <span>🔬 Udstyrsvurdering &amp; Lab QC</span>
+          </button>
+        </div>
+
         ${Array.from(groupsSet).filter(Boolean).length ? `
           <div class="filter-chip-bar mb-12" style="align-items:center;">
             <span class="help-text" style="font-weight:700;margin-right:4px;">Klik tag:</span>
@@ -362,6 +372,7 @@ export function renderLabAnalyticsPage({ state, filters = {}, onFilterChange, on
           </div>
         ` : ""}
 
+        ${labSubTab === "equipment" ? buildEquipmentQcViewHtml(filtered, { isCycling, modFilter }) : `
         <!-- Cohort KPI Summary -->
         <div class="grid-4col mb-16">
           <div class="field-group-box">
@@ -517,6 +528,7 @@ export function renderLabAnalyticsPage({ state, filters = {}, onFilterChange, on
         </div>
       </div>
     </div>
+        `}
   `;
 
   document.getElementById("closeLabPageBtn")?.addEventListener("click", onCloseLabPage);
@@ -532,6 +544,7 @@ export function renderLabAnalyticsPage({ state, filters = {}, onFilterChange, on
       groupTag: document.getElementById("labGroupSelect")?.value || "all",
       bestPerPerson: document.getElementById("labBestPerPersonToggle")?.checked ?? true,
       sortBy: tableSortBy,
+      subTab: labSubTab,
       ...extra
     });
   };
@@ -545,6 +558,14 @@ export function renderLabAnalyticsPage({ state, filters = {}, onFilterChange, on
       const clicked = chip.dataset.tag || "all";
       const nextTag = clicked === "all" ? "all" : (groupFilter === clicked ? "all" : clicked);
       onFilterChange({ ...filters, groupTag: nextTag });
+    });
+  });
+
+  container.querySelectorAll(".lab-subtab-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const nextTab = btn.dataset.labtab === "equipment" ? "equipment" : "cohort";
+      if (nextTab === labSubTab) return;
+      emitFilter({ subTab: nextTab });
     });
   });
 
@@ -618,6 +639,414 @@ function buildCohortScatterSvg(records, { xFn, yFn, xLabel, yLabel, color }) {
       ${dots}
       <text x="${padL + pw / 2}" y="${h - 1}" text-anchor="middle" font-size="9" font-weight="600" fill="#475569">${esc(xLabel)}</text>
     </svg>`;
+}
+
+function medianNum(arr) {
+  const clean = (arr || []).filter((v) => typeof v === "number" && Number.isFinite(v)).sort((a, b) => a - b);
+  if (!clean.length) return null;
+  const m = Math.floor(clean.length / 2);
+  return clean.length % 2 === 1 ? clean[m] : (clean[m - 1] + clean[m]) / 2;
+}
+
+function computeLactateStepStats(analysis) {
+  const steps = (analysis?.enrichedSteps || []).filter(
+    (s) => Number.isFinite(Number(s.lactate)) && Number(s.lactate) > 0
+  );
+  if (!steps.length) {
+    return { firstLac: null, minLac: null, peakLac: analysis?.peakLactate ?? null, hasMidDrop: false, hasHighBase: false };
+  }
+  const lacs = steps.map((s) => Number(s.lactate));
+  const firstLac = lacs[0];
+  const minLac = Math.min(...lacs);
+  let hasMidDrop = false;
+  for (let i = 2; i < lacs.length; i++) {
+    if (lacs[i] - lacs[i - 1] < -0.6) {
+      hasMidDrop = true;
+      break;
+    }
+  }
+  const hasHighBase = !analysis?.isPureMaxTest && steps.length >= 3 && minLac > 2.6;
+  return {
+    firstLac,
+    minLac,
+    peakLac: analysis?.peakLactate ?? Math.max(...lacs),
+    hasMidDrop,
+    hasHighBase
+  };
+}
+
+function computeSteadyStateHighCv(analysis) {
+  if (analysis?.isPureMaxTest) return false;
+  const steps = analysis?.enrichedSteps || [];
+  return steps.some((s) => !s.isIncomplete && typeof s.vo2CvPct === "number" && s.vo2CvPct > 5.0);
+}
+
+function buildEquipmentQcViewHtml(filtered, { isCycling }) {
+  if (!filtered.length) {
+    return `<div class="help-text" style="padding:18px 8px;">Ingen tests matcher den aktuelle filtrering.</div>`;
+  }
+
+  // Enrich records with per-test QC diagnostics (lactate drops, steady-state CV, clean metrics)
+  const qcRecords = filtered.map((r) => {
+    const lacStats = computeLactateStepStats(r.analysis);
+    const hasHighCv = computeSteadyStateHighCv(r.analysis);
+    const cm = r.analysis?.dataDiagnostics?.calibrationAnomaly?.metrics || {};
+    return {
+      ...r,
+      lacStats,
+      hasHighCv,
+      slopeMlPerW: typeof cm.slopeMlPerW === "number" ? cm.slopeMlPerW : null,
+      acsmDevPct: typeof cm.acsmDevPct === "number" ? cm.acsmDevPct : null
+    };
+  });
+
+  // --------------------------------------------------------------------------
+  // 1. GAS ANALYZER & ERGOMETER / TREADMILL CARDS
+  // --------------------------------------------------------------------------
+  const byMachine = new Map();
+  for (const r of qcRecords) {
+    const key = r.gasAnalyzer || "Ikke angivet";
+    if (!byMachine.has(key)) byMachine.set(key, []);
+    byMachine.get(key).push(r);
+  }
+
+  const machineCardsHtml = Array.from(byMachine.entries()).map(([machine, recs]) => {
+    const econs = recs.map((r) => r.economy).filter((v) => typeof v === "number" && Number.isFinite(v));
+    const medEcon = medianNum(econs);
+    const slopes = recs.map((r) => r.slopeMlPerW).filter((v) => typeof v === "number");
+    const medSlope = medianNum(slopes);
+    const acsmDevs = recs.map((r) => r.acsmDevPct).filter((v) => typeof v === "number");
+    const medAcsm = medianNum(acsmDevs);
+    const calWarnCount = recs.filter((r) => r.analysis?.dataDiagnostics?.calibrationAnomaly?.hasAnomaly).length;
+    const rqWarnCount = recs.filter((r) => r.analysis?.dataDiagnostics?.rqAnomaly?.hasAnomaly && r.analysis.dataDiagnostics.rqAnomaly.severity === "error").length;
+
+    let statusCls = "badge-success";
+    let statusLbl = "Realistisk niveau";
+    if (isCycling) {
+      if ((medEcon !== null && (medEcon < 18.8 || medEcon > 25.5)) || calWarnCount >= Math.max(2, Math.ceil(recs.length * 0.4))) {
+        statusCls = "badge-error";
+        statusLbl = "Systematisk afvigelse — tjek udstyr";
+      } else if (medEcon !== null && (medEcon < 19.5 || medEcon > 24.5)) {
+        statusCls = "badge-warning";
+        statusLbl = "Grænseområde — hold øje";
+      }
+    } else {
+      if ((medEcon !== null && (medEcon < 170 || medEcon > 238)) || calWarnCount >= Math.max(2, Math.ceil(recs.length * 0.4))) {
+        statusCls = "badge-error";
+        statusLbl = "Systematisk afvigelse — tjek udstyr";
+      } else if (medEcon !== null && (medEcon < 180 || medEcon > 225)) {
+        statusCls = "badge-warning";
+        statusLbl = "Grænseområde — hold øje";
+      }
+    }
+
+    const econTxt = medEcon !== null
+      ? (isCycling ? `${medEcon.toFixed(1)} % GE` : `${Math.round(medEcon)} ml/kg/km`)
+      : "–";
+    const refTxt = isCycling ? "Normalt: 19,5–24,0 % GE · 9,5–11,5 mL/W" : "Normalt: 185–220 ml/kg/km";
+
+    return `
+      <div class="qc-machine-card">
+        <div class="flex-between mb-6" style="gap:8px;flex-wrap:wrap;">
+          <strong style="font-size:14px;color:#0f1d2d;">🫁 ${esc(machine)}</strong>
+          <span class="badge ${statusCls}">${esc(statusLbl)}</span>
+        </div>
+        <div class="help-text mb-8">${recs.length} ${recs.length === 1 ? "test" : "tests"} · ${refTxt}</div>
+        <div class="qc-mini-kpis">
+          <div>
+            <div class="help-text" style="font-size:10.5px;">${isCycling ? "Median GE %" : "Median Løbeøkonomi"}</div>
+            <strong class="mono" style="font-size:15px;">${econTxt}</strong>
+          </div>
+          ${isCycling && medSlope !== null ? `
+            <div>
+              <div class="help-text" style="font-size:10.5px;">Median ΔVO2/ΔW</div>
+              <strong class="mono" style="font-size:15px;">${medSlope.toFixed(1)} mL/W</strong>
+            </div>` : ""}
+          ${medAcsm !== null ? `
+            <div>
+              <div class="help-text" style="font-size:10.5px;" title="Median afvigelse mod forventet ACSM O2-krav på tværs af alle ${acsmDevs.length} tests på maskinen">Median ACSM-afv. (alle)</div>
+              <strong class="mono" style="font-size:15px;">${medAcsm > 0 ? "+" : ""}${Math.round(medAcsm)}%</strong>
+            </div>` : ""}
+          <div>
+            <div class="help-text" style="font-size:10.5px;">Kalibrerings-flag</div>
+            <strong class="mono" style="font-size:15px;color:${calWarnCount > 0 ? "#dc2626" : "#059669"};">${calWarnCount} / ${recs.length}</strong>
+          </div>
+          <div>
+            <div class="help-text" style="font-size:10.5px;">Røde RQ-fejl</div>
+            <strong class="mono" style="font-size:15px;color:${rqWarnCount > 0 ? "#d97706" : "#059669"};">${rqWarnCount} / ${recs.length}</strong>
+          </div>
+        </div>
+      </div>`;
+  }).join("");
+
+  // --------------------------------------------------------------------------
+  // 2. LACTATE METER ASSESSMENT (Lactate Pro 2 vs. Lactate Scout 4 etc.)
+  // --------------------------------------------------------------------------
+  const byMeter = new Map();
+  for (const r of qcRecords) {
+    const key = r.lactateMeter || "Ikke angivet";
+    if (!byMeter.has(key)) byMeter.set(key, []);
+    byMeter.get(key).push(r);
+  }
+
+  const meterCardsHtml = Array.from(byMeter.entries()).map(([meter, recs]) => {
+    const baseLacs = recs.map((r) => r.lacStats.minLac).filter((v) => typeof v === "number" && v < 25);
+    const peakLacs = recs.map((r) => r.lacStats.peakLac).filter((v) => typeof v === "number" && v > 0);
+    const lt2Lacs = recs.map((r) => r.analysis?.lt2?.lactate).filter((v) => typeof v === "number" && v > 0);
+    const midDropCnt = recs.filter((r) => r.lacStats.hasMidDrop).length;
+    const highBaseCnt = recs.filter((r) => r.lacStats.hasHighBase).length;
+
+    const medBase = medianNum(baseLacs);
+    const medPeak = medianNum(peakLacs);
+    const medLt2Lac = medianNum(lt2Lacs);
+    const dropRate = recs.length ? midDropCnt / recs.length : 0;
+
+    let mStatusCls = "badge-success";
+    let mStatusLbl = "Stabil målekvalitet";
+    if (!baseLacs.length && !peakLacs.length) {
+      mStatusCls = "badge-neutral";
+      mStatusLbl = "Ingen laktatdata";
+    } else if ((medBase !== null && medBase > 2.4) || dropRate >= 0.25) {
+      mStatusCls = "badge-warning";
+      mStatusLbl = medBase !== null && medBase > 2.4 ? "Højt bundniveau — tjek strips/aftørring" : "Hyppige laktat-hop (tjek sved/prøvetagning)";
+    } else if (medBase !== null && medBase < 0.7) {
+      mStatusCls = "badge-warning";
+      mStatusLbl = "Lavt bundniveau (<0,7 mM)";
+    }
+
+    return `
+      <div class="qc-machine-card">
+        <div class="flex-between mb-6" style="gap:8px;flex-wrap:wrap;">
+          <strong style="font-size:14px;color:#0f1d2d;">🩸 ${esc(meter)}</strong>
+          <span class="badge ${mStatusCls}">${esc(mStatusLbl)}</span>
+        </div>
+        <div class="help-text mb-8">${recs.length} ${recs.length === 1 ? "test" : "tests"} · Typisk bundniveau: 0,9–2,0 mmol/L · LT2 ofte ~3,2–4,5 mmol/L</div>
+        <div class="qc-mini-kpis">
+          <div>
+            <div class="help-text" style="font-size:10.5px;">Median Bund-laktat</div>
+            <strong class="mono" style="font-size:15px;">${medBase !== null ? `${medBase.toFixed(1)} mM` : "–"}</strong>
+          </div>
+          <div>
+            <div class="help-text" style="font-size:10.5px;">Median LT2-laktat</div>
+            <strong class="mono" style="font-size:15px;">${medLt2Lac !== null ? `${medLt2Lac.toFixed(1)} mM` : "–"}</strong>
+          </div>
+          <div>
+            <div class="help-text" style="font-size:10.5px;">Median Max-laktat</div>
+            <strong class="mono" style="font-size:15px;">${medPeak !== null ? `${medPeak.toFixed(1)} mM` : "–"}</strong>
+          </div>
+          <div>
+            <div class="help-text" style="font-size:10.5px;" title="Tests hvor laktat falder >0,6 mmol/L midt/sent i testen (typisk sved i dråben eller fejlnotering)">Sved / Laktat-hop</div>
+            <strong class="mono" style="font-size:15px;color:${midDropCnt > 0 ? "#d97706" : "#059669"};">${midDropCnt} / ${recs.length}</strong>
+          </div>
+          <div>
+            <div class="help-text" style="font-size:10.5px;" title="Tests hvor laveste laktat på trappetesten ligger >2,6 mmol/L">Høj bund (&gt;2,6 mM)</div>
+            <strong class="mono" style="font-size:15px;color:${highBaseCnt > 0 ? "#d97706" : "#059669"};">${highBaseCnt} / ${recs.length}</strong>
+          </div>
+        </div>
+      </div>`;
+  }).join("");
+
+  // --------------------------------------------------------------------------
+  // 3. TESTER QC BREAKDOWN (Who calibrates / fits mask / takes blood drops?)
+  // --------------------------------------------------------------------------
+  const byTester = new Map();
+  for (const r of qcRecords) {
+    const key = r.tester || "Ikke angivet";
+    if (!byTester.has(key)) byTester.set(key, []);
+    byTester.get(key).push(r);
+  }
+
+  const testerRowsHtml = Array.from(byTester.entries())
+    .sort((a, b) => b[1].length - a[1].length)
+    .map(([testerName, recs]) => {
+      const n = recs.length;
+      const medEcon = medianNum(recs.map((r) => r.economy));
+      const medAcsm = medianNum(recs.map((r) => r.acsmDevPct));
+      const medSlope = medianNum(recs.map((r) => r.slopeMlPerW));
+      const calCnt = recs.filter((r) => r.analysis?.dataDiagnostics?.calibrationAnomaly?.hasAnomaly).length;
+      const rqErrCnt = recs.filter((r) => r.analysis?.dataDiagnostics?.rqAnomaly?.hasAnomaly && r.analysis.dataDiagnostics.rqAnomaly.severity === "error").length;
+      const lacHopCnt = recs.filter((r) => r.lacStats.hasMidDrop).length;
+      const hrErrCnt = recs.filter((r) => r.analysis?.dataDiagnostics?.hrAnomaly?.hasAnomaly).length;
+      const cvWarnCnt = recs.filter((r) => r.hasHighCv).length;
+
+      const machinesUsed = Array.from(new Set(recs.map((r) => r.gasAnalyzer))).join(", ");
+      const econStr = medEcon !== null
+        ? (isCycling ? `${medEcon.toFixed(1)} % GE${medSlope !== null ? ` (${medSlope.toFixed(1)} mL/W)` : ""}` : `${Math.round(medEcon)} ml/kg/km`)
+        : "–";
+      const acsmStr = medAcsm !== null ? `${medAcsm > 0 ? "+" : ""}${Math.round(medAcsm)}%` : "–";
+
+      const fmtCntBadge = (cnt, warnAt = 1, isErr = false) => {
+        if (cnt === 0) return `<span class="badge badge-success">0</span>`;
+        const pct = Math.round((cnt / n) * 100);
+        const cls = isErr && cnt >= warnAt ? "badge-error" : "badge-warning";
+        return `<span class="badge ${cls}">${cnt} (${pct}%)</span>`;
+      };
+
+      return `
+        <tr>
+          <td>
+            <strong>🧑‍🔬 ${esc(testerName)}</strong>
+            <div class="help-text" style="font-size:10.5px;">${esc(machinesUsed)}</div>
+          </td>
+          <td class="mono"><strong>${n}</strong></td>
+          <td class="mono"><strong>${econStr}</strong></td>
+          <td class="mono">${acsmStr}</td>
+          <td class="mono">${fmtCntBadge(calCnt, 2, true)}</td>
+          <td class="mono">${fmtCntBadge(rqErrCnt, 1, true)}</td>
+          <td class="mono">${fmtCntBadge(lacHopCnt, 1, false)}</td>
+          <td class="mono">${fmtCntBadge(hrErrCnt, 1, false)}</td>
+          <td class="mono">${fmtCntBadge(cvWarnCnt, 2, false)}</td>
+        </tr>`;
+    }).join("");
+
+  // --------------------------------------------------------------------------
+  // 4. MONTHLY DRIFT TABLE
+  // --------------------------------------------------------------------------
+  const byMonth = new Map();
+  for (const r of qcRecords) {
+    const ym = String(r.test.date || "").slice(0, 7) || "Ukendt";
+    if (!byMonth.has(ym)) byMonth.set(ym, []);
+    byMonth.get(ym).push(r);
+  }
+  const monthRowsHtml = Array.from(byMonth.entries())
+    .sort((a, b) => b[0].localeCompare(a[0]))
+    .map(([ym, recs]) => {
+      const medEcon = medianNum(recs.map((r) => r.economy));
+      const medAcsm = medianNum(recs.map((r) => r.acsmDevPct));
+      const calCnt = recs.filter((r) => r.analysis?.dataDiagnostics?.calibrationAnomaly?.hasAnomaly).length;
+      const machines = Array.from(new Set(recs.map((r) => r.gasAnalyzer))).join(", ");
+      const econStr = medEcon !== null ? (isCycling ? `${medEcon.toFixed(1)} % GE` : `${Math.round(medEcon)} ml/kg/km`) : "–";
+      const acsmStr = medAcsm !== null ? `${medAcsm > 0 ? "+" : ""}${Math.round(medAcsm)}%` : "–";
+      return `
+        <tr>
+          <td class="mono"><strong>${esc(ym)}</strong></td>
+          <td class="help-text">${esc(machines)}</td>
+          <td class="mono">${recs.length}</td>
+          <td class="mono"><strong>${econStr}</strong></td>
+          <td class="mono">${acsmStr}</td>
+          <td class="mono">${calCnt > 0 ? `<span class="badge badge-error">${calCnt} advarsler</span>` : `<span class="badge badge-success">OK</span>`}</td>
+        </tr>`;
+    }).join("");
+
+  // --------------------------------------------------------------------------
+  // 5. OUTLIERS & FLAGGED TESTS LIST
+  // --------------------------------------------------------------------------
+  const flaggedRows = qcRecords
+    .map((r) => {
+      const diag = r.analysis?.dataDiagnostics || {};
+      const flags = [];
+      if (diag.calibrationAnomaly?.hasAnomaly) {
+        flags.push({
+          cls: diag.calibrationAnomaly.severity === "error" ? "badge-error" : "badge-warning",
+          txt: isCycling ? "Kalibrering" : (r.economy >= 238 ? "Høj løbeøkon. / VO2" : "Kalibrering")
+        });
+      }
+      if (diag.hrAnomaly?.hasAnomaly) flags.push({ cls: "badge-error", txt: "Puls-udfald" });
+      if (diag.rqAnomaly?.hasAnomaly && diag.rqAnomaly.severity === "error") {
+        const prq = r.analysis?.peakRq;
+        flags.push({ cls: "badge-error", txt: typeof prq === "number" ? `RQ ${prq.toFixed(2)}` : "RQ-fejl" });
+      }
+      if (r.lacStats.hasMidDrop) {
+        flags.push({ cls: "badge-warning", txt: "Laktat-hop" });
+      }
+      if (typeof r.economy === "number") {
+        if (isCycling && (r.economy < 18.8 || r.economy > 25.5)) {
+          flags.push({ cls: r.economy < 17.8 ? "badge-error" : "badge-warning", txt: `GE ${r.economy.toFixed(1)}%` });
+        }
+        if (!isCycling && (r.economy < 168 || r.economy >= 238)) {
+          flags.push({ cls: (r.economy >= 252 || r.economy <= 158) ? "badge-error" : "badge-warning", txt: `Økon. ${Math.round(r.economy)}` });
+        }
+      }
+      return { r, flags };
+    })
+    .filter((x) => x.flags.length > 0)
+    .sort((a, b) => b.flags.length - a.flags.length || String(b.r.test.date || "").localeCompare(String(a.r.test.date || "")));
+
+  const flaggedHtml = flaggedRows.length
+    ? flaggedRows.map(({ r, flags }) => `
+        <tr class="jump-test-btn" data-aid="${r.athleteId}" data-tid="${r.test.id}" style="cursor:pointer;" title="Klik for at åbne ${esc(r.athleteName)} — ${esc(r.test.label || "Test")}">
+          <td><strong>${esc(r.athleteName)}</strong></td>
+          <td><span style="font-weight:600;color:#0f5c8a;">${esc(r.test.label || `Test #${r.test.testNumber || 1}`)}</span></td>
+          <td class="mono">${esc(r.test.date || "–")}</td>
+          <td class="help-text">${esc(r.gasAnalyzer)} · ${esc(r.lactateMeter)}</td>
+          <td class="help-text">${esc(r.tester)}</td>
+          <td class="mono">${typeof r.economy === "number" ? (isCycling ? `${r.economy.toFixed(1)} % GE` : `${Math.round(r.economy)} ml/kg/km`) : "–"}</td>
+          <td>${flags.map((f) => `<span class="badge ${f.cls}" style="margin-right:4px;">${esc(f.txt)}</span>`).join("")}</td>
+        </tr>`).join("")
+    : `<tr><td colspan="7" class="help-text">✅ Ingen udstyrs- eller kvalitets-outliers fundet i den aktuelle filtrering.</td></tr>`;
+
+  return `
+    <div class="mb-6"><strong style="font-size:13px;color:#334155;text-transform:uppercase;letter-spacing:0.03em;">1. Iltmaskiner &amp; Ergometer / Løbebånd</strong></div>
+    <div class="grid-2col mb-16" style="gap:12px;">
+      ${machineCardsHtml}
+    </div>
+
+    <div class="mb-6"><strong style="font-size:13px;color:#334155;text-transform:uppercase;letter-spacing:0.03em;">2. Laktatmålere &amp; Prøvetagningskvalitet</strong></div>
+    <div class="grid-2col mb-16" style="gap:12px;">
+      ${meterCardsHtml}
+    </div>
+
+    <div class="card mb-16">
+      <div class="card-header">
+        <div>
+          <h3>🧑‍🔬 3. Tester-overblik — Kalibrering, Masketæthed &amp; Prøvetagning</h3>
+          <p class="card-sub">Afslører hurtigt om afvigelser skyldes selve maskinen/cyklen på tværs af alle testere — eller én bestemt testers kalibreringsrutine, masketilpasning eller laktatprøver.</p>
+        </div>
+      </div>
+      <div class="card-body table-responsive">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>Tester ( &amp; benyttede maskiner)</th>
+              <th>Tests</th>
+              <th>${isCycling ? "Median GE % (ΔVO2/ΔW)" : "Median Løbeøkonomi"}</th>
+              <th>Median ACSM-afv.</th>
+              <th title="Tests med kalibrerings- eller økonomi-advarsel">Kalibrerings-flag</th>
+              <th title="Røde RQ-fejl (utæt maske, CO2-fejl eller manglende RQ-stigning)">Røde RQ-fejl</th>
+              <th title="Laktatfald >0,6 mmol/L midt/sent i testen (typisk sved i bloddråben)">Laktat-hop (sved)</th>
+              <th title="Pulsbælte-udfald på trin eller max">Puls-udfald</th>
+              <th title="Trin med VO2-variation CV > 5% i sidste minut">CV &gt; 5%</th>
+            </tr>
+          </thead>
+          <tbody>${testerRowsHtml}</tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="card mb-16">
+      <div class="card-header">
+        <div>
+          <h3>⚠️ 4. Outliers &amp; tests med kvalitets- eller kalibreringsflag (${flaggedRows.length})</h3>
+          <p class="card-sub">Klik på en række for at hoppe direkte ind til testen og eftertjekke målinger, udstyr eller tester.</p>
+        </div>
+      </div>
+      <div class="card-body table-responsive">
+        <table class="data-table">
+          <thead>
+            <tr><th>Udøver</th><th>Testnavn</th><th>Dato</th><th>Udstyr (Ilt · Laktat)</th><th>Tester</th><th>${isCycling ? "Gns. GE %" : "Løbeøkonomi"}</th><th>Flag / Bemærkninger</th></tr>
+          </thead>
+          <tbody>${flaggedHtml}</tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="card mb-16">
+      <div class="card-header">
+        <div>
+          <h3>📅 5. Månedlig drift-oversigt (${isCycling ? "Median GE %" : "Median Løbeøkonomi"})</h3>
+          <p class="card-sub">Giver hurtigt overblik over om maskinen eller ergometeret driver over tid.</p>
+        </div>
+      </div>
+      <div class="card-body table-responsive">
+        <table class="data-table">
+          <thead>
+            <tr><th>Måned</th><th>Iltmaskiner</th><th>Antal tests</th><th>${isCycling ? "Median GE %" : "Median Løbeøkonomi"}</th><th>Median ACSM-afv.</th><th>Kalibrering</th></tr>
+          </thead>
+          <tbody>${monthRowsHtml}</tbody>
+        </table>
+      </div>
+    </div>
+  `;
 }
 
 function esc(s) { return String(s || "").replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;"); }

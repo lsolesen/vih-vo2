@@ -237,7 +237,7 @@ const LAST_SUBTAB_KEY = "vo2_lab_last_subtab";
 let activeSubTab = (() => {
   try {
     const saved = localStorage.getItem(LAST_SUBTAB_KEY);
-    return ["data", "analysis", "zones", "overview"].includes(saved) ? saved : "data";
+    return ["data", "analysis", "zones", "overview", "compare"].includes(saved) ? saved : "data";
   } catch {
     return "data";
   }
@@ -3167,8 +3167,58 @@ function bindEvents() {
 
 function esc(s) { return String(s || "").replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;"); }
 
-function showPwaUpdateBanner(reg = null) {
-  if (document.getElementById("pwaUpdateToastBanner")) return;
+const APP_BUILD_VERSION = "v122";
+const LS_LATEST_SEEN_VERSION_KEY = "vo2_latest_seen_app_version";
+let activeSwRegistration = null;
+
+async function applyCleanAppReload(reg = activeSwRegistration) {
+  try {
+    commitActiveWorkspaceInput();
+    saveState(state);
+  } catch {}
+  try {
+    if (reg?.waiting) {
+      reg.waiting.postMessage({ type: "SKIP_WAITING" });
+    }
+    if ("caches" in window) {
+      const keys = await caches.keys();
+      // Purge older versioned caches before reload so fresh JS modules are guaranteed
+      await Promise.all(
+        keys
+          .filter((k) => k.startsWith("vo2-test-lab-") && !k.endsWith(APP_BUILD_VERSION))
+          .map((k) => caches.delete(k))
+      );
+    }
+  } catch {}
+  setTimeout(() => {
+    const url = new URL(window.location.href);
+    url.searchParams.set("_upd", String(Date.now()).slice(-6));
+    window.location.replace(url.toString());
+  }, 140);
+}
+
+function cleanUpdateQueryParamFromUrl() {
+  try {
+    const url = new URL(window.location.href);
+    if (url.searchParams.has("_upd")) {
+      url.searchParams.delete("_upd");
+      window.history.replaceState(window.history.state, "", url.pathname + (url.search || "") + (url.hash || ""));
+    }
+  } catch {}
+}
+
+function showPwaUpdateBanner(reg = null, detectedVersion = "") {
+  if (reg) activeSwRegistration = reg;
+  const verSuffix = detectedVersion && detectedVersion !== APP_BUILD_VERSION ? ` (${esc(detectedVersion)})` : "";
+  const existing = document.getElementById("pwaUpdateToastBanner");
+  if (existing) {
+    const txtEl = existing.querySelector(".pwa-upd-text");
+    if (txtEl && verSuffix) {
+      txtEl.innerHTML = `<strong>Ny version klar${verSuffix}</strong> – klik for at opdatere`;
+    }
+    return;
+  }
+
   const bar = document.createElement("div");
   bar.id = "pwaUpdateToastBanner";
   bar.className = "pwa-update-banner no-print";
@@ -3177,7 +3227,7 @@ function showPwaUpdateBanner(reg = null) {
   bar.innerHTML = `
     <div class="pwa-upd-content">
       <span class="pwa-upd-dot" aria-hidden="true"></span>
-      <span class="pwa-upd-text"><strong>Ny version klar</strong> – klik for at opdatere</span>
+      <span class="pwa-upd-text"><strong>Ny version klar${verSuffix}</strong> – klik for at opdatere</span>
     </div>
     <div class="pwa-upd-actions">
       <button type="button" id="pwaApplyUpdateNowBtn" class="pwa-upd-btn">🔄 Opdatér nu</button>
@@ -3192,14 +3242,7 @@ function showPwaUpdateBanner(reg = null) {
       btn.disabled = true;
       btn.textContent = "Opdaterer...";
     }
-    try {
-      commitActiveWorkspaceInput();
-      saveState(state);
-    } catch {}
-    if (reg?.waiting) {
-      try { reg.waiting.postMessage({ type: "SKIP_WAITING" }); } catch {}
-    }
-    setTimeout(() => window.location.reload(), 160);
+    applyCleanAppReload(reg || activeSwRegistration);
   });
 
   document.getElementById("pwaDismissUpdateBtn")?.addEventListener("click", () => {
@@ -3207,19 +3250,85 @@ function showPwaUpdateBanner(reg = null) {
   });
 }
 
+async function probeServerSwVersion() {
+  if (!navigator.onLine) return null;
+  if (!(location.protocol === "https:" || location.hostname === "localhost" || location.hostname === "127.0.0.1")) return null;
+  try {
+    const resp = await fetch(`./sw.js?_vcheck=${Date.now()}`, { cache: "no-store" });
+    if (!resp.ok) return null;
+    const txt = await resp.text();
+    const m = txt.match(/APP_VERSION\s*=\s*["']([^"']+)["']/) || txt.match(/vo2-test-lab-(v\d+)/);
+    return m ? m[1] : null;
+  } catch {
+    return null;
+  }
+}
+
+function parseVersionNumber(vStr) {
+  const m = String(vStr || "").match(/(\d+)/);
+  return m ? Number(m[1]) : 0;
+}
+
 function setupPwaAutoUpdateNotifier() {
+  cleanUpdateQueryParamFromUrl();
+  const verBadge = document.getElementById("appBuildVersionBadge");
+  if (verBadge) verBadge.textContent = APP_BUILD_VERSION;
+
+  try {
+    const prevSeen = localStorage.getItem(LS_LATEST_SEEN_VERSION_KEY);
+    if (!prevSeen || parseVersionNumber(APP_BUILD_VERSION) >= parseVersionNumber(prevSeen)) {
+      localStorage.setItem(LS_LATEST_SEEN_VERSION_KEY, APP_BUILD_VERSION);
+    }
+  } catch {}
+
+  // Manual "🔄 Opdatér app" button inside ⚙️ Generelle indstillinger
+  document.getElementById("manualCheckAppUpdateBtn")?.addEventListener("click", async (e) => {
+    const btn = e.currentTarget;
+    const origTxt = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = "Tjekker...";
+    try {
+      if (activeSwRegistration) {
+        await activeSwRegistration.update().catch(() => {});
+      }
+      const remoteVer = await probeServerSwVersion();
+      if (remoteVer && remoteVer !== APP_BUILD_VERSION) {
+        showPwaUpdateBanner(activeSwRegistration, remoteVer);
+        btn.textContent = `Opdaterer til ${remoteVer}...`;
+        await applyCleanAppReload(activeSwRegistration);
+        return;
+      }
+      // Even if version number matches, allow user to force-refresh cached files cleanly if they want
+      if (confirm(`Denne skærm kører allerede nyeste fundne version (${APP_BUILD_VERSION}).\n\nVil du alligevel genindlæse appen helt frisk fra serveren (dine data bevares)?`)) {
+        await applyCleanAppReload(activeSwRegistration);
+        return;
+      }
+    } finally {
+      btn.disabled = false;
+      btn.textContent = origTxt;
+    }
+  });
+
+  // Cross-monitor instant notification when another tab on the same PC loads a newer version!
+  window.addEventListener("storage", (ev) => {
+    if (ev.key === LS_LATEST_SEEN_VERSION_KEY && ev.newValue) {
+      if (parseVersionNumber(ev.newValue) > parseVersionNumber(APP_BUILD_VERSION)) {
+        if (activeSwRegistration) activeSwRegistration.update().catch(() => {});
+        showPwaUpdateBanner(activeSwRegistration, ev.newValue);
+      }
+    }
+  });
+
   if (!("serviceWorker" in navigator)) return;
   if (!(location.protocol === "https:" || location.hostname === "localhost" || location.hostname === "127.0.0.1")) return;
 
-  window.addEventListener("load", async () => {
+  const startSwLifecycle = async () => {
     try {
       const hadControllerAtBoot = Boolean(navigator.serviceWorker.controller);
-      let updateShown = false;
       let reg = null;
-      const triggerBanner = (registration) => {
-        if (updateShown) return;
-        updateShown = true;
-        showPwaUpdateBanner(registration);
+
+      const triggerBanner = (registration, ver = "") => {
+        showPwaUpdateBanner(registration || reg, ver);
       };
 
       navigator.serviceWorker.addEventListener("controllerchange", () => {
@@ -3228,7 +3337,14 @@ function setupPwaAutoUpdateNotifier() {
         }
       });
 
+      navigator.serviceWorker.addEventListener("message", (ev) => {
+        if (ev.data?.type === "SW_ACTIVATED" && ev.data.version && ev.data.version !== APP_BUILD_VERSION) {
+          triggerBanner(reg, ev.data.version);
+        }
+      });
+
       reg = await navigator.serviceWorker.register("./sw.js", { updateViaCache: "none" });
+      activeSwRegistration = reg;
 
       if (reg.waiting && hadControllerAtBoot) {
         triggerBanner(reg);
@@ -3244,15 +3360,40 @@ function setupPwaAutoUpdateNotifier() {
         });
       });
 
-      document.addEventListener("visibilitychange", () => {
-        if (document.visibilityState === "visible" && reg) {
-          reg.update().catch(() => {});
+      let checkInFlight = false;
+      const checkForUpdateNow = async () => {
+        if (checkInFlight || !navigator.onLine) return;
+        checkInFlight = true;
+        try {
+          if (reg) await reg.update().catch(() => {});
+          const serverVer = await probeServerSwVersion();
+          if (serverVer && parseVersionNumber(serverVer) > parseVersionNumber(APP_BUILD_VERSION)) {
+            try { localStorage.setItem(LS_LATEST_SEEN_VERSION_KEY, serverVer); } catch {}
+            triggerBanner(reg, serverVer);
+          }
+        } finally {
+          checkInFlight = false;
         }
-      });
+      };
+
+      // Check ONLY once shortly after startup, via manual "🔄 Opdatér app" button, and quietly once every 60 minutes (no focus/tab-switch spam!)
+      setTimeout(checkForUpdateNow, 2500);
+      setInterval(() => {
+        if (document.visibilityState === "visible") {
+          checkForUpdateNow();
+        }
+      }, 60 * 60 * 1000);
     } catch (err) {
       console.warn("Service worker kunne ikke registreres:", err);
     }
-  });
+  };
+
+  // Fix race condition: if window 'load' already fired before ES modules finished evaluating, run immediately!
+  if (document.readyState === "complete") {
+    startSwLifecycle();
+  } else {
+    window.addEventListener("load", startSwLifecycle, { once: true });
+  }
 }
 
 document.addEventListener("DOMContentLoaded", () => {
@@ -3277,6 +3418,9 @@ document.addEventListener("DOMContentLoaded", () => {
   ensureSubNavMenuLabels();
   syncNavigationVisibility();
   renderHeaderAndTabs();
+  document.querySelectorAll(".sub-nav-btn").forEach((b) => b.classList.toggle("active", b.dataset.subtab === activeSubTab));
+  document.getElementById("compareModeTabBtn")?.classList.toggle("active", activeSubTab === "compare");
+  document.querySelectorAll(".sub-panel").forEach((p) => p.classList.toggle("active", p.id === `subtab-${activeSubTab}`));
   if (usersPageOpen) renderUsersViewNow();
   else if (testsHubPageOpen) renderTestsHubNow();
   else if (labPageOpen) renderLabPageNow();

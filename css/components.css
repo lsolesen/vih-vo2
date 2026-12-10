@@ -4730,3 +4730,206 @@
   gap: 10px;
   flex-wrap: wrap;
 }
+
+
+/* v108: Crisp Visual Test-to-Test Comparison Bars (Kondital, VO2max & Cycling W/kg) on Compare Page */
+.cmp-max-bars-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.cmp-max-bar-row {
+  display: grid;
+  grid-template-columns: 270px 1fr 270px;
+  align-items: center;
+  gap: 16px;
+  padding: 11px 14px;
+  border: 1.5px solid #cbd5e1;
+  border-radius: 10px;
+  background: #ffffff;
+  transition: border-color 0.14s ease, box-shadow 0.14s ease;
+}
+.cmp-max-bar-row.is-current {
+  border-color: #0284c7;
+  background: #f8fbff;
+  box-shadow: 0 2px 6px rgba(2, 132, 199, 0.08);
+}
+.cmp-max-bar-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.cmp-kind-tag {
+  display: inline-block;
+  font-size: 10.5px;
+  font-weight: 700;
+  color: #475569;
+  background: #f1f5f9;
+  border: 1px solid #e2e8f0;
+  padding: 1px 7px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+.cmp-max-bar-track-wrap {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 5px;
+  min-width: 0;
+}
+.cmp-max-bar-track {
+  width: 100%;
+  height: 16px;
+  background: #e2e8f0;
+  border-radius: 999px;
+  overflow: hidden;
+}
+.cmp-max-bar-fill {
+  height: 100%;
+  background: linear-gradient(90deg, #0f5c8a 0%, #0284c7 100%);
+  border-radius: 999px;
+  transition: width 0.25s ease;
+}
+.cmp-max-bar-val {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+  text-align: right;
+  font-size: 12.5px;
+}
+@media (max-width: 860px) {
+  .cmp-max-bar-row {
+    grid-template-columns: 1fr;
+    gap: 8px;
+  }
+  .cmp-max-bar-val {
+    align-items: flex-start;
+    text-align: left;
+  }
+}
+
+
+/* v112: Per-Metric Trend Charts Grid on Compare Page */
+.cmp-metric-charts-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+.cmp-metric-chart-card {
+  background: #fafbfd;
+  border: 1px solid #cbd5e1;
+  border-radius: 10px;
+  padding: 12px 14px 10px;
+}
+@media (max-width: 820px) {
+  .cmp-metric-charts-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+
+/* v113: Coggan W/kg Power Profile Gauges & Rider-Profile Shift Visuals */
+.coggan-profile-box {
+  background: #f8fafc;
+  border: 1px solid #cbd5e1;
+  border-radius: 10px;
+  padding: 12px 14px;
+}
+.coggan-gauge-row {
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  padding: 8px 10px;
+}
+.rep-rider-type-strip {
+  margin-top: 6px;
+  padding: 6px 9px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-left: 3px solid #0f5c8a;
+  border-radius: 6px;
+}
+.cmp-rp-journey-strip {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+  padding: 8px 10px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+}
+.cmp-rp-step-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: #ffffff;
+  border: 1.5px solid #cbd5e1;
+  font-size: 11.5px;
+  color: #0f1d2d;
+}
+
+
+/* v117: Unified Top Analysis Warnings Box */
+.analysis-top-warnings-box {
+  background: #fffbeb;
+  border: 1.5px solid #f59e0b;
+  border-left: 5px solid #d97706;
+  border-radius: 10px;
+  padding: 10px 14px;
+}
+.analysis-top-warnings-box.has-error {
+  background: #fef2f2;
+  border-color: #f87171;
+  border-left-color: #dc2626;
+}
+.analysis-top-warnings-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+  font-size: 13px;
+  color: #78350f;
+}
+.analysis-top-warnings-box.has-error .analysis-top-warnings-head {
+  color: #991b1b;
+}
+.analysis-top-warnings-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.analysis-top-warn-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 6px 9px;
+  background: #ffffff;
+  border: 1px solid #fde68a;
+  border-radius: 7px;
+}
+.analysis-top-warn-item.is-error {
+  border-color: #fecaca;
+}
+
+
+/* v120: Lab Equipment QC Cards inside Tværanalyse */
+.qc-machine-card {
+  background: #f8fafc;
+  border: 1px solid #cbd5e1;
+  border-radius: 10px;
+  padding: 12px 14px;
+}
+.qc-mini-kpis {
+  display: flex;
+  gap: 16px;
+  flex-wrap: wrap;
+  padding-top: 8px;
+  border-top: 1px dashed #cbd5e1;
+}

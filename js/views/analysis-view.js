@@ -2,7 +2,7 @@ import { areTestsSameProtocolKind } from "../storage.js";
 import { installGlobalFocusGuard, restorePendingFocus } from "../focus-guard.js";
 // js/views/analysis-view.js — Tab 2: Visual curves, quick calculation table (NO 2/4 mM), manual LT1/LT2, supporting threshold graphs & protocol-aware diagnostics
 import { analyzeTest, analyzeFatigueAndRecovery, toFiniteNum } from "../physiology.js";
-import { svgLactateAndHrChart, svgHrAndVo2Chart, svgWassermanChart, svgFatChoAreaChart, svgVentilationRfChart, svgMaxTestMultiDevelopmentChart, svgHighResMaxGasChart, svgCyclingPowerProfileChart, buildTaylorTrafficLightsHtml } from "../charts-svg.js";
+import { svgLactateAndHrChart, svgHrAndVo2Chart, svgWassermanChart, svgFatChoAreaChart, svgVentilationRfChart, svgMaxTestMultiDevelopmentChart, svgHighResMaxGasChart, svgCyclingPowerProfileChart, buildCogganBenchmarkCardHtml, buildTaylorTrafficLightsHtml } from "../charts-svg.js";
 
 let activeCombinedAnalysisSubTab = "submax";
 let visualThresholdClickTarget = null; // null | "lt1" | "lt2"
@@ -54,7 +54,7 @@ export function renderAnalysisPage({ athlete, test, onSave }) {
     return;
   }
   if (analysis.isCombinedTest && activeCombinedAnalysisSubTab === "profile") {
-    renderCombinedProfileSubTab(container, test, analysis, unit, combinedSubTabsBarHtml, rerender);
+    renderCombinedProfileSubTab(container, athlete, test, analysis, insights, fatigueReport, unit, combinedSubTabsBarHtml, rerender);
     return;
   }
 
@@ -77,6 +77,7 @@ export function renderAnalysisPage({ athlete, test, onSave }) {
   container.innerHTML = `
     ${combinedSubTabsBarHtml}
     ${buildAnomalyAlertsHtml(test, analysis)}
+    ${buildTopAnalysisWarningsHtml(insights, analysis, fatigueReport)}
     <div class="analysis-top-grid mb-16">
       <!-- Left: Main Lactate & HR Curve with interactive visual LT1 & LT2 placement & dragging -->
       <div class="chart-card">
@@ -257,21 +258,26 @@ export function renderAnalysisPage({ athlete, test, onSave }) {
     ${buildDeepPhysiologyCardHtml(test, analysis, unit)}
 
     ${fatigueReport.hasSignals ? `
-    <div class="card mb-16" style="border-color:#f4b178;">
-      <div class="card-header" style="background:#fff9f2;">
+    <div class="card mb-16" style="border-color:${fatigueReport.hasWarnings ? "#f4b178" : "#bae6fd"};">
+      <div class="card-header" style="background:${fatigueReport.hasWarnings ? "#fff9f2" : "#f0f7fc"};">
         <div>
-          <h2>Restitutions- &amp; Træthedsmarkører i tallene ${fatigueReport.baselineLabel ? `(sml. med ${esc(fatigueReport.baselineLabel)})` : ""}</h2>
-          <p class="card-sub">Automatisk screening for skjult muskulær træthed, efter-konkurrence respons, økonomitab og vægt-/væskeforskydning.</p>
+          <h2>${fatigueReport.hasWarnings ? "Restitutions- &amp; Kontekstmarkører" : "Fysiologisk kontekst &amp; udviklingsnoter"} ${fatigueReport.baselineLabel ? `(sml. med ${esc(fatigueReport.baselineLabel)})` : ""}</h2>
+          <p class="card-sub">${fatigueReport.hasWarnings ? "Tager højde for tidsafstand mellem tests, alder/vækst, vægtudvikling og substratskift." : "Neutrale kontekstnoter om vækst, kropssammensætning eller substratskift over længere tid (ikke træthedsadvarsler)."}</p>
         </div>
-        <span class="badge badge-warning">${fatigueReport.findings.length} markør${fatigueReport.findings.length > 1 ? "er" : ""} fundet</span>
+        <span class="badge ${fatigueReport.hasWarnings ? "badge-warning" : "badge-neutral"}">${fatigueReport.findings.length} ${fatigueReport.findings.length > 1 ? "noter" : "note"}</span>
       </div>
       <div class="card-body grid-2col">
-        ${fatigueReport.findings.map((f) => `
-          <div style="background:#fffdf9;border:1px solid #f3d5b5;border-left:4px solid #d97706;border-radius:8px;padding:10px 12px;">
-            <strong>${esc(f.title)}</strong>
+        ${fatigueReport.findings.map((f) => {
+          const isWarn = f.severity === "warning" || f.severity === "error";
+          return `
+          <div style="background:${isWarn ? "#fffdf9" : "#f8fbff"};border:1px solid ${isWarn ? "#f3d5b5" : "#cbd5e1"};border-left:4px solid ${isWarn ? "#d97706" : "#0284c7"};border-radius:8px;padding:10px 12px;">
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+              <span class="badge ${isWarn ? "badge-warning" : "badge-neutral"}" style="font-size:10px;padding:1px 6px;">${esc(f.badge || (isWarn ? "Obs" : "Info"))}</span>
+              <strong>${esc(f.title)}</strong>
+            </div>
             <div class="help-text mt-4">${esc(f.detail)}</div>
-          </div>
-        `).join("")}
+          </div>`;
+        }).join("")}
       </div>
     </div>
     ` : ""}
@@ -472,6 +478,54 @@ export function renderAnalysisPage({ athlete, test, onSave }) {
   restorePendingFocus(container);
 }
 
+function buildTopAnalysisWarningsHtml(insights, analysis, fatigueReport) {
+  const items = [];
+
+  for (const c of (insights?.checks || [])) {
+    if (c.inTopBanner) continue; // Already shown in dedicated interactive top banner above
+    if (c.severity === "error" || c.severity === "warning") {
+      items.push({
+        severity: c.severity,
+        badge: c.badge,
+        title: c.title,
+        detail: c.detail
+      });
+    }
+  }
+
+  if (fatigueReport?.hasSignals && Array.isArray(fatigueReport.findings)) {
+    for (const f of fatigueReport.findings) {
+      if (f.severity !== "warning" && f.severity !== "error") continue;
+      items.push({
+        severity: f.severity,
+        badge: f.badge || "Resttræthed",
+        title: f.title,
+        detail: f.detail
+      });
+    }
+  }
+
+  if (!items.length) return "";
+
+  const hasErr = items.some((i) => i.severity === "error");
+  return `
+    <div class="analysis-top-warnings-box ${hasErr ? "has-error" : ""} mb-12 no-print" role="alert">
+      <div class="analysis-top-warnings-head">
+        <strong>⚠️ Øvrige kvalitets- &amp; analyseadvarsler (${items.length})</strong>
+        <span class="help-text">Samlet overblik i toppen — tjek inden tolkning af tærskler og zoner</span>
+      </div>
+      <div class="analysis-top-warnings-list">
+        ${items.map((it) => `
+          <div class="analysis-top-warn-item ${it.severity === "error" ? "is-error" : ""}">
+            <span class="badge ${it.severity === "error" ? "badge-error" : "badge-warning"}" style="flex-shrink:0;">${esc(it.badge)}</span>
+            <div style="font-size:12px;line-height:1.4;color:#0f1d2d;">
+              <strong>${esc(it.title)}:</strong> <span style="color:#334155;">${esc(it.detail)}</span>
+            </div>
+          </div>`).join("")}
+      </div>
+    </div>`;
+}
+
 function buildGraphAndProtocolInsights(test, analysis, unit) {
   const graphBullets = [];
   const checks = [];
@@ -560,27 +614,60 @@ function buildGraphAndProtocolInsights(test, analysis, unit) {
     });
   }
 
-  // 3. Lactate curve monotonicity — NEVER shown on pure Max-Ramp tests, and strictly ignores empty/null lactate cells!
+  const diag = analysis.dataDiagnostics;
+
+  // 3. Lactate curve monotonicity — distinguishes step 1→2 warm-up/start drop from mid/late-test sweat/measurement drops
   if (!analysis.isPureMaxTest) {
     const lacSteps = steps.filter((s) => toFiniteNum(s.lactate) !== null);
     if (lacSteps.length >= 2) {
-      const drop = lacSteps.slice(1).some((s, i) => toFiniteNum(s.lactate) - toFiniteNum(lacSteps[i].lactate) < -0.6);
-      checks.push({
-        severity: drop ? "warning" : "ok",
-        badge: drop ? "Tjek måling" : "Kurve OK",
-        title: "Laktatmålingernes konsistens",
-        detail: drop
-          ? "Laktat falder med >0,6 mmol/L på et højere trin — tjek for sved i dråben eller fejlnotering."
-          : `${lacSteps.length} laktatmålinger stiger konsistent fra ${toFiniteNum(lacSteps[0].lactate).toFixed(1)} til ${analysis.peakLactate?.toFixed(1)} mmol/L.`
-      });
+      const l0 = toFiniteNum(lacSteps[0].lactate);
+      const l1 = toFiniteNum(lacSteps[1].lactate);
+      const hasInitialStepDrop = (l1 - l0) < -0.6;
+      const laterDrops = [];
+      for (let i = 2; i < lacSteps.length; i++) {
+        const prevLac = toFiniteNum(lacSteps[i - 1].lactate);
+        const curLac = toFiniteNum(lacSteps[i].lactate);
+        if (curLac - prevLac < -0.6) {
+          laterDrops.push(`${lacSteps[i - 1].intensity ?? lacSteps[i - 1].name} → ${lacSteps[i].intensity ?? lacSteps[i].name} ${unit} (${prevLac.toFixed(1)} → ${curLac.toFixed(1)} mM)`);
+        }
+      }
+
+      if (laterDrops.length > 0) {
+        checks.push({
+          severity: "warning",
+          badge: "Tjek måling",
+          title: "Laktatmålingernes konsistens",
+          detail: `Laktat falder med >0,6 mmol/L senere i testen (${laterDrops.join(", ")}) — tjek for sved i bloddråben, manglende aftørring eller fejlnotering.`
+        });
+      } else if (hasInitialStepDrop && diag?.lactateBaselineNotice?.status !== "elevated_initial_drop") {
+        checks.push({
+          severity: "warning",
+          badge: "Opvarmning / 1. trin",
+          title: "Markant laktatfald fra 1. til 2. trin",
+          detail: `Laktat falder fra ${l0.toFixed(1)} til ${l1.toFixed(1)} mmol/L (${(l1 - l0).toFixed(1)} mM) fra 1. til 2. trin. Det skyldes ofte for kort eller manglende rolig opvarmning (eller for hård opvarmning lige inden start), men tjek også for sved i 1. bloddråbe eller fejlnotering.`
+        });
+      } else if (!hasInitialStepDrop) {
+        checks.push({
+          severity: "ok",
+          badge: "Kurve OK",
+          title: "Laktatmålingernes konsistens",
+          detail: `${lacSteps.length} laktatmålinger forløber konsistent fra ${l0.toFixed(1)} til ${analysis.peakLactate?.toFixed(1)} mmol/L.`
+        });
+      }
     }
   }
 
-  const diag = analysis.dataDiagnostics;
   if (diag?.lactateBaselineNotice?.status === "missing_flat_start") {
     checks.unshift({
       severity: "warning",
       badge: "Mangler flad start",
+      title: diag.lactateBaselineNotice.title,
+      detail: diag.lactateBaselineNotice.detail
+    });
+  } else if (diag?.lactateBaselineNotice?.status === "elevated_initial_drop") {
+    checks.unshift({
+      severity: "warning",
+      badge: "Opvarmning / 1. trin",
       title: diag.lactateBaselineNotice.title,
       detail: diag.lactateBaselineNotice.detail
     });
@@ -597,7 +684,8 @@ function buildGraphAndProtocolInsights(test, analysis, unit) {
       severity: "error",
       badge: "Puls-fejl",
       title: diag.hrAnomaly.title,
-      detail: diag.hrAnomaly.summary
+      detail: diag.hrAnomaly.summary,
+      inTopBanner: true
     });
   }
   if (diag?.rqAnomaly?.hasAnomaly) {
@@ -605,7 +693,17 @@ function buildGraphAndProtocolInsights(test, analysis, unit) {
       severity: diag.rqAnomaly.severity === "error" ? "error" : "warning",
       badge: "Tjek RQ",
       title: diag.rqAnomaly.title,
-      detail: diag.rqAnomaly.summary
+      detail: diag.rqAnomaly.summary,
+      inTopBanner: true
+    });
+  }
+  if (diag?.calibrationAnomaly?.hasAnomaly) {
+    checks.unshift({
+      severity: diag.calibrationAnomaly.severity === "error" ? "error" : "warning",
+      badge: "Kalibrering",
+      title: diag.calibrationAnomaly.title,
+      detail: diag.calibrationAnomaly.summary,
+      inTopBanner: true
     });
   }
 
@@ -755,6 +853,7 @@ function renderPureMaxAnalysisPage(container, test, analysis, insights, fatigueR
 
   container.innerHTML = `
     ${buildAnomalyAlertsHtml(test, analysis)}
+    ${buildTopAnalysisWarningsHtml(insights, analysis, fatigueReport)}
     <!-- TOP ROW ON PURE MAXTEST: High-Res VO2/VCO2/R continuous curve + Taylor Traffic-Light Lyskryds -->
     <div class="analysis-top-grid mb-16">
       <div class="chart-card">
@@ -878,6 +977,7 @@ function renderCombinedMaxSubTab(container, test, analysis, insights, fatigueRep
   container.innerHTML = `
     ${subTabsBarHtml}
     ${buildAnomalyAlertsHtml(test, analysis)}
+    ${buildTopAnalysisWarningsHtml(insights, analysis, fatigueReport)}
 
     <div class="max-detect-strip mb-12">
       <div class="max-kpi-mini">
@@ -953,15 +1053,22 @@ function renderCombinedMaxSubTab(container, test, analysis, insights, fatigueRep
     <div class="grid-2col mb-16">
       <div class="chart-card">
         <div class="chart-header">
-          <h3 class="chart-title">Minut-gennemsnit vs. teoretisk ACSM O2-krav</h3>
+          <div>
+            <h3 class="chart-title">Substratfordeling: Fedt &amp; Kulhydrat (CHO kcal/min)</h3>
+            <span class="help-text">Viser energibidrag fra fedt og kulhydrat (CHO) på tværs af trin og intensitet.</span>
+          </div>
+          <div class="chart-legend">
+            <span class="legend-item"><span class="legend-swatch" style="background:#2563eb"></span>Fedt</span>
+            <span class="legend-item"><span class="legend-swatch" style="background:#dc2626"></span>+ CHO</span>
+          </div>
         </div>
-        ${svgMaxTestMultiDevelopmentChart(mr, { width: 540, height: 245 })}
+        ${svgFatChoAreaChart(analysis.enrichedSteps || [], unit, { width: 540, height: 245 })}
       </div>
       <div class="chart-card">
         <div class="chart-header">
-          <h3 class="chart-title">Ventilation (VE) &amp; Frekvens (Rf) under Max-delen</h3>
+          <h3 class="chart-title">Minut-gennemsnit vs. teoretisk ACSM O2-krav</h3>
         </div>
-        ${svgVentilationRfChart(analysis.enrichedMaxSteps?.length >= 2 ? analysis.enrichedMaxSteps : (analysis.enrichedSteps || []), unit, { width: 540, height: 245 })}
+        ${svgMaxTestMultiDevelopmentChart(mr, { width: 540, height: 245 })}
       </div>
     </div>
   `;
@@ -970,32 +1077,121 @@ function renderCombinedMaxSubTab(container, test, analysis, insights, fatigueRep
   bindAnomalyAlertEvents(container, { test, analysis, onSaveAndRerender: rerender });
 }
 
-function renderCombinedProfileSubTab(container, test, analysis, unit, subTabsBarHtml, rerender) {
+function calcAthleteAgeForProfile(prof, testDate) {
+  if (!prof?.dob) return null;
+  const dob = new Date(prof.dob);
+  if (Number.isNaN(dob.getTime())) return null;
+  const ref = testDate ? new Date(testDate) : new Date();
+  const base = Number.isNaN(ref.getTime()) ? new Date() : ref;
+  let age = base.getFullYear() - dob.getFullYear();
+  const mDiff = base.getMonth() - dob.getMonth();
+  if (mDiff < 0 || (mDiff === 0 && base.getDate() < dob.getDate())) age--;
+  return age >= 5 && age <= 110 ? age : null;
+}
+
+function getCyclingWkgTierHint(wkg, isFemale, age) {
+  if (typeof wkg !== "number" || !Number.isFinite(wkg) || wkg <= 0) return "";
+  const youthAdj = typeof age === "number" && age >= 15 && age <= 17 ? 0.90 : 1.0;
+  const cuts = isFemale
+    ? [2.4 * youthAdj, 3.0 * youthAdj, 3.6 * youthAdj, 4.3 * youthAdj]
+    : [2.8 * youthAdj, 3.5 * youthAdj, 4.2 * youthAdj, 5.0 * youthAdj];
+  if (wkg < cuts[0]) return "Motionist / Basis";
+  if (wkg < cuts[1]) return "Veltrænet klub";
+  if (wkg < cuts[2]) return "Stærkt licensniveau";
+  if (wkg < cuts[3]) return "Højt konkurrenceniveau";
+  return "Elite / Topniveau";
+}
+
+function renderCombinedProfileSubTab(container, athlete, test, analysis, insights, fatigueReport, unit, subTabsBarHtml, rerender) {
   const isCycling = test.modality === "cycling";
   const pp = analysis.powerProfile;
+  const ao = analysis.allOut5MinSummary;
+  const prof = athlete?.profile || {};
+  const isFemale = String(prof.sex || "").trim().toLowerCase().startsWith("k");
+  const age = calcAthleteAgeForProfile(prof, test.date);
+  const isYouth15To17 = typeof age === "number" && age >= 15 && age <= 17;
+
   const lt1PctVo2 = analysis.lt1?.vo2 && analysis.vo2MaxLmin ? Math.round((analysis.lt1.vo2 / analysis.vo2MaxLmin) * 100) : null;
   const lt2PctVo2 = analysis.lt2?.vo2 && analysis.vo2MaxLmin ? Math.round((analysis.lt2.vo2 / analysis.vo2MaxLmin) * 100) : null;
   const lt1PctHr = analysis.lt1?.hr && analysis.maxHr ? Math.round((analysis.lt1.hr / analysis.maxHr) * 100) : null;
   const lt2PctHr = analysis.lt2?.hr && analysis.maxHr ? Math.round((analysis.lt2.hr / analysis.maxHr) * 100) : null;
 
+  const ftpTier = isCycling ? getCyclingWkgTierHint(pp?.lt2Wkg, isFemale, age) : "";
+  const mapTier = isCycling ? getCyclingWkgTierHint(pp?.map5MinWkg ? pp.map5MinWkg * 0.80 : null, isFemale, age) : "";
+  const refBasisTxt = isFemale
+    ? (isYouth15To17 ? `Kvinde · ${age} år (15–17 år ungeskala)` : "Kvinde · Voksen/senior pejlemærke")
+    : (isYouth15To17 ? `Mand · ${age} år (15–17 år ungeskala)` : "Mand · Voksen/senior pejlemærke");
+
+  const cycWkgStripHtml = isCycling
+    ? `
+      <div class="grid-2col mb-12" style="gap:8px;">
+        <div class="field-group-box" style="background:#fafbfd;">
+          <div class="help-text" style="font-weight:800;text-transform:uppercase;">6s Sprint · Gns. &amp; Peak W/kg</div>
+          <div style="font-size:16px;font-weight:900;color:#6b21a8;margin-top:2px;">
+            ${pp?.bestAvgSprintWkg ? `${pp.bestAvgSprintWkg.toFixed(2)} W/kg` : (pp?.bestPeakWkg ? `${pp.bestPeakWkg.toFixed(2)} W/kg` : "–")}
+            ${pp?.bestAvgSprintWatt ? `<span class="help-text mono" style="font-size:11.5px;">(${Math.round(pp.bestAvgSprintWatt)} W · ${pp.bestDurationSec || 6}s)</span>` : ""}
+          </div>
+          <div class="help-text mono" style="margin-top:2px;">
+            ${pp?.bestPeakWkg ? `Peak 0,5s: ${pp.bestPeakWkg.toFixed(2)} W/kg (${Math.round(pp.bestPeakWatt)} W)` : "Ingen sprint registreret"}
+          </div>
+        </div>
+
+        <div class="field-group-box" style="background:#fffbeb;border-color:#fde68a;">
+          <div class="help-text" style="font-weight:800;text-transform:uppercase;color:#92400e;">5 min All-Out (MAP) · W/kg</div>
+          <div style="font-size:16px;font-weight:900;color:#b45309;margin-top:2px;">
+            ${pp?.map5MinWkg ? `${pp.map5MinWkg.toFixed(2)} W/kg` : "–"}
+            ${pp?.map5MinWatt ? `<span class="help-text mono" style="font-size:11.5px;">(${Math.round(pp.map5MinWatt)} W)</span>` : ""}
+          </div>
+          <div class="help-text mono" style="margin-top:2px;">
+            ${pp?.lt2PctOfMap ? `LT2 udgør ${Math.round(pp.lt2PctOfMap)}% af 5m MAP` : "Sæt LT2 for udnyttelses-%"}
+          </div>
+        </div>
+
+        <div class="field-group-box" style="background:#f0fdf4;border-color:#bbf7d0;">
+          <div class="help-text" style="font-weight:800;text-transform:uppercase;color:#166534;">LT2 (~FTP) · W/kg</div>
+          <div style="font-size:16px;font-weight:900;color:#15803d;margin-top:2px;">
+            ${pp?.lt2Wkg ? `${pp.lt2Wkg.toFixed(2)} W/kg` : "–"}
+            ${pp?.lt2Watt ? `<span class="help-text mono" style="font-size:11.5px;">(${Math.round(pp.lt2Watt)} W)</span>` : ""}
+          </div>
+          <div class="help-text" style="margin-top:2px;">
+            ${ftpTier ? `Pejlemærke (${esc(refBasisTxt)}): <strong>${esc(ftpTier)}</strong>` : (mapTier ? `Est. fra 5m MAP (${esc(refBasisTxt)}): ${esc(mapTier)}` : "Sæt LT2 & vægt for W/kg")}
+          </div>
+        </div>
+
+        <div class="field-group-box" style="background:#f0f9ff;border-color:#bae6fd;">
+          <div class="help-text" style="font-weight:800;text-transform:uppercase;color:#0369a1;">LT1 Base &amp; Anaerob Reserve</div>
+          <div style="font-size:15px;font-weight:900;color:#0f5c8a;margin-top:2px;">
+            LT1: ${pp?.lt1Wkg ? `${pp.lt1Wkg.toFixed(2)} W/kg` : (pp?.lt1Watt ? `${Math.round(pp.lt1Watt)} W` : "–")}
+          </div>
+          <div class="help-text mono" style="margin-top:2px;">
+            ${pp?.aprWatt ? `APR: +${Math.round(pp.aprWatt)} W${pp.aprWkg ? ` (+${pp.aprWkg.toFixed(2)} W/kg)` : ""}` : (pp?.lt1Watt && pp?.lt2Watt ? `LT1/LT2: ${Math.round((pp.lt1Watt / pp.lt2Watt) * 100)}%` : "–")}
+          </div>
+        </div>
+      </div>`
+    : "";
+
   container.innerHTML = `
     ${subTabsBarHtml}
+    ${buildAnomalyAlertsHtml(test, analysis)}
+    ${buildTopAnalysisWarningsHtml(insights, analysis, fatigueReport)}
     <div class="grid-2col mb-16">
       <div class="card">
         <div class="card-header">
           <div>
-            <h2>${isCycling ? "⚡ Cykel Effektpyramide (Submax → 5m All-Out → Peak)" : "🏃 Kobling: Submax Økonomi + Ægte VO2max"}</h2>
-            <p class="card-sub">${isCycling ? "Sammenhæng mellem udholdenhedstærskler, 5-min aerob effekt (MAP) og eksplosiv Peak Power." : "Ægte fraktionel udnyttelse beregnet på tværs af flad trappetest og maksimal rampetest."}</p>
+            <h2>${isCycling ? "⚡ Cykel Effektprofil (W/kg · Submax → 5m All-Out → Peak)" : "🏃 Kobling: Submax Økonomi + Ægte VO2max"}</h2>
+            <p class="card-sub">${isCycling ? "Sammenhæng mellem LT1, LT2 (~FTP), 5-min All-Out (MAP) og eksplosiv Sprint i W/kg og absolutte watt." : "Ægte fraktionel udnyttelse beregnet på tværs af flad trappetest og maksimal rampetest."}</p>
           </div>
+          ${isCycling ? `<span class="badge badge-neutral">${esc(refBasisTxt)}</span>` : ""}
         </div>
         <div class="card-body">
           ${isCycling ? `
-            ${svgCyclingPowerProfileChart(pp, analysis.weightKg, { width: 560, height: 225 })}
-            ${pp?.riderType ? `
+            ${cycWkgStripHtml}
+            ${svgCyclingPowerProfileChart(pp, analysis.weightKg, { width: 560, height: 215 })}
+            ${pp?.cogganProfile ? `<div class="mt-12">${buildCogganBenchmarkCardHtml(pp, { compact: false })}</div>` : (pp?.riderType ? `
               <div class="coach-insight-box mt-12">
                 <strong>Rytterprofil: ${esc(pp.riderType)}</strong>
                 <div class="mt-4">${esc(pp.riderAdvice || "")}</div>
-              </div>` : ""}
+              </div>` : "")}
           ` : `
             <div class="util-gauge-row">
               <div class="flex-between" style="font-size:12.5px;">
@@ -1033,16 +1229,16 @@ function renderCombinedProfileSubTab(container, test, analysis, unit, subTabsBar
         </div>
         <div class="card-body">
           <table class="data-table">
-            <thead><tr><th>Del / Parameter</th><th>Værdi</th><th>Relativt / %</th></tr></thead>
+            <thead><tr><th>Del / Parameter</th><th>Værdi</th><th>Relativt / W/kg / %</th></tr></thead>
             <tbody>
-              <tr><td><strong>Del 1 · LT1 (Aerob tærskel)</strong></td><td class="mono"><strong>${analysis.lt1?.intensity ? `${analysis.lt1.intensity.toFixed(1)} ${unit}` : "–"}</strong> ${analysis.lt1?.hr ? `· ${Math.round(analysis.lt1.hr)} bpm` : ""}</td><td class="mono">${lt1PctVo2 ? `${lt1PctVo2}% VO2max` : (pp?.lt1Wkg ? `${pp.lt1Wkg.toFixed(2)} W/kg` : "–")}</td></tr>
-              <tr><td><strong>Del 1 · LT2 (Anaerob tærskel)</strong></td><td class="mono"><strong>${analysis.lt2?.intensity ? `${analysis.lt2.intensity.toFixed(1)} ${unit}` : "–"}</strong> ${analysis.lt2?.hr ? `· ${Math.round(analysis.lt2.hr)} bpm` : ""}</td><td class="mono">${lt2PctVo2 ? `${lt2PctVo2}% VO2max` : (pp?.lt2Wkg ? `${pp.lt2Wkg.toFixed(2)} W/kg` : "–")}</td></tr>
+              <tr><td><strong>Del 1 · LT1 (Aerob tærskel)</strong></td><td class="mono"><strong>${analysis.lt1?.intensity ? `${analysis.lt1.intensity.toFixed(isCycling ? 0 : 1)} ${unit}` : "–"}</strong> ${analysis.lt1?.hr ? `· ${Math.round(analysis.lt1.hr)} bpm` : ""}</td><td class="mono">${pp?.lt1Wkg ? `<strong>${pp.lt1Wkg.toFixed(2)} W/kg</strong>` : (lt1PctVo2 ? `${lt1PctVo2}% VO2max` : "–")}</td></tr>
+              <tr><td><strong>Del 1 · LT2 (Anaerob tærskel)</strong></td><td class="mono"><strong>${analysis.lt2?.intensity ? `${analysis.lt2.intensity.toFixed(isCycling ? 0 : 1)} ${unit}` : "–"}</strong> ${analysis.lt2?.hr ? `· ${Math.round(analysis.lt2.hr)} bpm` : ""}</td><td class="mono">${pp?.lt2Wkg ? `<strong>${pp.lt2Wkg.toFixed(2)} W/kg</strong>` : (lt2PctVo2 ? `${lt2PctVo2}% VO2max` : "–")}${pp?.lt2PctOfMap ? ` (${Math.round(pp.lt2PctOfMap)}% af MAP)` : ""}</td></tr>
               <tr><td><strong>Del 1 · ${isCycling ? "Bruttoeffektivitet (GE%)" : "Gns. Løbeøkonomi"}</strong></td><td class="mono"><strong>${analysis.meanEconomy ? (isCycling ? `${analysis.meanEconomy.toFixed(1)} %` : `${Math.round(analysis.meanEconomy)} ml/kg/km`) : "–"}</strong></td><td class="mono">${(analysis.fatMaxStep && typeof (analysis.fatMaxStep.fatGMin ?? analysis.fatMaxStep.metrics?.fatGMin) === "number") ? `FatMax: ${(analysis.fatMaxStep.fatGMin ?? analysis.fatMaxStep.metrics.fatGMin).toFixed(2)} g/min @ ${analysis.fatMaxStep.intensity} ${unit}` : "–"}</td></tr>
               <tr><td><strong>Del 2 · Målt VO2max &amp; Kondital</strong></td><td class="mono"><strong>${analysis.vo2MaxLmin ? `${analysis.vo2MaxLmin.toFixed(2)} L/min` : "–"}</strong></td><td class="mono"><strong>${analysis.kondital ? `${analysis.kondital.toFixed(1)} ml/kg/min` : "–"}</strong></td></tr>
               ${isCycling ? `
-                <tr><td><strong>Del 2 · 5 min All-Out (MAP)</strong></td><td class="mono"><strong>${pp?.map5MinWatt ? `${Math.round(pp.map5MinWatt)} W` : "–"}</strong>${ao?.avgCadence ? ` · ${Math.round(ao.avgCadence)} RPM` : ""}</td><td class="mono">${pp?.map5MinWkg ? `${pp.map5MinWkg.toFixed(2)} W/kg` : "–"}${pp?.mapToLt2Pct ? ` (${Math.round(pp.mapToLt2Pct)}% af LT2)` : ""}</td></tr>
+                <tr><td><strong>Del 2 · 5 min All-Out (MAP)</strong></td><td class="mono"><strong>${pp?.map5MinWatt ? `${Math.round(pp.map5MinWatt)} W` : "–"}</strong>${ao?.avgCadence ? ` · ${Math.round(ao.avgCadence)} RPM` : ""}</td><td class="mono">${pp?.map5MinWkg ? `<strong>${pp.map5MinWkg.toFixed(2)} W/kg</strong>` : "–"}${pp?.lt2PctOfMap ? ` (LT2 = ${Math.round(pp.lt2PctOfMap)}%)` : ""}</td></tr>
                 <tr><td><strong>Del 3 · Eksplosiv Sprint (uden maske)</strong></td><td class="mono">${pp?.bestAvgSprintWatt ? `<strong>${pp.bestDurationSec || 6}s gns: ${Math.round(pp.bestAvgSprintWatt)} W</strong> · ` : ""}Peak: <strong>${pp?.bestPeakWatt ? `${Math.round(pp.bestPeakWatt)} W` : "–"}</strong>${pp?.bestMaxRpm ? ` · ${pp.bestAvgRpm ? `${pp.bestAvgRpm}/` : ""}${pp.bestMaxRpm} RPM` : ""}</td><td class="mono">${pp?.bestAvgSprintWkg ? `<strong>${pp.bestAvgSprintWkg.toFixed(2)} W/kg</strong> (${pp.bestDurationSec || 6}s)` : ""}${pp?.bestAvgSprintWkg && pp?.bestPeakWkg ? " · " : ""}${pp?.bestPeakWkg ? `${pp.bestPeakWkg.toFixed(2)} W/kg (peak)` : (!pp?.bestAvgSprintWkg ? "–" : "")}</td></tr>
-                ${pp?.aprWatt ? `<tr><td><strong>Anaerob Power Reserve (APR)</strong></td><td class="mono">+${Math.round(pp.aprWatt)} W over 5-min MAP</td><td class="mono">${pp.aprWkg ? `+${pp.aprWkg.toFixed(2)} W/kg` : "–"}</td></tr>` : ""}
+                ${pp?.aprWatt ? `<tr><td><strong>Anaerob Power Reserve (APR)</strong></td><td class="mono">+${Math.round(pp.aprWatt)} W over 5-min MAP</td><td class="mono">${pp.aprWkg ? `<strong>+${pp.aprWkg.toFixed(2)} W/kg</strong>` : "–"}</td></tr>` : ""}
               ` : `
                 <tr><td><strong>Del 2 · Top på Max-Rampe</strong></td><td class="mono">${analysis.deepPhysiology?.rampInclineSummary ? `${analysis.deepPhysiology.rampInclineSummary.peakSpeedKmh.toFixed(1)} km/t @ ${analysis.deepPhysiology.rampInclineSummary.peakInclinePct}%` : "–"}</td><td class="mono">${analysis.maxHr ? `Maxpuls: ${Math.round(analysis.maxHr)} bpm` : "–"}</td></tr>
               `}
@@ -1056,4 +1252,5 @@ function renderCombinedProfileSubTab(container, test, analysis, unit, subTabsBar
   `;
 
   bindCombinedSubTabClicks(container, rerender);
+  bindAnomalyAlertEvents(container, { test, analysis, onSaveAndRerender: rerender });
 }

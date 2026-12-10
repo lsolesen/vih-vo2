@@ -124,47 +124,56 @@ export function buildZonesTablesHtml(analysis, isRunning, unit) {
     : "";
 
   // ============================================================================
-  // CYCLING: 7-Zone Model (Andrew Coggan) — Indendørs & Udendørs (NO 3-zone!)
+  // CYCLING: Unified 7-Zone Model Table (Andrew Coggan — Indendørs & Udendørs side by side)
   // ============================================================================
   if (!isRunning) {
     const offsetW = Number.isFinite(Number(analysis.outdoorWattOffset)) ? Math.round(Number(analysis.outdoorWattOffset)) : 20;
     const signStr = offsetW > 0 ? `+${offsetW}` : `${offsetW}`;
     const inFtp = analysis.cyclingIndoorFtpWatt ? Math.round(analysis.cyclingIndoorFtpWatt) : null;
     const outFtp = analysis.cyclingOutdoorFtpWatt ? Math.round(analysis.cyclingOutdoorFtpWatt) : null;
+    const indoorRows = analysis.cyclingZonesIndoor || [];
+    const outdoorRows = analysis.cyclingZonesOutdoor || [];
 
     const ltBasisNoteCyc = !isHrMaxBased
-      ? `<div style="background:#f8fafc;border:1px solid #cbd5e1;border-bottom:none;padding:5px 10px;font-size:11px;color:#334155;">
+      ? `<div style="background:#f8fafc;border:1px solid #cbd5e1;border-bottom:none;padding:6px 10px;font-size:11.2px;color:#334155;">
            <strong>Zonernes grundlag:</strong> Beregnet ud fra <strong>LT2</strong> (${analysis.lt2?.hr ? `${Math.round(analysis.lt2.hr)} bpm` : "–"}${inFtp ? ` · Indendørs: <strong>${inFtp} W</strong>` : ""}${outFtp ? ` · Udendørs (${signStr} W): <strong>${outFtp} W</strong>` : ""}).
          </div>`
-      : `<div style="background:#fffbeb;border:1px solid #fde68a;border-bottom:none;padding:5px 10px;font-size:11px;color:#92400e;">
+      : `<div style="background:#fffbeb;border:1px solid #fde68a;border-bottom:none;padding:6px 10px;font-size:11.2px;color:#92400e;">
            <strong>Bemærk:</strong> LT2 er ikke fastsat endnu — pulszoner er estimeret ud fra maxpuls (${Math.round(analysis.maxHr)} bpm). Sæt LT2 på Analyse-fanen for præcise watt- og pulszoner.
          </div>`;
 
-    const indoorRowsHtml = buildCyclingCogganRowsHtml(analysis.cyclingZonesIndoor || [], hideSpeed);
-    const outdoorRowsHtml = buildCyclingCogganRowsHtml(analysis.cyclingZonesOutdoor || [], hideSpeed);
+    const unifiedRowsHtml = indoorRows.map((z, idx) => {
+      const oz = outdoorRows[idx] || {};
+      const hrPctCell = z.hrBased ? fmtArrowPair(z.fromPct, z.toPct) : "–";
+      const hrValCell = z.hrBased && z.hrFrom !== null
+        ? fmtArrowPair(z.hrFrom, z.hrTo, { bold: true })
+        : `<span class="zone-range-single"><strong>${esc(z.hrBased ? "–" : "Ikke pulsbaseret")}</strong></span>`;
+
+      const wPctCell = fmtArrowPair(z.wPctFrom, z.wPctTo);
+      const inWattCell = !hideSpeed && z.intFrom !== null
+        ? fmtArrowPair(z.intFrom, z.intTo, { bold: true })
+        : "–";
+      const outWattCell = !hideSpeed && oz.intFrom !== null
+        ? fmtArrowPair(oz.intFrom, oz.intTo, { bold: true })
+        : "–";
+
+      return `
+        <tr class="${z.cls}">
+          <td><strong>${esc(z.zone)}</strong></td>
+          <td class="mono">${hrPctCell}</td>
+          <td class="mono">${hrValCell}</td>
+          <td class="mono">${wPctCell}</td>
+          <td class="mono">${inWattCell}</td>
+          <td class="mono">${outWattCell}</td>
+          <td><strong>${esc(z.rpe)}</strong></td>
+        </tr>`;
+    }).join("");
 
     return `
       ${ltBasisNoteCyc}
-      <div class="rep-section-bar" style="margin-top:0;border-radius:0;">Vejledende træningszoner for 7-zone model (Andrew Coggan) – Indendørs</div>
-      <div class="table-responsive mb-12">
-        <table class="data-table zone-model-table">
-          <thead>
-            <tr>
-              <th>Zone</th>
-              <th>% Puls</th>
-              <th>Puls (slag/min) ♥</th>
-              <th>% Effekt</th>
-              <th>Intensitet (Watt)</th>
-              <th>RPE (1-10)</th>
-            </tr>
-          </thead>
-          <tbody>${indoorRowsHtml}</tbody>
-        </table>
-      </div>
-
-      <div class="rep-section-bar rep-section-bar-split">
-        <span>Vejledende træningszoner for 7-zone model (Andrew Coggan) – Udendørs</span>
-        <span class="rep-bar-corr-tag">Korrektion: ${esc(signStr)} watt</span>
+      <div class="rep-section-bar rep-section-bar-split" style="margin-top:0;border-radius:0;">
+        <span>Vejledende træningszoner — 7-zone model (Andrew Coggan)</span>
+        <span class="rep-bar-corr-tag">Udendørs korrektion: ${esc(signStr)} W</span>
       </div>
       <div class="table-responsive">
         <table class="data-table zone-model-table">
@@ -174,11 +183,12 @@ export function buildZonesTablesHtml(analysis, isRunning, unit) {
               <th>% Puls</th>
               <th>Puls (slag/min) ♥</th>
               <th>% Effekt</th>
-              <th>Intensitet (Watt)</th>
+              <th>Indendørs (Watt)</th>
+              <th>Udendørs (${esc(signStr)} W)</th>
               <th>RPE (1-10)</th>
             </tr>
           </thead>
-          <tbody>${outdoorRowsHtml}</tbody>
+          <tbody>${unifiedRowsHtml}</tbody>
         </table>
       </div>
     `;

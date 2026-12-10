@@ -4,7 +4,7 @@ import { extractStepAveragesFromInnocor, findRowRangeByEndTime } from "./innocor
 
 export function buildAnomalyAlertsHtml(test, analysis) {
   const diag = analysis?.dataDiagnostics;
-  if (!diag || (!diag.hrAnomaly?.hasAnomaly && !diag.rqAnomaly?.hasAnomaly)) return "";
+  if (!diag || (!diag.hrAnomaly?.hasAnomaly && !diag.rqAnomaly?.hasAnomaly && !diag.calibrationAnomaly?.hasAnomaly)) return "";
 
   const isRunning = test.modality === "running";
   const unit = isRunning ? "km/t" : "W";
@@ -132,6 +132,52 @@ export function buildAnomalyAlertsHtml(test, analysis) {
       </div>`;
   }
 
+  // 3) EQUIPMENT / CALIBRATION DRIFT BANNER (ΔVO2/ΔWatt, Aerobic GE%, ACSM Offset)
+  if (diag.calibrationAnomaly?.hasAnomaly) {
+    const ca = diag.calibrationAnomaly;
+    const cm = ca.metrics || {};
+    const metricPills = [
+      cm.slopeMlPerW !== null && cm.slopeMlPerW !== undefined
+        ? `<span class="badge ${ca.severity === "error" ? "badge-error" : "badge-warning"} mono">ΔVO2/ΔW: ${cm.slopeMlPerW.toFixed(1)} mL/W${cm.slopeR2 ? ` (R² ${cm.slopeR2.toFixed(3)})` : ""}</span>`
+        : "",
+      cm.aeroGePct !== null && cm.aeroGePct !== undefined
+        ? `<span class="badge ${ca.severity === "error" ? "badge-error" : "badge-warning"} mono">Aerob GE: ${cm.aeroGePct.toFixed(1)}%</span>`
+        : "",
+      cm.runEconMlKgKm !== null && cm.runEconMlKgKm !== undefined
+        ? `<span class="badge ${ca.severity === "error" ? "badge-error" : "badge-warning"} mono">Løbeøkonomi: ${cm.runEconMlKgKm} ml/kg/km</span>`
+        : "",
+      cm.acsmDevPct !== null && cm.acsmDevPct !== undefined
+        ? `<span class="badge ${ca.severity === "error" ? "badge-error" : "badge-warning"} mono">ACSM: ${cm.acsmDevPct > 0 ? "+" : ""}${cm.acsmDevPct}%</span>`
+        : ""
+    ].filter(Boolean).join(" ");
+
+    html += `
+      <div class="anomaly-banner ${ca.severity === "error" ? "anomaly-error" : ""}" id="calAnomalyCard">
+        <div class="anomaly-banner-head">
+          <div style="flex:1;min-width:240px;">
+            <div class="anomaly-banner-title">🔬 ${esc(ca.title)}</div>
+            <div class="anomaly-banner-desc">${esc(ca.summary)}</div>
+            ${metricPills ? `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px;">${metricPills}</div>` : ""}
+          </div>
+          <div class="btn-group">
+            <button type="button" class="btn btn-secondary btn-xs" id="toggleCalChecklistBtn">🛠️ Tjekliste til lab</button>
+          </div>
+        </div>
+
+        <div id="calChecklistDrawer" class="anomaly-fix-drawer hidden">
+          <strong style="font-size:12px;color:#0f1d2d;">Anbefalet kalibrerings- og fejlsøgningstjek:</strong>
+          <ul style="margin:6px 0 4px;padding-left:18px;font-size:12px;color:#334155;line-height:1.5;">
+            ${(ca.checklist || []).map((item) => `<li>${esc(item)}</li>`).join("")}
+          </ul>
+          <div class="help-text" style="margin-top:4px;">
+            ${isRunning
+              ? `Reference (løb ved 1% hældning): Normal løbeøkonomi ligger typisk på <strong>185–225 ml/kg/km</strong> (værdier ≥ 238 ml/kg/km tyder på enten tung løbestil eller VO2-/vægt-afvigelse).`
+              : `Reference (cykling): Normalt <strong>9,5–11,5 mL O2/min pr. Watt</strong> og <strong>19,5–24,0% aerob bruttoeffektivitet</strong> (over 100 W, RQ ≤ 1,00).`}
+          </div>
+        </div>
+      </div>`;
+  }
+
   html += `</div>`;
   return html;
 }
@@ -251,6 +297,12 @@ export function bindAnomalyAlertEvents(container, { test, analysis, onSaveAndRer
       if (test.maxData) test.maxData.hr = newMaxHr;
     }
     onSaveAndRerender();
+  });
+
+  // --- CALIBRATION CHECKLIST DRAWER ---
+  const calDrawer = container.querySelector("#calChecklistDrawer");
+  container.querySelector("#toggleCalChecklistBtn")?.addEventListener("click", () => {
+    calDrawer?.classList.toggle("hidden");
   });
 
   // --- RQ QUICK FIX BINDINGS ---

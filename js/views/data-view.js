@@ -102,6 +102,7 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
   const showPerRowInclineCol = Boolean((!isCycling && isPureMax) || (isCycling && showExtraCols));
   const showStandaloneCycCadCol = Boolean(isCycling && isPureMax && !isCombined);
   const showPerStepLactateCol = !isPureMax;
+  const showPlateauCol = Boolean(!isPureMax || showExtraCols);
 
   // Top upload dropzone ONLY shown BEFORE importing Innocor! Once imported, import/change & raw-data buttons live neatly inside the graph header!
   const uploadBannerHtml = !hasInnocorSeries
@@ -224,7 +225,7 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
         <td><div style="display:inline-flex;align-items:center;gap:4px;"><input type="text" inputmode="decimal" class="cell-input s-vco2 ${m.badVco2 ? "cell-input-incomplete" : ""}" placeholder="L/min" title="${m.badVco2 ? esc(m.gasAnomalyReason || "⚠") : "VCO2 (L/min) — R-værdi beregnes automatisk"}" value="${typeof s.vco2Lmin === "number" ? s.vco2Lmin.toFixed(2) : ""}" />${m.badVco2 ? `<span class="rq-cell-anomaly" title="${esc(m.gasAnomalyReason || "⚠")}">⚠</span>` : ""}</div></td>
         ${showExtraCols ? `<td><input type="text" inputmode="decimal" class="cell-input cell-input-xs s-ve" placeholder="L/min" value="${typeof s.veLmin === "number" ? s.veLmin.toFixed(1) : ""}" /></td>` : ""}
         <td class="mono s-rq-cell">${typeof m.rq === "number" ? (isRqBad ? `<span class="rq-cell-anomaly" title="⚠️ Uventet fald i RQ">${m.rq.toFixed(2)}</span>` : m.rq.toFixed(2)) : "–"}</td>
-        ${showExtraCols ? `<td class="s-cv-cell">${cvBadge}</td>` : ""}
+        ${showPlateauCol ? `<td class="s-cv-cell">${cvBadge}</td>` : ""}
         ${showExtraCols ? `<td class="mono s-econ-cell" title="${m.hasGasAnomaly ? `Udeladt fra økonomi pga. dårlig gasmåling (${esc(m.gasAnomalyReason)})` : ""}">${typeof m.economyValue === "number" ? (isCycling ? m.economyValue.toFixed(1) : m.economyValue.toFixed(0)) : "–"}</td>` : ""}
         <td>
           <div class="btn-group">
@@ -753,7 +754,7 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
             <button type="button" id="recalcInnocorStepsBtn" class="btn btn-secondary btn-sm">Opdater fra Innocor</button>
             <button type="button" id="markLastIncompleteBtn" class="btn btn-ghost btn-xs" title="Markér sidste trin som ufuldstændigt (nulstiller VO2 på trinnet, hvis VO2 ikke nåede at komme med)">⚠ Sidste trin ufuldst.</button>
           </div>
-          <button type="button" id="toggleExtraStepColsBtn" class="btn ${showExtraCols ? "btn-primary" : "btn-ghost"} btn-xs step-cols-right-btn" title="Vis eller skjul ekstra kolonner (Række #, VE, CV%, Økonomi/GE%)">
+          <button type="button" id="toggleExtraStepColsBtn" class="btn ${showExtraCols ? "btn-primary" : "btn-ghost"} btn-xs step-cols-right-btn" title="Vis eller skjul ekstra kolonner (Række #, VE, Økonomi/GE%)">
             ${showExtraCols ? "▾ Skjul ekstra kolonner" : "▸ Flere kolonner (VE, Økon., #)"}
           </button>
         </div>
@@ -775,7 +776,8 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
               <th>VCO2 (L)</th>
               ${showExtraCols ? `<th>VE (L)</th>` : ""}
               <th>R-værdi</th>
-              ${showExtraCols ? `<th>CV% VO2</th><th>${isCycling ? "GE %" : "Økon."}</th>` : ""}
+              ${showPlateauCol ? `<th>${!isPureMax ? "Plateau / CV%" : "CV% VO2"}</th>` : ""}
+              ${showExtraCols ? `<th>${isCycling ? "GE %" : "Økon."}</th>` : ""}
               <th></th>
             </tr>
           </thead>
@@ -795,7 +797,7 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
               <td><input id="mxVco2" type="text" inputmode="decimal" class="cell-input" placeholder="L/min" title="VCO2 (L/min) — R-værdi beregnes automatisk" value="${typeof mx.vco2Lmin === "number" ? mx.vco2Lmin.toFixed(2) : ""}" /></td>
               ${showExtraCols ? `<td><input id="mxVe" type="text" inputmode="decimal" class="cell-input cell-input-xs" placeholder="L/min" value="${typeof mx.veLmin === "number" ? mx.veLmin.toFixed(1) : ""}" /></td>` : ""}
               <td id="mxRqCell" class="mono">${typeof mx.rq === "number" ? mx.rq.toFixed(2) : "–"}</td>
-              <td colspan="${showExtraCols ? "3" : "1"}">
+              <td colspan="${1 + (showPlateauCol ? 1 : 0) + (showExtraCols ? 1 : 0)}">
                 ${showExtraCols ? `<button type="button" id="fetchMaxRowBtn" class="btn btn-ghost btn-xs">Hent max fra #</button>` : ""}
               </td>
             </tr>

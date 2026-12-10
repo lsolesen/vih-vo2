@@ -1,6 +1,7 @@
 // js/views/compare-view.js — Like-for-Like Protocol Curve Comparison + Bottom Cross-Protocol VO2max & Kondital Section across all Max Tests
 import { analyzeTest, toFiniteNum, speedToPaceMmSs } from "../physiology.js";
 import { getCanonicalTestKind } from "../storage.js";
+import { svgCogganProfileCompareChart, svgRiderProfileShiftChart } from "../charts-svg.js";
 
 const PALETTE = [
   "#0f5c8a", // Primary active test (Deep Ocean Blue)
@@ -12,6 +13,19 @@ const PALETTE = [
 ];
 
 const uiStateByAthlete = new Map();
+
+function compareTestsByDateAndName(a, b) {
+  const da = String(a?.date || "").trim();
+  const db = String(b?.date || "").trim();
+  if (da && db && da !== db) return da.localeCompare(db);
+  if (da && !db) return -1;
+  if (!da && db) return 1;
+  const la = String(a?.label || "").trim();
+  const lb = String(b?.label || "").trim();
+  const nameCmp = la.localeCompare(lb, "da", { numeric: true, sensitivity: "base" });
+  if (nameCmp !== 0) return nameCmp;
+  return (Number(a?.testNumber) || 0) - (Number(b?.testNumber) || 0);
+}
 
 function humanProtocolKindLabel(kind, isCycling = false) {
   if (kind.endsWith(":combined_submax_max")) {
@@ -50,7 +64,8 @@ function getAthleteCompareUiState(athlete, activeTestId) {
       showLactate: true,
       showHr: true,
       showVo2: false,
-      showThresholds: true
+      showThresholds: true,
+      metricChartType: "line" // 'line' | 'bar'
     });
   }
 
@@ -128,7 +143,7 @@ export function renderComparePage({ athlete, activeTestId }) {
   const availableKinds = Array.from(kindCounts.keys());
 
   // Strictly filter top curve & main threshold table to ONLY tests of the exact same protocol kind!
-  const comparableTests = sameModalityTests.filter((t) => getCanonicalTestKind(t) === ui.protocolKind);
+  const comparableTests = sameModalityTests.filter((t) => getCanonicalTestKind(t) === ui.protocolKind).sort(compareTestsByDateAndName);
   const isPureMaxKind = ui.protocolKind.endsWith(":vo2_max");
 
   let paletteCounter = 1;
@@ -164,7 +179,7 @@ export function renderComparePage({ athlete, activeTestId }) {
 
   const protocolKindSwitcherHtml = availableKinds.length > 1
     ? `
-      <div class="cmp-kind-bar mb-12">
+      <div class="cmp-kind-bar mb-12 no-print">
         <span class="help-text" style="font-weight:700;">Testtype (blander ikke protokoller på kurven):</span>
         <div class="cmp-pills-group">
           ${availableKinds.map((k) => {
@@ -206,15 +221,24 @@ export function renderComparePage({ athlete, activeTestId }) {
       fallbackOrder: idx
     }))
     .filter((x) => Boolean(x.analysis.isMaxTest))
-    .sort((a, b) => {
-      const da = String(a.test.date || "").trim();
-      const db = String(b.test.date || "").trim();
-      if (da && db && da !== db) return da.localeCompare(db);
-      return a.fallbackOrder - b.fallbackOrder;
-    });
+    .sort((a, b) => compareTestsByDateAndName(a.test, b.test));
 
   const bottomMaxComparisonHtml = allMaxTestsInModality.length >= 2
     ? buildCrossMaxVo2ComparisonCardHtml(allMaxTestsInModality, athlete, isCycling)
+    : "";
+
+  const riderProfileCompareHtml = isCycling && visibleAnalyzed.length >= 2
+    ? buildCyclingRiderProfileCompareCardHtml(visibleAnalyzed, athlete)
+    : "";
+
+  const perMetricChartsHtml = visibleAnalyzed.length >= 2
+    ? buildPerMetricChartsSectionHtml(visibleAnalyzed, {
+        athlete,
+        isCycling,
+        unit,
+        isPureMaxKind,
+        chartType: ui.metricChartType === "bar" ? "bar" : "line"
+      })
     : "";
 
   const singleKindNoticeHtml = allAnalyzed.length < 2
@@ -227,7 +251,7 @@ export function renderComparePage({ athlete, activeTestId }) {
     <div class="card mb-16">
       <div class="card-body">
         ${protocolKindSwitcherHtml}
-        <div class="cmp-toolbar">
+        <div class="cmp-toolbar no-print">
           <div class="cmp-pills-group">
             <span class="help-text" style="font-weight:700;margin-right:4px;">Tests på grafen:</span>
             ${modalitySwitcherHtml}
@@ -255,7 +279,7 @@ export function renderComparePage({ athlete, activeTestId }) {
 
         ${singleKindNoticeHtml}
 
-        <div class="flex-between mb-8">
+        <div class="flex-between mb-8" style="gap:10px;flex-wrap:wrap;">
           <div>
             <h2 class="chart-title" style="font-size:15px;">Samlet sammenligningsgraf — ${esc(athlete?.profile?.name || "Udøver")} · ${esc(humanProtocolKindLabel(ui.protocolKind, isCycling))}</h2>
             <span class="help-text">
@@ -267,6 +291,7 @@ export function renderComparePage({ athlete, activeTestId }) {
               ${ui.showVo2 || isPureMaxKind ? "<strong>Kort-stiplet (▲)</strong> = VO2" : ""}
             </span>
           </div>
+          <button type="button" id="cmpPrintPageBtn" class="btn btn-primary btn-xs no-print" title="Udskriv eller gem denne sammenligningsside som PDF">🖨️ Udskriv / Gem PDF</button>
         </div>
 
         ${buildUnifiedCompareSvg(visibleAnalyzed, {
@@ -303,20 +328,58 @@ export function renderComparePage({ athlete, activeTestId }) {
           <tbody>
             <tr><td><strong>Dato</strong></td>${visibleAnalyzed.map(({ test }) => `<td>${esc(test.date || "–")}</td>`).join("")}</tr>
             <tr><td><strong>Vægt / Højde</strong></td>${visibleAnalyzed.map(({ test }) => `<td><strong>${test.sessionMetrics?.weightKg ?? "–"} kg</strong> · ${test.sessionMetrics?.heightCm ?? "–"} cm</td>`).join("")}</tr>
-            <tr><td><strong>Kondital</strong></td>${visibleAnalyzed.map(({ analysis }) => `<td><strong>${analysis.kondital ? `${analysis.kondital.toFixed(1)} ml/kg/min` : (analysis.deepPhysiology?.projectedKondital ? `~${analysis.deepPhysiology.projectedKondital.toFixed(1)} ml/kg/min (est)` : "–")}</strong></td>`).join("")}</tr>
-            <tr><td><strong>VO2max (absolut)</strong></td>${visibleAnalyzed.map(({ analysis }) => `<td>${analysis.vo2MaxLmin ? `${analysis.vo2MaxLmin.toFixed(2)} L/min` : "–"}</td>`).join("")}</tr>
+            <tr><td><strong>Kondital</strong></td>${visibleAnalyzed.map(({ analysis }, idx) => {
+              const prevA = idx > 0 ? visibleAnalyzed[idx - 1].analysis : null;
+              const val = analysis.kondital ?? analysis.deepPhysiology?.projectedKondital ?? null;
+              return `<td><strong>${analysis.kondital ? `${analysis.kondital.toFixed(1)} ml/kg/min` : (analysis.deepPhysiology?.projectedKondital ? `~${analysis.deepPhysiology.projectedKondital.toFixed(1)} ml/kg/min (est)` : "–")}</strong>${prevA ? fmtSignedDeltaBadge(val, prevA.kondital ?? prevA.deepPhysiology?.projectedKondital ?? null, 1, "") : ""}</td>`;
+            }).join("")}</tr>
+            <tr><td><strong>VO2max (absolut)</strong></td>${visibleAnalyzed.map(({ analysis }, idx) => {
+              const prevA = idx > 0 ? visibleAnalyzed[idx - 1].analysis : null;
+              return `<td>${analysis.vo2MaxLmin ? `${analysis.vo2MaxLmin.toFixed(2)} L/min` : "–"}${prevA ? fmtSignedDeltaBadge(analysis.vo2MaxLmin, prevA.vo2MaxLmin, 2, " L") : ""}</td>`;
+            }).join("")}</tr>
             ${!isPureMaxKind ? `
-              <tr><td><strong>LT1</strong></td>${visibleAnalyzed.map(({ analysis }) => `<td>${analysis.lt1?.intensity ? `<strong>${analysis.lt1.intensity.toFixed(isCycling ? 0 : 1)} ${unit}</strong>${!isCycling ? ` (${speedToPaceMmSs(analysis.lt1.intensity)})` : ""}` : "–"} ${analysis.lt1?.hr ? `· ${Math.round(analysis.lt1.hr)} bpm` : ""}</td>`).join("")}</tr>
-              <tr><td><strong>LT2</strong></td>${visibleAnalyzed.map(({ analysis }) => `<td>${analysis.lt2?.intensity ? `<strong>${analysis.lt2.intensity.toFixed(isCycling ? 0 : 1)} ${unit}</strong>${!isCycling ? ` (${speedToPaceMmSs(analysis.lt2.intensity)})` : ""}` : "–"} ${analysis.lt2?.hr ? `· ${Math.round(analysis.lt2.hr)} bpm` : ""}</td>`).join("")}</tr>
+              <tr><td><strong>LT1</strong></td>${visibleAnalyzed.map(({ analysis }, idx) => {
+                const prevA = idx > 0 ? visibleAnalyzed[idx - 1].analysis : null;
+                const wkgStr = isCycling && analysis.powerProfile?.lt1Wkg ? ` (<strong>${analysis.powerProfile.lt1Wkg.toFixed(2)} W/kg</strong>)` : "";
+                return `<td>${analysis.lt1?.intensity ? `<strong>${analysis.lt1.intensity.toFixed(isCycling ? 0 : 1)} ${unit}</strong>${wkgStr}${!isCycling ? ` (${speedToPaceMmSs(analysis.lt1.intensity)})` : ""}` : "–"} ${analysis.lt1?.hr ? `· ${Math.round(analysis.lt1.hr)} bpm` : ""}${prevA ? fmtSignedDeltaBadge(analysis.lt1?.intensity, prevA.lt1?.intensity, isCycling ? 0 : 1, ` ${unit}`) : ""}</td>`;
+              }).join("")}</tr>
+              <tr><td><strong>LT2</strong></td>${visibleAnalyzed.map(({ analysis }, idx) => {
+                const prevA = idx > 0 ? visibleAnalyzed[idx - 1].analysis : null;
+                const wkgStr = isCycling && analysis.powerProfile?.lt2Wkg ? ` (<strong>${analysis.powerProfile.lt2Wkg.toFixed(2)} W/kg</strong>)` : "";
+                return `<td>${analysis.lt2?.intensity ? `<strong>${analysis.lt2.intensity.toFixed(isCycling ? 0 : 1)} ${unit}</strong>${wkgStr}${!isCycling ? ` (${speedToPaceMmSs(analysis.lt2.intensity)})` : ""}` : "–"} ${analysis.lt2?.hr ? `· ${Math.round(analysis.lt2.hr)} bpm` : ""}${prevA ? fmtSignedDeltaBadge(analysis.lt2?.intensity, prevA.lt2?.intensity, isCycling ? 0 : 1, ` ${unit}`) : ""}</td>`;
+              }).join("")}</tr>
               <tr><td><strong>Gns. økonomi</strong></td>${visibleAnalyzed.map(({ analysis }) => `<td>${analysis.meanEconomy ? (isCycling ? `${analysis.meanEconomy.toFixed(1)} % GE` : `${Math.round(analysis.meanEconomy)} ml/kg/km`) : "–"}</td>`).join("")}</tr>
             ` : ""}
-            <tr><td><strong>Udstyr / Tester</strong></td>${visibleAnalyzed.map(({ test }) => `<td class="help-text">${esc(test.equipment?.gasAnalyzer || "–")} · ${esc(test.equipment?.lactateMeter || "–")}${test.equipment?.tester ? ` · ${esc(test.equipment.tester)}` : ""}</td>`).join("")}</tr>
+            ${isCycling ? `
+              <tr><td><strong>5 min All-Out (MAP W/kg)</strong></td>${visibleAnalyzed.map(({ analysis }, idx) => {
+                const prevPp = idx > 0 ? visibleAnalyzed[idx - 1].analysis.powerProfile : null;
+                const pp = analysis.powerProfile;
+                return `<td class="mono">${pp?.map5MinWkg ? `<strong>${pp.map5MinWkg.toFixed(2)} W/kg</strong> (${Math.round(pp.map5MinWatt)} W)` : (pp?.map5MinWatt ? `${Math.round(pp.map5MinWatt)} W` : "–")}${prevPp ? fmtSignedDeltaBadge(pp?.map5MinWkg, prevPp?.map5MinWkg, 2, " W/kg") : ""}</td>`;
+              }).join("")}</tr>
+              <tr><td><strong>Sprint (Gns. &amp; Peak W/kg)</strong></td>${visibleAnalyzed.map(({ analysis }, idx) => {
+                const prevPp = idx > 0 ? visibleAnalyzed[idx - 1].analysis.powerProfile : null;
+                const pp = analysis.powerProfile;
+                const mainWkg = pp?.bestAvgSprintWkg ?? pp?.bestPeakWkg ?? null;
+                const mainW = pp?.bestAvgSprintWatt ?? pp?.bestPeakWatt ?? null;
+                return `<td class="mono">${mainWkg ? `<strong>${mainWkg.toFixed(2)} W/kg</strong>${mainW ? ` (${Math.round(mainW)} W)` : ""}` : (mainW ? `${Math.round(mainW)} W` : "–")}${prevPp ? fmtSignedDeltaBadge(mainWkg, prevPp?.bestAvgSprintWkg ?? prevPp?.bestPeakWkg, 2, " W/kg") : ""}</td>`;
+              }).join("")}</tr>
+              <tr><td><strong>LT2 % af 5m MAP &amp; APR</strong></td>${visibleAnalyzed.map(({ analysis }) => {
+                const pp = analysis.powerProfile;
+                const pctTxt = pp?.lt2PctOfMap ? `LT2 = <strong>${Math.round(pp.lt2PctOfMap)}%</strong>` : "";
+                const aprTxt = pp?.aprWkg ? `APR +${pp.aprWkg.toFixed(2)} W/kg` : (pp?.aprWatt ? `APR +${Math.round(pp.aprWatt)} W` : "");
+                return `<td class="mono">${[pctTxt, aprTxt].filter(Boolean).join(" · ") || "–"}</td>`;
+              }).join("")}</tr>
+            ` : ""}
+            <tr><td><strong>Udstyr</strong></td>${visibleAnalyzed.map(({ test }) => `<td class="help-text">${esc(test.equipment?.gasAnalyzer || "–")} · ${esc(test.equipment?.lactateMeter || "–")}</td>`).join("")}</tr>
+            <tr><td><strong>Tester</strong></td>${visibleAnalyzed.map(({ test }) => `<td class="help-text">${esc(test.equipment?.tester || "–")}</td>`).join("")}</tr>
           </tbody>
         </table>
       </div>
     </div>
 
     ${bottomMaxComparisonHtml}
+    ${riderProfileCompareHtml}
+    ${perMetricChartsHtml}
   `;
 
   container.querySelectorAll(".cmp-test-chip").forEach((btn) => {
@@ -363,6 +426,19 @@ export function renderComparePage({ athlete, activeTestId }) {
       renderComparePage({ athlete, activeTestId });
     });
   });
+
+  document.getElementById("cmpPrintPageBtn")?.addEventListener("click", () => {
+    window.print();
+  });
+
+  container.querySelectorAll(".cmp-mchart-type-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const nextType = btn.dataset.mchart === "bar" ? "bar" : "line";
+      if (ui.metricChartType === nextType) return;
+      ui.metricChartType = nextType;
+      renderComparePage({ athlete, activeTestId });
+    });
+  });
 }
 
 function fmtSignedDeltaBadge(curVal, prevVal, decimals = 1, suffix = "") {
@@ -377,109 +453,104 @@ function fmtSignedDeltaBadge(curVal, prevVal, decimals = 1, suffix = "") {
 function buildCrossMaxVo2ComparisonCardHtml(maxItems, athlete, isCycling) {
   const kondVals = maxItems.map((x) => x.analysis.kondital).filter((v) => typeof v === "number" && v > 0);
   const vo2Vals = maxItems.map((x) => x.analysis.vo2MaxLmin).filter((v) => typeof v === "number" && v > 0);
+  const mapWkgVals = maxItems.map((x) => x.analysis.powerProfile?.map5MinWkg).filter((v) => typeof v === "number" && v > 0);
+  const sprintWkgVals = maxItems.map((x) => x.analysis.powerProfile?.bestAvgSprintWkg ?? x.analysis.powerProfile?.bestPeakWkg).filter((v) => typeof v === "number" && v > 0);
+
   const maxKondScale = Math.max(55, ...(kondVals.length ? kondVals : [55])) * 1.1;
   const maxVo2Scale = Math.max(4.0, ...(vo2Vals.length ? vo2Vals : [4.0])) * 1.1;
+  const maxMapWkgScale = Math.max(4.5, ...(mapWkgVals.length ? mapWkgVals : [4.5])) * 1.15;
+  const maxSprintWkgScale = Math.max(10.0, ...(sprintWkgVals.length ? sprintWkgVals : [10.0])) * 1.15;
+
+  const hasAnyMapWkg = isCycling && mapWkgVals.length > 0;
+  const hasAnySprintWkg = isCycling && sprintWkgVals.length > 0;
+
+  const legendHtml = `
+    <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;font-size:11.5px;font-weight:700;color:#334155;">
+      <span style="display:inline-flex;align-items:center;gap:5px;"><span style="width:10px;height:10px;border-radius:3px;background:#0284c7;display:inline-block;"></span>Kondital &amp; VO2max</span>
+      ${hasAnyMapWkg ? `<span style="display:inline-flex;align-items:center;gap:5px;"><span style="width:10px;height:10px;border-radius:3px;background:#d97706;display:inline-block;"></span>5m All-Out (W/kg)</span>` : ""}
+      ${hasAnySprintWkg ? `<span style="display:inline-flex;align-items:center;gap:5px;"><span style="width:10px;height:10px;border-radius:3px;background:#7c3aed;display:inline-block;"></span>Sprint (W/kg)</span>` : ""}
+    </div>`;
 
   const barsHtml = maxItems.map((item, idx) => {
     const { test, analysis, kind, isCurrent } = item;
     const prev = idx > 0 ? maxItems[idx - 1].analysis : null;
     const kond = analysis.kondital;
     const vo2 = analysis.vo2MaxLmin;
-    const barPct = kond
+    const pp = analysis.powerProfile;
+    const mapWkg = pp?.map5MinWkg ?? null;
+    const spWkg = pp?.bestAvgSprintWkg ?? pp?.bestPeakWkg ?? null;
+    const lt1Wkg = pp?.lt1Wkg ?? null;
+    const lt2Wkg = pp?.lt2Wkg ?? null;
+    const lt1MetaTxt = isCycling
+      ? (lt1Wkg ? `LT1: <strong>${lt1Wkg.toFixed(2)} W/kg</strong>` : (analysis.lt1?.intensity ? `LT1: <strong>${Math.round(analysis.lt1.intensity)} W</strong>` : ""))
+      : (analysis.lt1?.intensity ? `LT1: <strong>${analysis.lt1.intensity.toFixed(1)} km/t</strong>` : "");
+    const lt2MetaTxt = isCycling
+      ? (lt2Wkg ? `LT2: <strong>${lt2Wkg.toFixed(2)} W/kg</strong>` : (analysis.lt2?.intensity ? `LT2: <strong>${Math.round(analysis.lt2.intensity)} W</strong>` : ""))
+      : (analysis.lt2?.intensity ? `LT2: <strong>${analysis.lt2.intensity.toFixed(1)} km/t</strong>` : "");
+    const ltMetaJoined = [lt1MetaTxt, lt2MetaTxt ? `${lt2MetaTxt}${pp?.lt2PctOfMap ? ` (${Math.round(pp.lt2PctOfMap)}% MAP)` : ""}` : ""].filter(Boolean).join(" · ");
+
+    const kondPct = kond
       ? Math.max(10, Math.min(100, (kond / maxKondScale) * 100))
       : (vo2 ? Math.max(10, Math.min(100, (vo2 / maxVo2Scale) * 100)) : 8);
-    const isPeakStep = kind.endsWith(":vo2_submax_to_max");
+
+    const mapBarPct = mapWkg ? Math.max(10, Math.min(100, (mapWkg / maxMapWkgScale) * 100)) : 0;
+    const spBarPct = spWkg ? Math.max(10, Math.min(100, (spWkg / maxSprintWkgScale) * 100)) : 0;
 
     return `
-      <div class="cross-max-bar-row ${isCurrent ? "is-current" : ""}">
-        <div class="cm-bar-meta">
+      <div class="cmp-max-bar-row ${isCurrent ? "is-current" : ""}">
+        <div class="cmp-max-bar-meta">
           <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-            <strong>${esc(test.label || `Test #${idx + 1}`)}</strong>
-            <span class="mono help-text">${esc(test.date || "")}</span>
-            ${isCurrent ? `<span class="badge badge-success" style="font-size:9.5px;padding:1px 6px;">Aktiv</span>` : ""}
+            <strong>${esc(test.label || `Test ${idx + 1}`)}</strong>
+            ${isCurrent ? '<span class="badge badge-success" style="font-size:9.5px;padding:1px 6px;">Aktiv</span>' : ""}
+            <span class="cmp-kind-tag">${esc(shortProtocolBadgeLabel(kind, isCycling))}</span>
           </div>
-          <span class="help-text">${esc(shortProtocolBadgeLabel(kind, isCycling))}</span>
+          <div class="help-text mono" style="font-size:11px;">
+            ${esc(test.date || "–")} · Vægt: ${test.sessionMetrics?.weightKg ?? "–"} kg
+          </div>
+          ${ltMetaJoined ? `<div class="help-text mono" style="font-size:11px;color:#334155;">${ltMetaJoined}</div>` : ""}
         </div>
 
-        <div class="cm-bar-track-wrap">
-          <div class="cm-bar-track">
-            <div class="cm-bar-fill ${isPeakStep ? "is-peak" : "is-true-max"}" style="width:${barPct.toFixed(1)}%;"></div>
+        <div class="cmp-max-bar-track-wrap">
+          <div class="cmp-max-bar-track" title="Kondital / VO2max">
+            <div class="cmp-max-bar-fill" style="width:${kondPct.toFixed(1)}%;"></div>
           </div>
+          ${hasAnyMapWkg ? `
+            <div class="cmp-max-bar-track" style="height:10px;background:#fef3c7;" title="5 min All-Out W/kg">
+              <div class="cmp-max-bar-fill" style="width:${mapBarPct.toFixed(1)}%;background:#d97706;"></div>
+            </div>` : ""}
+          ${hasAnySprintWkg ? `
+            <div class="cmp-max-bar-track" style="height:10px;background:#f3e8ff;" title="Sprint W/kg">
+              <div class="cmp-max-bar-fill" style="width:${spBarPct.toFixed(1)}%;background:#7c3aed;"></div>
+            </div>` : ""}
         </div>
 
-        <div class="cm-bar-numbers mono">
+        <div class="cmp-max-bar-val mono">
           <div>
-            <strong style="font-size:13.5px;color:#0f1d2d;">${kond ? `${kond.toFixed(1)} ml/kg/min` : "–"}</strong>
-            ${prev ? fmtSignedDeltaBadge(kond, prev.kondital, 1) : ""}
+            <strong>${kond ? `${kond.toFixed(1)} ml/kg/min` : (vo2 ? `${vo2.toFixed(2)} L/min` : "–")}</strong>
+            ${prev ? fmtSignedDeltaBadge(kond, prev.kondital, 1, "") : ""}
           </div>
-          <div class="help-text">
-            VO2max: <strong>${vo2 ? `${vo2.toFixed(2)} L/min` : "–"}</strong>
-            ${prev && !kond ? fmtSignedDeltaBadge(vo2, prev.vo2MaxLmin, 2, " L") : ""}
-            ${test.sessionMetrics?.weightKg ? ` · ${test.sessionMetrics.weightKg} kg` : ""}
-          </div>
+          ${vo2 ? `<div class="help-text" style="font-size:11.5px;color:#0f5c8a;"><strong>VO2max: ${vo2.toFixed(2)} L/min</strong>${prev ? fmtSignedDeltaBadge(vo2, prev.vo2MaxLmin, 2, " L") : ""}</div>` : ""}
+          ${hasAnyMapWkg ? `<div class="help-text" style="font-size:11px;color:#b45309;">${mapWkg ? `5m All-Out: <strong>${mapWkg.toFixed(2)} W/kg</strong> (${Math.round(pp.map5MinWatt)} W)${prev?.powerProfile?.map5MinWkg ? fmtSignedDeltaBadge(mapWkg, prev.powerProfile.map5MinWkg, 2, " W/kg") : ""}` : "5m All-Out: –"}</div>` : ""}
+          ${hasAnySprintWkg ? `<div class="help-text" style="font-size:11px;color:#6b21a8;">${spWkg ? `Sprint: <strong>${spWkg.toFixed(2)} W/kg</strong> (${Math.round(pp.bestAvgSprintWatt || pp.bestPeakWatt)} W)${prev ? fmtSignedDeltaBadge(spWkg, prev.powerProfile?.bestAvgSprintWkg ?? prev.powerProfile?.bestPeakWkg, 2, " W/kg") : ""}` : "Sprint: –"}</div>` : ""}
         </div>
       </div>`;
   }).join("");
 
-  const tableRowsHtml = maxItems.map((item, idx) => {
-    const { test, analysis, kind, isCurrent } = item;
-    const prev = idx > 0 ? maxItems[idx - 1].analysis : null;
-    const isPeakStep = kind.endsWith(":vo2_submax_to_max");
-
-    return `
-      <tr style="${isCurrent ? "background:#f0f9ff;" : ""}">
-        <td>
-          <strong>${esc(test.label || `Test #${idx + 1}`)}</strong>
-          ${isCurrent ? `<span class="badge badge-success" style="font-size:9.5px;margin-left:4px;">Aktiv</span>` : ""}
-        </td>
-        <td class="mono">${esc(test.date || "–")}</td>
-        <td>
-          <span class="badge ${isPeakStep ? "badge-neutral" : "badge-success"}">${esc(shortProtocolBadgeLabel(kind, isCycling))}</span>
-        </td>
-        <td class="mono">${test.sessionMetrics?.weightKg ? `${test.sessionMetrics.weightKg} kg` : "–"}</td>
-        <td class="mono">
-          <strong>${analysis.vo2MaxLmin ? `${analysis.vo2MaxLmin.toFixed(2)} L/min` : "–"}</strong>
-          ${prev ? fmtSignedDeltaBadge(analysis.vo2MaxLmin, prev.vo2MaxLmin, 2, " L") : ""}
-        </td>
-        <td class="mono">
-          <strong style="color:#0f5c8a;">${analysis.kondital ? `${analysis.kondital.toFixed(1)} ml/kg/min` : "–"}</strong>
-          ${prev ? fmtSignedDeltaBadge(analysis.kondital, prev.kondital, 1) : ""}
-        </td>
-        <td class="mono">${analysis.maxHr ? `${Math.round(analysis.maxHr)} bpm` : "–"}</td>
-        <td class="mono">${analysis.peakRq ? analysis.peakRq.toFixed(2) : "–"}${analysis.peakLactate ? ` · ${analysis.peakLactate.toFixed(1)} mM` : ""}</td>
-      </tr>`;
-  }).join("");
-
   return `
     <div class="card mt-16">
-      <div class="card-header">
+      <div class="card-header" style="flex-wrap:wrap;gap:10px;">
         <div>
-          <h2 style="margin:0;">🏆 VO2max &amp; Kondital på tværs af alle maxtests (${isCycling ? "Cykling 🚴" : "Løb 🏃"})</h2>
-          <p class="card-sub">Sammenligner maksimal iltoptagelse og kondital kronologisk på tværs af udøverens ${maxItems.length} maksimale ${isCycling ? "cykeltests" : "løbetests"} (uanset om protokollen var trappetest til max, kombineret eller ren max-test).</p>
+          <h2>Visuel test-til-test udvikling — VO2max, Kondital${isCycling ? " &amp; W/kg Effekt" : ""}</h2>
+          <p class="card-sub">Sammenligner på tværs af alle max-tests for ${esc(athlete?.profile?.name || "udøveren")} sorteret kronologisk — med udvikling (Δ) fra forrige test.</p>
         </div>
-        <span class="badge badge-neutral">${maxItems.length} maxtests</span>
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+          ${legendHtml}
+          <span class="badge badge-neutral">${maxItems.length} max-tests</span>
+        </div>
       </div>
       <div class="card-body">
-        <div class="cross-max-bars-box mb-12">
+        <div class="cmp-max-bars-list">
           ${barsHtml}
-        </div>
-
-        <div class="table-responsive">
-          <table class="data-table">
-            <thead>
-              <tr>
-                <th>Test</th>
-                <th>Dato</th>
-                <th>Testtype</th>
-                <th>Vægt</th>
-                <th>VO2max (absolut)</th>
-                <th>Kondital</th>
-                <th>Maxpuls</th>
-                <th>Max R-værdi / Laktat</th>
-              </tr>
-            </thead>
-            <tbody>${tableRowsHtml}</tbody>
-          </table>
         </div>
       </div>
     </div>`;
@@ -734,6 +805,295 @@ function buildUnifiedCompareSvg(analyzedList, { unit, isPureMaxKind = false, sho
       ${xTicksSvg}
       <text x="${padL + pw / 2}" y="${h - 3}" text-anchor="middle" font-size="10.5" font-weight="700" fill="#475569">${useStageIndexX ? "Minut / Trin i maxtest" : `Intensitet (${esc(unit)})`}</text>
     </svg>`;
+}
+
+function svgSingleMetricTrendChart(points, opts = {}) {
+  const color = opts.color || "#0284c7";
+  const decimals = typeof opts.decimals === "number" ? opts.decimals : 1;
+  const unitSuffix = opts.unitSuffix || "";
+  const chartType = opts.chartType === "bar" ? "bar" : "line";
+  const width = opts.width || 460;
+  const height = opts.height || 185;
+
+  const validPts = points.filter((p) => typeof p.val === "number" && Number.isFinite(p.val));
+  if (validPts.length < 2) {
+    return `<div class="help-text" style="padding:18px 8px;text-align:center;">For få målinger på dette nøgletal til at tegne udviklingsgraf.</div>`;
+  }
+
+  const vals = validPts.map((p) => p.val);
+  const rawMin = Math.min(...vals);
+  const rawMax = Math.max(...vals);
+  const span = Math.max(rawMax - rawMin, Math.max(0.5, rawMax * 0.12));
+  const yMin = chartType === "bar" ? Math.max(0, rawMin - span * 0.45) : Math.max(0, rawMin - span * 0.25);
+  const yMax = rawMax + span * 0.24;
+  const ySpan = Math.max(0.1, yMax - yMin);
+
+  const padL = 42, padR = 20, padT = 24, padB = 42;
+  const pw = width - padL - padR;
+  const ph = height - padT - padB;
+  const n = points.length;
+
+  const xOf = (idx) => (n === 1 ? padL + pw / 2 : padL + (idx / (n - 1)) * pw);
+  const barSlotW = pw / Math.max(1, n);
+  const xCenterBar = (idx) => padL + (idx + 0.5) * barSlotW;
+  const yOf = (v) => padT + ph - ((v - yMin) / ySpan) * ph;
+
+  const yTicks = [yMin, yMin + ySpan * 0.5, yMax];
+  const gridSvg = yTicks.map((t) => {
+    const yy = yOf(t).toFixed(1);
+    return `
+      <line x1="${padL}" y1="${yy}" x2="${width - padR}" y2="${yy}" stroke="#e2e8f0" stroke-dasharray="3 3" />
+      <text x="${padL - 6}" y="${(Number(yy) + 3.2).toFixed(1)}" text-anchor="end" font-size="9.2" fill="#64748b">${t.toFixed(decimals > 1 ? 1 : decimals)}</text>`;
+  }).join("");
+
+  let seriesSvg = "";
+  if (chartType === "bar") {
+    const bw = Math.max(18, Math.min(44, barSlotW * 0.54));
+    seriesSvg = points.map((p, idx) => {
+      const cx = xCenterBar(idx);
+      if (typeof p.val !== "number" || !Number.isFinite(p.val)) {
+        return `<text x="${cx.toFixed(1)}" y="${(padT + ph - 6).toFixed(1)}" text-anchor="middle" font-size="9.5" fill="#94a3b8">–</text>`;
+      }
+      const yy = yOf(p.val);
+      const bh = Math.max(4, padT + ph - yy);
+      const fillOp = p.isCurrent ? "1" : "0.78";
+      return `
+        <g>
+          <rect x="${(cx - bw / 2).toFixed(1)}" y="${yy.toFixed(1)}" width="${bw.toFixed(1)}" height="${bh.toFixed(1)}" rx="5" fill="${color}" fill-opacity="${fillOp}" stroke="${p.isCurrent ? "#0f1d2d" : "none"}" stroke-width="${p.isCurrent ? "1.3" : "0"}">
+            <title>${esc(p.label)} (${esc(p.date || "")}): ${p.val.toFixed(decimals)}${esc(unitSuffix)}${p.sub ? ` · ${esc(p.sub)}` : ""}</title>
+          </rect>
+          <text x="${cx.toFixed(1)}" y="${(yy - 5).toFixed(1)}" text-anchor="middle" font-size="10.2" font-weight="800" fill="#0f1d2d">${p.val.toFixed(decimals)}</text>
+        </g>`;
+    }).join("");
+  } else {
+    const plotted = points
+      .map((p, idx) => ({ ...p, x: xOf(idx), y: typeof p.val === "number" && Number.isFinite(p.val) ? yOf(p.val) : null }))
+      .filter((p) => p.y !== null);
+
+    const linePtsStr = plotted.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" ");
+    const areaPtsStr = `${plotted[0].x.toFixed(1)},${(padT + ph).toFixed(1)} ${linePtsStr} ${plotted[plotted.length - 1].x.toFixed(1)},${(padT + ph).toFixed(1)}`;
+
+    seriesSvg = `
+      <polygon points="${areaPtsStr}" fill="${color}" fill-opacity="0.10" />
+      <polyline fill="none" stroke="${color}" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round" points="${linePtsStr}" />
+      ${plotted.map((p) => `
+        <g>
+          <circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="${p.isCurrent ? "5.2" : "4.2"}" fill="${color}" stroke="#ffffff" stroke-width="1.6">
+            <title>${esc(p.label)} (${esc(p.date || "")}): ${p.val.toFixed(decimals)}${esc(unitSuffix)}${p.sub ? ` · ${esc(p.sub)}` : ""}</title>
+          </circle>
+          <text x="${p.x.toFixed(1)}" y="${(p.y - 8.5).toFixed(1)}" text-anchor="middle" font-size="10.2" font-weight="800" fill="#0f1d2d">${p.val.toFixed(decimals)}</text>
+        </g>`).join("")}`;
+  }
+
+  const xLabelsSvg = points.map((p, idx) => {
+    const cx = chartType === "bar" ? xCenterBar(idx) : xOf(idx);
+    const shortName = String(p.label || "").replace(/\s*[–-]\s*(Cykel|Løb).*$/i, "").trim() || `#${idx + 1}`;
+    const shortDate = p.date ? String(p.date).slice(2) : "";
+    return `
+      <g>
+        <text x="${cx.toFixed(1)}" y="${(padT + ph + 15).toFixed(1)}" text-anchor="middle" font-size="9.5" font-weight="${p.isCurrent ? "800" : "700"}" fill="${p.isCurrent ? "#0f1d2d" : "#475569"}">${esc(shortName)}</text>
+        ${shortDate ? `<text x="${cx.toFixed(1)}" y="${(padT + ph + 27).toFixed(1)}" text-anchor="middle" font-size="8.4" fill="#94a3b8">${esc(shortDate)}</text>` : ""}
+      </g>`;
+  }).join("");
+
+  return `
+    <svg viewBox="0 0 ${width} ${height}" class="svg-chart" role="img" aria-label="Udvikling i nøgletal">
+      ${gridSvg}
+      <line x1="${padL}" y1="${padT}" x2="${padL}" y2="${padT + ph}" stroke="#cbd5e1" />
+      <line x1="${padL}" y1="${padT + ph}" x2="${width - padR}" y2="${padT + ph}" stroke="#cbd5e1" />
+      ${seriesSvg}
+      ${xLabelsSvg}
+    </svg>`;
+}
+
+function buildCyclingRiderProfileCompareCardHtml(visibleAnalyzed, athlete) {
+  const hasCogganData = visibleAnalyzed.filter((x) => {
+    const cp = x.analysis?.powerProfile?.cogganProfile;
+    return cp && ((cp.sprint ? 1 : 0) + (cp.map5 ? 1 : 0) + (cp.ftp ? 1 : 0) >= 2);
+  }).length >= 2;
+  if (!hasCogganData) return "";
+
+  const latestBasis = visibleAnalyzed[visibleAnalyzed.length - 1]?.analysis?.powerProfile?.cogganProfile?.basisLabel || "Coggan W/kg";
+  const journeyChips = visibleAnalyzed
+    .filter((x) => x.analysis?.powerProfile?.riderTypeShort)
+    .map((x) => `
+      <span class="cmp-rp-step-chip" style="border-color:${x.color};">
+        <span class="cmp-color-dot" style="background:${x.color};"></span>
+        <strong>${esc(String(x.test.label || "").replace(/\s*[–-]\s*Cykel.*$/i, ""))}:</strong>
+        <span>${esc(x.analysis.powerProfile.riderTypeShort)}</span>
+      </span>`)
+    .join(`<span class="help-text" style="font-weight:800;">→</span>`);
+
+  return `
+    <div class="card mt-16">
+      <div class="card-header" style="flex-wrap:wrap;gap:10px;">
+        <div>
+          <h2>🚴 Rytterprofil &amp; Coggan W/kg-udvikling fra test til test</h2>
+          <p class="card-sub">Viser hvordan styrkeprofilen på tværs af Sprint, 5 min MAP og LT2 flytter sig for ${esc(athlete?.profile?.name || "rytteren")} — og om rytteren bevæger sig mod en anden ryttertype.</p>
+        </div>
+        <span class="badge badge-neutral">${esc(latestBasis)}</span>
+      </div>
+      <div class="card-body">
+        ${journeyChips ? `<div class="cmp-rp-journey-strip mb-12">${journeyChips}</div>` : ""}
+        <div class="grid-2col" style="gap:14px;">
+          <div class="cmp-metric-chart-card">
+            <div class="flex-between mb-6" style="gap:6px;flex-wrap:wrap;">
+              <strong style="font-size:13px;color:#0f1d2d;">Coggan-profilkurve (6s Sprint → 5m MAP → LT2)</strong>
+              <span class="help-text" style="font-size:10.5px;">Hældningen viser profiltypen</span>
+            </div>
+            ${svgCogganProfileCompareChart(visibleAnalyzed, { width: 500, height: 235 })}
+          </div>
+          <div class="cmp-metric-chart-card">
+            <div class="flex-between mb-6" style="gap:6px;flex-wrap:wrap;">
+              <strong style="font-size:13px;color:#0f1d2d;">Rytterprofil-rejse (Udholdenhed vs. Eksplosivitet)</strong>
+              <span class="help-text" style="font-size:10.5px;">Pile følger kronologisk udvikling</span>
+            </div>
+            ${svgRiderProfileShiftChart(visibleAnalyzed, { width: 500, height: 235 })}
+          </div>
+        </div>
+      </div>
+    </div>`;
+}
+
+function buildPerMetricChartsSectionHtml(visibleAnalyzed, opts = {}) {
+  const { athlete, isCycling, unit, isPureMaxKind } = opts;
+  const chartType = opts.chartType === "bar" ? "bar" : "line";
+
+  const metricDefs = [
+    {
+      title: "Kondital",
+      unitSuffix: " ml/kg/min",
+      decimals: 1,
+      color: "#0284c7",
+      getVal: ({ analysis }) => analysis.kondital ?? analysis.deepPhysiology?.projectedKondital ?? null,
+      getSub: ({ analysis }) => analysis.vo2MaxLmin ? `VO2max ${analysis.vo2MaxLmin.toFixed(2)} L/min` : ""
+    },
+    {
+      title: "VO2max (absolut)",
+      unitSuffix: " L/min",
+      decimals: 2,
+      color: "#0f5c8a",
+      getVal: ({ analysis }) => analysis.vo2MaxLmin ?? null,
+      getSub: ({ analysis }) => analysis.kondital ? `${analysis.kondital.toFixed(1)} ml/kg/min` : ""
+    }
+  ];
+
+  if (!isPureMaxKind) {
+    metricDefs.push(
+      {
+        title: isCycling ? "LT1 (Aerob tærskel · W/kg)" : `LT1 (Aerob tærskel · ${unit})`,
+        unitSuffix: isCycling ? " W/kg" : ` ${unit}`,
+        decimals: isCycling ? 2 : 1,
+        color: "#0284c7",
+        getVal: ({ analysis }) => isCycling ? (analysis.powerProfile?.lt1Wkg ?? null) : (analysis.lt1?.intensity ?? null),
+        getSub: ({ analysis }) => isCycling && analysis.lt1?.intensity ? `${Math.round(analysis.lt1.intensity)} W` : (analysis.lt1?.hr ? `${Math.round(analysis.lt1.hr)} bpm` : "")
+      },
+      {
+        title: isCycling ? "LT2 (~FTP · W/kg)" : `LT2 (Anaerob tærskel · ${unit})`,
+        unitSuffix: isCycling ? " W/kg" : ` ${unit}`,
+        decimals: isCycling ? 2 : 1,
+        color: "#059669",
+        getVal: ({ analysis }) => isCycling ? (analysis.powerProfile?.lt2Wkg ?? null) : (analysis.lt2?.intensity ?? null),
+        getSub: ({ analysis }) => isCycling && analysis.lt2?.intensity ? `${Math.round(analysis.lt2.intensity)} W` : (analysis.lt2?.hr ? `${Math.round(analysis.lt2.hr)} bpm` : "")
+      }
+    );
+  }
+
+  if (isCycling) {
+    metricDefs.push(
+      {
+        title: "5 min All-Out (MAP · W/kg)",
+        unitSuffix: " W/kg",
+        decimals: 2,
+        color: "#d97706",
+        getVal: ({ analysis }) => analysis.powerProfile?.map5MinWkg ?? null,
+        getSub: ({ analysis }) => analysis.powerProfile?.map5MinWatt ? `${Math.round(analysis.powerProfile.map5MinWatt)} W` : ""
+      },
+      {
+        title: "Bedste Sprint (W/kg)",
+        unitSuffix: " W/kg",
+        decimals: 2,
+        color: "#7c3aed",
+        getVal: ({ analysis }) => analysis.powerProfile?.bestAvgSprintWkg ?? analysis.powerProfile?.bestPeakWkg ?? null,
+        getSub: ({ analysis }) => {
+          const w = analysis.powerProfile?.bestAvgSprintWatt ?? analysis.powerProfile?.bestPeakWatt;
+          return w ? `${Math.round(w)} W` : "";
+        }
+      }
+    );
+  }
+
+  if (!isPureMaxKind) {
+    metricDefs.push({
+      title: isCycling ? "Bruttoeffektivitet (GE %)" : "Gns. Løbeøkonomi (ml/kg/km)",
+      unitSuffix: isCycling ? " %" : " ml/kg/km",
+      decimals: isCycling ? 1 : 0,
+      color: "#0d9488",
+      lowerIsBetter: !isCycling,
+      getVal: ({ analysis }) => analysis.meanEconomy ?? null,
+      getSub: () => ""
+    });
+  }
+
+  const cardsHtml = metricDefs.map((def) => {
+    const pts = visibleAnalyzed.map((item) => ({
+      label: item.test.label,
+      date: item.test.date,
+      isCurrent: item.isCurrent,
+      val: def.getVal(item),
+      sub: def.getSub(item)
+    }));
+    const valid = pts.filter((p) => typeof p.val === "number" && Number.isFinite(p.val));
+    if (valid.length < 2) return "";
+
+    const firstVal = valid[0].val;
+    const lastVal = valid[valid.length - 1].val;
+    const diff = lastVal - firstVal;
+    const isGood = def.lowerIsBetter ? diff < 0 : diff > 0;
+    const diffBadge = Math.abs(diff) < 0.005
+      ? `<span class="badge badge-neutral">±0${esc(def.unitSuffix)}</span>`
+      : `<span class="badge ${isGood ? "badge-success" : "badge-warning"}">${diff > 0 ? "+" : ""}${diff.toFixed(def.decimals)}${esc(def.unitSuffix)}</span>`;
+
+    return `
+      <div class="cmp-metric-chart-card">
+        <div class="flex-between mb-6" style="gap:8px;flex-wrap:wrap;">
+          <strong style="font-size:13px;color:#0f1d2d;">${esc(def.title)}</strong>
+          <div style="display:inline-flex;align-items:center;gap:6px;">
+            <span class="help-text" style="font-size:10.5px;">Samlet Δ:</span>
+            ${diffBadge}
+          </div>
+        </div>
+        ${svgSingleMetricTrendChart(pts, {
+          color: def.color,
+          decimals: def.decimals,
+          unitSuffix: def.unitSuffix,
+          chartType,
+          width: 460,
+          height: 185
+        })}
+      </div>`;
+  }).filter(Boolean).join("");
+
+  if (!cardsHtml) return "";
+
+  return `
+    <div class="card mt-16">
+      <div class="card-header" style="flex-wrap:wrap;gap:10px;">
+        <div>
+          <h2>Udvikling pr. nøgletal — ${esc(athlete?.profile?.name || "Udøver")}</h2>
+          <p class="card-sub">Én dedikeret graf pr. nøgletal på tværs af de valgte tests (sorteret kronologisk fra ældste til nyeste).</p>
+        </div>
+        <div class="cmp-pills-group no-print" role="group" aria-label="Vælg graftype for nøgletal">
+          <button type="button" class="cmp-layer-chip cmp-mchart-type-btn ${chartType === "line" ? "active" : ""}" data-mchart="line">📈 Linjediagram</button>
+          <button type="button" class="cmp-layer-chip cmp-mchart-type-btn ${chartType === "bar" ? "active" : ""}" data-mchart="bar">📊 Søjlediagram</button>
+        </div>
+      </div>
+      <div class="card-body">
+        <div class="cmp-metric-charts-grid">
+          ${cardsHtml}
+        </div>
+      </div>
+    </div>`;
 }
 
 function esc(s) {

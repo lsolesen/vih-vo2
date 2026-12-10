@@ -1012,35 +1012,324 @@ export function svgInnocorTimeline(innocor, steps = [], maxData = null, options 
     </svg>`;
 }
 
-export function svgCyclingPowerProfileChart(powerProfile, weightKg = 75, { width = 580, height = 225 } = {}) {
-  if (!powerProfile) return `<p class="help-text">Indtast tærskler, 5-min All-Out og/eller Peak Power for at se effektpyramiden.</p>`;
+export function svgCyclingPowerProfileChart(powerProfile, weightKg = 75, { width = 520, height = 215 } = {}) {
+  if (!powerProfile) return `<p class="help-text">Indtast tærskler, 5-min All-Out og/eller Peak Power for at se effektprofilen.</p>`;
+  const durSec = powerProfile.bestDurationSec || 6;
+  const sprintWatt = powerProfile.bestAvgSprintWatt || powerProfile.bestPeakWatt || null;
+  const sprintWkg = powerProfile.bestAvgSprintWkg || powerProfile.bestPeakWkg || (sprintWatt && weightKg > 0 ? sprintWatt / weightKg : null);
+  const sprintLabel = powerProfile.bestAvgSprintWatt ? `${durSec}s Sprint (gns.)` : "Peak Power (Sprint)";
+  const spTier = powerProfile.cogganProfile?.sprint?.tierLabel;
+  const sprintSub = powerProfile.bestAvgSprintWatt && powerProfile.bestPeakWatt && Math.round(powerProfile.bestPeakWatt) !== Math.round(powerProfile.bestAvgSprintWatt)
+    ? `Peak ${Math.round(powerProfile.bestPeakWatt)} W${spTier ? ` · ${spTier}` : ""}`
+    : (spTier ? `Sprint · ${spTier}` : "Neuromuskulær max");
+
   const bars = [
     { label: "LT1 (Aerob base)", sub: "Udholdenhed", watt: powerProfile.lt1Watt, wkg: powerProfile.lt1Wkg, color: "#0284c7" },
-    { label: "LT2 (~FTP / Tærskel)", sub: "60 min kapacitet", watt: powerProfile.lt2Watt, wkg: powerProfile.lt2Wkg, color: "#059669" },
-    { label: "5 min All-Out (MAP)", sub: "VO2max-effekt", watt: powerProfile.map5MinWatt, wkg: powerProfile.map5MinWkg, color: "#d97706" },
-    { label: "Peak Power (Sprint)", sub: "Neuromuskulær max", watt: powerProfile.bestPeakWatt, wkg: powerProfile.bestPeakWkg, color: "#7c3aed" }
+    { label: "LT2 (~FTP)", sub: powerProfile.cogganProfile?.ftp ? `40–60 min · ${powerProfile.cogganProfile.ftp.tierLabel}` : "40–60 min kapacitet", watt: powerProfile.lt2Watt, wkg: powerProfile.lt2Wkg, color: "#059669" },
+    { label: "5 min All-Out", sub: powerProfile.cogganProfile?.map5 ? `MAP · ${powerProfile.cogganProfile.map5.tierLabel}` : "VO2max-effekt (MAP)", watt: powerProfile.map5MinWatt, wkg: powerProfile.map5MinWkg, color: "#d97706" },
+    { label: sprintLabel, sub: sprintSub, watt: sprintWatt, wkg: sprintWkg, color: "#7c3aed" }
   ].filter((b) => typeof b.watt === "number" && b.watt > 0);
+
   if (!bars.length) return `<p class="help-text">Indtast watt-værdier på submax, 5-min All-Out eller Peak Power for at vise effektprofilen.</p>`;
 
-  const maxW = Math.max(400, ...bars.map((b) => b.watt)) * 1.18;
-  const padL = 152, padR = 115, padT = 16, padB = 16;
-  const pw = width - padL - padR;
-  const rowH = Math.min(46, (height - padT - padB) / Math.max(1, bars.length));
+  const hasWkg = bars.some((b) => typeof b.wkg === "number" && b.wkg > 0) || weightKg > 0;
+  const maxW = Math.max(400, ...bars.map((b) => b.watt)) * 1.10;
+
+  const summaryParts = [];
+  if (typeof powerProfile.lt2PctOfMap === "number") {
+    summaryParts.push(`LT2 = ${Math.round(powerProfile.lt2PctOfMap)}% af 5m MAP`);
+  }
+  if (powerProfile.lt1Watt && powerProfile.lt2Watt) {
+    summaryParts.push(`LT1/LT2 = ${Math.round((powerProfile.lt1Watt / powerProfile.lt2Watt) * 100)}%`);
+  }
+  if (typeof powerProfile.aprWatt === "number" && powerProfile.aprWatt > 0) {
+    const aprWkgTxt = typeof powerProfile.aprWkg === "number" ? ` (+${powerProfile.aprWkg.toFixed(2)} W/kg)` : "";
+    summaryParts.push(`APR: +${Math.round(powerProfile.aprWatt)} W${aprWkgTxt}`);
+  }
+  const hasFooter = summaryParts.length > 0;
+
+  // Grey background tracks extend ALL THE WAY to the right margin (`padR = 8`)!
+  const padL = 128, padR = 8, padT = 8, padB = hasFooter ? 30 : 8;
+  const pw = Math.max(160, width - padL - padR);
+  const availH = height - padT - padB;
+  const rowH = availH / Math.max(1, bars.length);
 
   const rowsSvg = bars.map((b, i) => {
-    const y = padT + i * rowH;
-    const barH = Math.max(20, rowH - 12);
-    const bw = Math.max(8, (b.watt / maxW) * pw);
-    const wkgTxt = b.wkg ? ` (${b.wkg.toFixed(2)} W/kg)` : (weightKg > 0 ? ` (${(b.watt / weightKg).toFixed(2)} W/kg)` : "");
+    const y = padT + i * rowH + 3;
+    const barH = Math.max(20, Math.min(28, rowH - 10));
+    const bw = Math.max(12, Math.min(pw, (b.watt / maxW) * pw));
+    const wkgNum = typeof b.wkg === "number" && b.wkg > 0 ? b.wkg : (weightKg > 0 ? b.watt / weightKg : null);
+    const valTxt = hasWkg && wkgNum
+      ? `${wkgNum.toFixed(2)} W/kg · ${Math.round(b.watt)} W`
+      : `${Math.round(b.watt)} W`;
+    const textOverBar = bw > pw - 118;
+    const valColor = textOverBar ? "#ffffff" : "#334155";
     return `
       <g>
-        <text x="${padL - 10}" y="${(y + barH / 2 + 1).toFixed(1)}" text-anchor="end" font-size="11" font-weight="800" fill="#0f1d2d">${b.label}</text>
-        <text x="${padL - 10}" y="${(y + barH / 2 + 12).toFixed(1)}" text-anchor="end" font-size="9" fill="#64748b">${b.sub}</text>
-        <rect x="${padL}" y="${y.toFixed(1)}" width="${pw}" height="${barH.toFixed(1)}" rx="6" fill="#f1f5f9" />
+        <text x="${padL - 8}" y="${(y + barH / 2 - 1).toFixed(1)}" text-anchor="end" font-size="10.5" font-weight="700" fill="#0f1d2d">${esc(b.label)}</text>
+        <text x="${padL - 8}" y="${(y + barH / 2 + 9.5).toFixed(1)}" text-anchor="end" font-size="8.6" fill="#64748b">${esc(b.sub)}</text>
+        <rect x="${padL}" y="${y.toFixed(1)}" width="${pw.toFixed(1)}" height="${barH.toFixed(1)}" rx="6" fill="#f1f5f9" stroke="#e2e8f0" stroke-width="0.8" />
         <rect x="${padL}" y="${y.toFixed(1)}" width="${bw.toFixed(1)}" height="${barH.toFixed(1)}" rx="6" fill="${b.color}" />
-        <text x="${(padL + bw + 8).toFixed(1)}" y="${(y + barH / 2 + 4).toFixed(1)}" font-size="11.5" font-weight="800" fill="#0f1d2d">${Math.round(b.watt)} W<tspan font-size="10" font-weight="600" fill="#475569">${wkgTxt}</tspan></text>
+        <text x="${(padL + pw - 9).toFixed(1)}" y="${(y + barH / 2 + 3.8).toFixed(1)}" text-anchor="end" font-size="10.5" font-weight="600" fill="${valColor}">${valTxt}</text>
       </g>`;
   }).join("");
 
-  return `<svg viewBox="0 0 ${width} ${height}" class="svg-chart" role="img" aria-label="Cykel Effektprofil">${rowsSvg}</svg>`;
+  const footerSvg = hasFooter
+    ? `
+      <rect x="6" y="${(height - 23).toFixed(1)}" width="${(width - 12).toFixed(1)}" height="19" rx="5" fill="#f8fafc" stroke="#e2e8f0" stroke-width="0.9" />
+      <text x="${(width / 2).toFixed(1)}" y="${(height - 10.2).toFixed(1)}" text-anchor="middle" font-size="9.8" font-weight="600" fill="#475569">${esc(summaryParts.join("  ·  "))}</text>`
+    : "";
+
+  return `<svg viewBox="0 0 ${width} ${height}" class="svg-chart" role="img" aria-label="Cykel effektprofil i W/kg og Watt">${rowsSvg}${footerSvg}</svg>`;
 }
+
+export function buildCogganBenchmarkCardHtml(powerProfile, { compact = false } = {}) {
+  const cp = powerProfile?.cogganProfile;
+  if (!cp || (!cp.sprint && !cp.map5 && !cp.ftp)) return "";
+
+  const rows = [
+    { key: "sprint", label: `${powerProfile.bestDurationSec || 6}s Sprint`, data: cp.sprint, accent: "#7c3aed" },
+    { key: "map5",   label: "5 min All-Out (MAP)", data: cp.map5, accent: "#d97706" },
+    { key: "ftp",    label: "LT2 (~FTP)", data: cp.ftp, accent: "#059669" }
+  ].filter((r) => r.data);
+
+  if (!rows.length) return "";
+
+  const tierLabels = cp.tierLabels || ["Motionist", "Klub", "Licens", "Konkurrence", "Elite / Top"];
+  const rowsHtml = rows.map((r) => {
+    const d = r.data;
+    const badgeCls = d.tierIdx >= 3 ? "badge-success" : d.tierIdx === 2 ? "badge-warning" : "badge-neutral";
+    const [c1, c2, c3, c4] = d.cuts;
+    const bands = [`<${c1}`, `${c1}–${c2}`, `${c2}–${c3}`, `${c3}–${c4}`, `>${c4}`];
+    return `
+      <div class="coggan-gauge-row ${compact ? "is-compact" : ""}">
+        <div class="flex-between" style="gap:6px;margin-bottom:3px;">
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+            <strong style="font-size:${compact ? "11.5px" : "12.5px"};color:#0f1d2d;">${esc(r.label)}</strong>
+            <span class="badge ${badgeCls}" style="font-size:10px;padding:1px 6px;">${esc(d.tierLabel)}</span>
+          </div>
+          <span class="mono" style="font-size:${compact ? "11px" : "12px"};font-weight:800;color:${r.accent};">
+            ${d.wkg.toFixed(2)} W/kg${d.watt ? ` <span style="font-weight:600;color:#64748b;">(${d.watt} W)</span>` : ""}
+          </span>
+        </div>
+        <div class="kond-gauge-wrap" style="margin:${compact ? "14px 0 4px" : "16px 0 5px"};" aria-hidden="true">
+          <div class="kond-gauge-pin" style="left:${d.pctPos}%;">
+            <span class="kond-gauge-pin-tag" style="background:${r.accent};">${d.wkg.toFixed(2)}</span>
+            <span class="kond-gauge-pin-stem" style="background:${r.accent};"></span>
+          </div>
+          <div class="kond-gauge-track">
+            <div class="kond-seg-1"></div>
+            <div class="kond-seg-2"></div>
+            <div class="kond-seg-3"></div>
+            <div class="kond-seg-4"></div>
+            <div class="kond-seg-5"></div>
+          </div>
+        </div>
+        ${!compact ? `
+          <div class="kond-band-strip">
+            ${tierLabels.map((lbl, i) => `
+              <div class="kond-band-cell ${i === d.tierIdx ? "is-hit" : ""}">
+                <div>${esc(lbl)}</div>
+                <div class="mono">${esc(bands[i])}</div>
+              </div>`).join("")}
+          </div>` : ""}
+      </div>`;
+  }).join("");
+
+  return `
+    <div class="coggan-profile-box ${compact ? "is-compact" : ""}">
+      <div class="flex-between mb-8" style="gap:8px;flex-wrap:wrap;">
+        <div>
+          <strong style="font-size:${compact ? "12px" : "13.5px"};color:#0f1d2d;">Coggan W/kg Niveau-sammenligning</strong>
+          <div class="help-text" style="font-size:10.8px;">${esc(cp.basisLabel)}${cp.isYouth ? " · tilpasset udviklingsalder" : ""}</div>
+        </div>
+        ${powerProfile.riderType ? `<span class="badge badge-primary" style="font-size:10.5px;">🚴 ${esc(powerProfile.riderTypeShort || powerProfile.riderType)}</span>` : ""}
+      </div>
+      <div style="display:flex;flex-direction:column;gap:${compact ? "8px" : "12px"};">
+        ${rowsHtml}
+      </div>
+      ${powerProfile.riderType && !compact ? `
+        <div class="coach-insight-box mt-12">
+          <strong>Ryttertype: ${esc(powerProfile.riderType)}</strong>
+          <div class="mt-4">${esc(powerProfile.riderAdvice || "")}</div>
+        </div>` : ""}
+    </div>`;
+}
+
+export function svgCogganProfileCompareChart(items, opts = {}) {
+  const width = opts.width || 500;
+  const height = opts.height || 235;
+  const validItems = (items || []).filter((it) => {
+    const cp = it.analysis?.powerProfile?.cogganProfile;
+    return cp && ((cp.sprint ? 1 : 0) + (cp.map5 ? 1 : 0) + (cp.ftp ? 1 : 0) >= 2);
+  });
+  if (validItems.length < 2) {
+    return `<div class="help-text" style="padding:20px 10px;text-align:center;">Mindst 2 cykeltests med W/kg (LT2, 5m All-Out og/eller Sprint) kræves for at sammenligne Coggan-profilen.</div>`;
+  }
+
+  const padL = 82, padR = 26, padT = 18, padB = 34;
+  const pw = width - padL - padR;
+  const ph = height - padT - padB;
+
+  const cols = [
+    { key: "sprint", label: "6s Sprint", x: padL + pw * 0.12 },
+    { key: "map5",   label: "5m All-Out (MAP)", x: padL + pw * 0.50 },
+    { key: "ftp",    label: "LT2 (~FTP)", x: padL + pw * 0.88 }
+  ];
+
+  // Y-axis: Coggan score 1.0 (Motionist) .. 5.6 (Elite/Top)
+  const yMin = 1.0, yMax = 5.6;
+  const yOf = (s) => padT + ph - ((Math.max(yMin, Math.min(yMax, s)) - yMin) / (yMax - yMin)) * ph;
+
+  const bands = [
+    { label: "Elite / Top",   from: 5.0, to: 5.6, fill: "#ecfdf5" },
+    { label: "Konkurrence",   from: 4.0, to: 5.0, fill: "#f0f9ff" },
+    { label: "Licens",        from: 3.0, to: 4.0, fill: "#fefce8" },
+    { label: "Klub",          from: 2.0, to: 3.0, fill: "#fff7ed" },
+    { label: "Motionist",     from: 1.0, to: 2.0, fill: "#fef2f2" }
+  ];
+
+  const bandsSvg = bands.map((b) => {
+    const yTop = yOf(b.to);
+    const yBot = yOf(b.from);
+    return `
+      <rect x="${padL}" y="${yTop.toFixed(1)}" width="${pw}" height="${Math.max(1, yBot - yTop).toFixed(1)}" fill="${b.fill}" />
+      <line x1="${padL}" y1="${yTop.toFixed(1)}" x2="${width - padR}" y2="${yTop.toFixed(1)}" stroke="#e2e8f0" stroke-dasharray="2 2" />
+      <text x="${padL - 7}" y="${((yTop + yBot) / 2 + 3.2).toFixed(1)}" text-anchor="end" font-size="9.2" font-weight="700" fill="#475569">${esc(b.label)}</text>`;
+  }).join("");
+
+  const guidesSvg = cols.map((c) => `
+    <line x1="${c.x.toFixed(1)}" y1="${padT}" x2="${c.x.toFixed(1)}" y2="${(padT + ph).toFixed(1)}" stroke="#cbd5e1" stroke-dasharray="3 3" />
+    <text x="${c.x.toFixed(1)}" y="${(padT + ph + 16).toFixed(1)}" text-anchor="middle" font-size="10.2" font-weight="800" fill="#0f1d2d">${esc(c.label)}</text>`
+  ).join("");
+
+  const ordered = [...validItems].sort((a, b) => Number(a.isCurrent) - Number(b.isCurrent));
+  const linesSvg = ordered.map((it) => {
+    const cp = it.analysis.powerProfile.cogganProfile;
+    const pts = cols
+      .map((c) => (cp[c.key] ? { x: c.x, y: yOf(cp[c.key].score), wkg: cp[c.key].wkg, tier: cp[c.key].tierLabel, colLabel: c.label } : null))
+      .filter(Boolean);
+    if (!pts.length) return "";
+    const sw = it.isCurrent ? 3.0 : 1.9;
+    const op = it.isCurrent ? 1.0 : 0.72;
+    const poly = pts.length >= 2
+      ? `<polyline fill="none" stroke="${it.color}" stroke-width="${sw}" stroke-opacity="${op}" stroke-linejoin="round" points="${pts.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" ")}" />`
+      : "";
+    const dots = pts.map((p) => `
+      <circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="${it.isCurrent ? 5.2 : 3.8}" fill="${it.color}" fill-opacity="${op}" stroke="#ffffff" stroke-width="1.4">
+        <title>${esc(it.test.label)} (${esc(it.test.date || "")}) · ${esc(p.colLabel)}: ${p.wkg.toFixed(2)} W/kg (${esc(p.tier)})</title>
+      </circle>
+      ${it.isCurrent ? `<text x="${p.x.toFixed(1)}" y="${(p.y - 8).toFixed(1)}" text-anchor="middle" font-size="9.5" font-weight="800" fill="${it.color}">${p.wkg.toFixed(2)}</text>` : ""}`
+    ).join("");
+    return poly + dots;
+  }).join("");
+
+  return `
+    <svg viewBox="0 0 ${width} ${height}" class="svg-chart" role="img" aria-label="Coggan W/kg effektprofil sammenligning">
+      ${bandsSvg}
+      ${guidesSvg}
+      <rect x="${padL}" y="${padT}" width="${pw}" height="${ph}" fill="none" stroke="#94a3b8" stroke-width="1" />
+      ${linesSvg}
+      <text x="${(padL + pw / 2).toFixed(1)}" y="${height - 4}" text-anchor="middle" font-size="8.8" fill="#64748b">Fald mod højre = Sprinter/Puncheur · Flad = Allround · Stigning mod højre = Diesel/Klatrer</text>
+    </svg>`;
+}
+
+export function svgRiderProfileShiftChart(items, opts = {}) {
+  const width = opts.width || 500;
+  const height = opts.height || 235;
+  const pts = (items || [])
+    .map((it, idx) => {
+      const pp = it.analysis?.powerProfile;
+      const xVal = typeof pp?.lt2PctOfMap === "number" ? pp.lt2PctOfMap : null;
+      const yVal = typeof pp?.sprintToLt2Ratio === "number" ? pp.sprintToLt2Ratio : (typeof pp?.peakToLt2Ratio === "number" ? pp.peakToLt2Ratio : null);
+      if (xVal === null || yVal === null) return null;
+      return {
+        ...it,
+        orderIdx: idx,
+        xVal,
+        yVal,
+        tag: String(it.test?.label || "").replace(/\s*[–-]\s*(Cykel|Løb).*$/i, "").replace(/^Test\s*/i, "").trim() || `#${idx + 1}`
+      };
+    })
+    .filter(Boolean);
+
+  if (pts.length < 2) {
+    return `<div class="help-text" style="padding:20px 10px;text-align:center;">Mindst 2 cykeltests med både LT2, 5 min All-Out og Sprint kræves for at tegne rytterprofil-rejsen.</div>`;
+  }
+
+  const padL = 50, padR = 18, padT = 18, padB = 38;
+  const pw = width - padL - padR;
+  const ph = height - padT - padB;
+
+  const xMin = Math.min(68, Math.floor(Math.min(...pts.map((p) => p.xVal)) - 3));
+  const xMax = Math.max(92, Math.ceil(Math.max(...pts.map((p) => p.xVal)) + 3));
+  const yMin = Math.min(2.0, +(Math.min(...pts.map((p) => p.yVal)) - 0.3).toFixed(1));
+  const yMax = Math.max(4.4, +(Math.max(...pts.map((p) => p.yVal)) + 0.4).toFixed(1));
+
+  const xOf = (v) => padL + ((v - xMin) / Math.max(1, xMax - xMin)) * pw;
+  const yOf = (v) => padT + ph - ((v - yMin) / Math.max(0.2, yMax - yMin)) * ph;
+
+  // Background rider-profile zones:
+  // Diesel / Enkeltstart: LT2 >= 84% & Sprint/LT2 < 3.2
+  // Puncheur / Sprinter: Sprint/LT2 >= 3.6 OR LT2 <= 77%
+  const x77 = Math.max(padL, Math.min(padL + pw, xOf(77)));
+  const x84 = Math.max(padL, Math.min(padL + pw, xOf(84)));
+  const y32 = Math.max(padT, Math.min(padT + ph, yOf(3.2)));
+  const y36 = Math.max(padT, Math.min(padT + ph, yOf(3.6)));
+
+  const zonesSvg = `
+    <rect x="${padL}" y="${padT}" width="${pw}" height="${ph}" fill="#f0fdf4" />
+    <rect x="${padL}" y="${padT}" width="${pw}" height="${Math.max(0, y36 - padT).toFixed(1)}" fill="#faf5ff" />
+    <rect x="${padL}" y="${padT}" width="${Math.max(0, x77 - padL).toFixed(1)}" height="${ph}" fill="#faf5ff" fill-opacity="0.7" />
+    <rect x="${x84.toFixed(1)}" y="${y32.toFixed(1)}" width="${Math.max(0, padL + pw - x84).toFixed(1)}" height="${Math.max(0, padT + ph - y32).toFixed(1)}" fill="#eff6ff" />
+    <line x1="${x77.toFixed(1)}" y1="${padT}" x2="${x77.toFixed(1)}" y2="${padT + ph}" stroke="#d8b4fe" stroke-dasharray="3 3" />
+    <line x1="${x84.toFixed(1)}" y1="${y32.toFixed(1)}" x2="${x84.toFixed(1)}" y2="${padT + ph}" stroke="#93c5fd" stroke-dasharray="3 3" />
+    <line x1="${padL}" y1="${y36.toFixed(1)}" x2="${padL + pw}" y2="${y36.toFixed(1)}" stroke="#d8b4fe" stroke-dasharray="3 3" />
+    <line x1="${x84.toFixed(1)}" y1="${y32.toFixed(1)}" x2="${padL + pw}" y2="${y32.toFixed(1)}" stroke="#93c5fd" stroke-dasharray="3 3" />
+    <text x="${(padL + 8).toFixed(1)}" y="${(padT + 14).toFixed(1)}" font-size="9.5" font-weight="800" fill="#7c3aed">⚡ Puncheur / Sprinter</text>
+    <text x="${((x77 + x84) / 2).toFixed(1)}" y="${(y36 + 15).toFixed(1)}" text-anchor="middle" font-size="9.5" font-weight="800" fill="#15803d">⚖️ Allround</text>
+    <text x="${(padL + pw - 8).toFixed(1)}" y="${(padT + ph - 8).toFixed(1)}" text-anchor="end" font-size="9.5" font-weight="800" fill="#0369a1">🚂 Diesel / Enkeltstart</text>
+  `;
+
+  // Chronological trajectory arrows
+  let pathSvg = "";
+  for (let i = 0; i < pts.length - 1; i++) {
+    const a = pts[i], b = pts[i + 1];
+    pathSvg += `<line x1="${xOf(a.xVal).toFixed(1)}" y1="${yOf(a.yVal).toFixed(1)}" x2="${xOf(b.xVal).toFixed(1)}" y2="${yOf(b.yVal).toFixed(1)}" stroke="#475569" stroke-width="1.8" stroke-dasharray="4 3" marker-end="url(#rpShiftArrow)" />`;
+  }
+
+  const dotsSvg = pts.map((p, idx) => {
+    const cx = xOf(p.xVal);
+    const cy = yOf(p.yVal);
+    const isLatest = idx === pts.length - 1;
+    return `
+      <g>
+        <circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${p.isCurrent || isLatest ? 7.2 : 5.6}" fill="${p.color}" stroke="#ffffff" stroke-width="1.8">
+          <title>${esc(p.test.label)} (${esc(p.test.date || "")}) · LT2 = ${p.xVal.toFixed(0)}% MAP · Sprint/LT2 = ${p.yVal.toFixed(2)}× · ${esc(p.analysis.powerProfile.riderType || "")}</title>
+        </circle>
+        <text x="${cx.toFixed(1)}" y="${(cy - 10).toFixed(1)}" text-anchor="middle" font-size="9.5" font-weight="800" fill="#0f1d2d">${esc(p.tag)}</text>
+      </g>`;
+  }).join("");
+
+  const xTicks = [70, 75, 80, 85, 90].filter((v) => v >= xMin && v <= xMax);
+  const yTicks = [2.0, 2.5, 3.0, 3.5, 4.0, 4.5].filter((v) => v >= yMin && v <= yMax);
+
+  return `
+    <svg viewBox="0 0 ${width} ${height}" class="svg-chart" role="img" aria-label="Rytterprofil-rejse mellem tests">
+      <defs>
+        <marker id="rpShiftArrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#475569" />
+        </marker>
+      </defs>
+      ${zonesSvg}
+      <rect x="${padL}" y="${padT}" width="${pw}" height="${ph}" fill="none" stroke="#94a3b8" stroke-width="1" />
+      ${xTicks.map((t) => `<text x="${xOf(t).toFixed(1)}" y="${(padT + ph + 13).toFixed(1)}" text-anchor="middle" font-size="9" fill="#64748b">${t}%</text>`).join("")}
+      ${yTicks.map((t) => `<text x="${(padL - 6).toFixed(1)}" y="${(yOf(t) + 3.2).toFixed(1)}" text-anchor="end" font-size="9" fill="#64748b">${t.toFixed(1)}×</text>`).join("")}
+      ${pathSvg}
+      ${dotsSvg}
+      <text x="${(padL + pw / 2).toFixed(1)}" y="${height - 4}" text-anchor="middle" font-size="9.5" font-weight="700" fill="#475569">Tærskeludnyttelse (LT2 % af 5 min All-Out)</text>
+      <text x="13" y="${(padT + ph / 2).toFixed(1)}" text-anchor="middle" font-size="9.2" font-weight="700" fill="#475569" transform="rotate(-90 13 ${(padT + ph / 2).toFixed(1)})">Sprint / LT2</text>
+    </svg>`;
+}
+
+function esc(s) { return String(s || "").replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;"); }

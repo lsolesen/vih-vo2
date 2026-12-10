@@ -253,38 +253,84 @@ export function renderOverviewReportPage({ athlete, test, logoSrc = "", logoFall
     return `<span style="font-size:10px;color:#475569;font-weight:600;white-space:nowrap;">(${sign}${diff.toFixed(dec)}${suffix})</span>`;
   };
 
-  const peakPowerSummary = !isRunning && (
-    (Array.isArray(test.peakPowerAttempts) && test.peakPowerAttempts.some((a) => a.maxWatt)) ||
-    (isCombined && analysis.allOut5MinWatt)
-  )
-    ? `
-      <div style="margin-top:8px;">
-        <div class="rep-section-bar" style="margin-top:0;">${isCombined ? "5 min All-Out &amp; Peak Power" : "Peak Watt (uden maske)"}</div>
-        <table class="rep-kv-table">
-          ${isCombined && analysis.allOut5MinWatt ? `
-            <tr style="background:#fffbeb;">
-              <td><strong>5 min All-Out (MAP)</strong></td>
-              <td><strong>${Math.round(analysis.allOut5MinWatt)} W</strong> (${analysis.weightKg ? (analysis.allOut5MinWatt / analysis.weightKg).toFixed(2) + " W/kg" : "–"})${analysis.allOut5MinSummary?.avgCadence ? ` · ${Math.round(analysis.allOut5MinSummary.avgCadence)} RPM` : ""}</td>
-            </tr>` : ""}
-          ${(test.peakPowerAttempts || []).filter((a) => a.maxWatt || a.avgWatt).map((a, i) => {
-            const durS = a.durationSec || 6;
-            const avgTxt = a.avgWatt ? `<strong>${durS}s gns: ${Math.round(a.avgWatt)} W</strong>${analysis.weightKg ? ` (${(a.avgWatt / analysis.weightKg).toFixed(2)} W/kg)` : ""}` : "";
-            const pkTxt = a.maxWatt ? `Peak: <strong>${Math.round(a.maxWatt)} W</strong>${analysis.weightKg && !a.avgWatt ? ` (${(a.maxWatt / analysis.weightKg).toFixed(2)} W/kg)` : ""}` : "";
-            const rpmTxt = a.avgRpm ? `${Math.round(a.avgRpm)}/${a.maxRpm ? Math.round(a.maxRpm) : "–"} RPM` : (a.maxRpm ? `${Math.round(a.maxRpm)} RPM` : "");
-            return `
-            <tr>
-              <td><strong>Sprint #${i + 1}</strong></td>
-              <td>${[avgTxt, pkTxt, rpmTxt].filter(Boolean).join(" · ")}</td>
-            </tr>`;
-          }).join("")}
-          ${analysis.powerProfile?.aprWatt ? `
-            <tr>
-              <td>Anaerob Reserve (APR)</td>
-              <td>+${Math.round(analysis.powerProfile.aprWatt)} W over 5-min All-Out</td>
-            </tr>` : ""}
-        </table>
-      </div>`
+  const bestSprintAtt = (() => {
+    const valid = (test.peakPowerAttempts || []).filter((a) => a && (Number(a.avgWatt) > 0 || Number(a.maxWatt) > 0));
+    if (!valid.length) return null;
+    return [...valid].sort((a, b) => (Number(b.avgWatt) || Number(b.maxWatt) || 0) - (Number(a.avgWatt) || Number(a.maxWatt) || 0))[0];
+  })();
+
+  const refBestSprintAtt = (() => {
+    if (!refTest) return null;
+    const valid = (refTest.peakPowerAttempts || []).filter((a) => a && (Number(a.avgWatt) > 0 || Number(a.maxWatt) > 0));
+    if (!valid.length) return null;
+    return [...valid].sort((a, b) => (Number(b.avgWatt) || Number(b.maxWatt) || 0) - (Number(a.avgWatt) || Number(a.maxWatt) || 0))[0];
+  })();
+
+  const hasRefPowerCols = Boolean(refAn && (refAn.allOut5MinWatt || refBestSprintAtt));
+  const peakPowerSummary = !isRunning && (Boolean(bestSprintAtt) || (isCombined && analysis.allOut5MinWatt))
+    ? (() => {
+        const wKgCur = analysis.weightKg > 0 ? analysis.weightKg : null;
+        const wKgRef = refAn?.weightKg > 0 ? refAn.weightKg : null;
+        const durS = bestSprintAtt?.durationSec || 6;
+        const hasDistinctPeak = Boolean(
+          bestSprintAtt?.maxWatt &&
+          bestSprintAtt?.avgWatt &&
+          Math.round(bestSprintAtt.maxWatt) !== Math.round(bestSprintAtt.avgWatt)
+        );
+        const fmtWkg = (w, kg) => (typeof w === "number" && w > 0 && kg ? (w / kg).toFixed(2) : "–");
+
+        return `
+          <div style="margin-top:8px;">
+            <div class="rep-section-bar" style="margin-top:0;">${isCombined ? "5 min All-Out &amp; Bedste Sprint" : "Bedste Peak Sprint (uden maske)"}</div>
+            <table class="rep-kv-table">
+              <thead>
+                <tr>
+                  <th>Effektprofil</th>
+                  <th>Watt</th>
+                  <th>W/kg</th>
+                  <th>RPM</th>
+                  ${hasRefPowerCols ? `<th class="unit-nowrap">${esc(refTest?.date || refTest?.label || "Sml.")}</th>` : ""}
+                </tr>
+              </thead>
+              <tbody>
+                ${isCombined && analysis.allOut5MinWatt ? `
+                  <tr style="background:#fffbeb;">
+                    <td><strong>5 min All-Out</strong></td>
+                    <td class="unit-nowrap"><strong>${Math.round(analysis.allOut5MinWatt)} W</strong></td>
+                    <td class="unit-nowrap"><strong>${fmtWkg(analysis.allOut5MinWatt, wKgCur)}</strong></td>
+                    <td class="unit-nowrap">${analysis.allOut5MinSummary?.avgCadence ? Math.round(analysis.allOut5MinSummary.avgCadence) : "–"}</td>
+                    ${hasRefPowerCols ? `<td class="unit-nowrap" style="font-size:10px;color:#475569;">${refAn?.allOut5MinWatt ? `${Math.round(refAn.allOut5MinWatt)} W (${fmtWkg(refAn.allOut5MinWatt, wKgRef)})` : "–"}</td>` : ""}
+                  </tr>` : ""}
+                ${bestSprintAtt?.avgWatt ? `
+                  <tr>
+                    <td><strong>Bedste sprint (${durS}s)</strong></td>
+                    <td class="unit-nowrap"><strong>${Math.round(bestSprintAtt.avgWatt)} W</strong></td>
+                    <td class="unit-nowrap"><strong>${fmtWkg(bestSprintAtt.avgWatt, wKgCur)}</strong></td>
+                    <td class="unit-nowrap">${bestSprintAtt.avgRpm ? Math.round(bestSprintAtt.avgRpm) : (bestSprintAtt.maxRpm ? Math.round(bestSprintAtt.maxRpm) : "–")}</td>
+                    ${hasRefPowerCols ? `<td class="unit-nowrap" style="font-size:10px;color:#475569;">${refBestSprintAtt?.avgWatt ? `${Math.round(refBestSprintAtt.avgWatt)} W (${fmtWkg(refBestSprintAtt.avgWatt, wKgRef)})` : "–"}</td>` : ""}
+                  </tr>` : ""}
+                ${(hasDistinctPeak || (bestSprintAtt?.maxWatt && !bestSprintAtt?.avgWatt)) ? `
+                  <tr>
+                    <td><strong>Peak (${(bestSprintAtt.srmBurst?.dt || test.srmPeakSummary?.sampleIntervalSec || 0.5) >= 1 ? `${bestSprintAtt.srmBurst?.dt || test.srmPeakSummary?.sampleIntervalSec}s` : "0,5s"})</strong></td>
+                    <td class="unit-nowrap"><strong>${Math.round(bestSprintAtt.maxWatt)} W</strong></td>
+                    <td class="unit-nowrap">${fmtWkg(bestSprintAtt.maxWatt, wKgCur)}</td>
+                    <td class="unit-nowrap">${bestSprintAtt.maxRpm ? Math.round(bestSprintAtt.maxRpm) : "–"}</td>
+                    ${hasRefPowerCols ? `<td class="unit-nowrap" style="font-size:10px;color:#475569;">${refBestSprintAtt?.maxWatt ? `${Math.round(refBestSprintAtt.maxWatt)} W` : "–"}</td>` : ""}
+                  </tr>` : ""}
+                ${analysis.powerProfile?.aprWatt ? `
+                  <tr>
+                    <td>Anaerob reserve</td>
+                    <td class="unit-nowrap">+${Math.round(analysis.powerProfile.aprWatt)} W</td>
+                    <td class="unit-nowrap">${analysis.powerProfile.aprWkg ? `+${analysis.powerProfile.aprWkg.toFixed(2)}` : "–"}</td>
+                    <td>–</td>
+                    ${hasRefPowerCols ? `<td class="unit-nowrap" style="font-size:10px;color:#475569;">${refAn?.powerProfile?.aprWatt ? `+${Math.round(refAn.powerProfile.aprWatt)} W` : "–"}</td>` : ""}
+                  </tr>` : ""}
+              </tbody>
+            </table>
+          </div>`;
+      })()
     : "";
+
 
   const colDateLbl = refTest?.date || refTest?.label || "Sml.";
   const hwText = `${test.sessionMetrics?.heightCm ?? "–"} cm<span class="rep-hw-sep">·</span>${test.sessionMetrics?.weightKg ?? "–"} kg`;
@@ -434,7 +480,7 @@ export function renderOverviewReportPage({ athlete, test, logoSrc = "", logoFall
           </div>` : ""}`
       : "";
 
-    const econLbl = isRunning ? "Gns. løbeøkonomi" : "Gns. effektivitet";
+    const econLbl = isRunning ? "Gennemsnitlig løbeøkonomi" : "Gennemsnitlig effektivitet";
     const econValTxt = analysis.meanEconomy
       ? (isRunning ? `${Math.round(analysis.meanEconomy)} ml/kg/km` : `${analysis.meanEconomy.toFixed(1)} % GE`)
       : "–";
@@ -458,47 +504,84 @@ export function renderOverviewReportPage({ athlete, test, logoSrc = "", logoFall
         <tbody>
           <tr>
             <td><strong>LT1</strong></td>
-            <td class="unit-nowrap"><strong>${analysis.lt1?.intensity ? analysis.lt1.intensity.toFixed(1) : "–"}</strong></td>
+            <td class="unit-nowrap"><strong>${analysis.lt1?.intensity ? analysis.lt1.intensity.toFixed(isRunning ? 1 : 0) : "–"}</strong></td>
             <td>${analysis.lt1?.hr ? Math.round(analysis.lt1.hr) : "–"}</td>
             <td>${analysis.lt1?.vo2 ? analysis.lt1.vo2.toFixed(1) : "–"}</td>
-            ${refAn ? `<td class="unit-nowrap" style="font-size:10.5px;color:#475569;">${refAn.lt1?.intensity ? `${refAn.lt1.intensity.toFixed(1)} ${unit}` : "–"}</td>` : ""}
+            ${refAn ? `<td class="unit-nowrap" style="font-size:10.5px;color:#475569;">${refAn.lt1?.intensity ? `${refAn.lt1.intensity.toFixed(isRunning ? 1 : 0)} ${unit}` : "–"}</td>` : ""}
           </tr>
           <tr>
             <td><strong>LT2</strong></td>
-            <td class="unit-nowrap"><strong>${analysis.lt2?.intensity ? analysis.lt2.intensity.toFixed(1) : "–"}</strong></td>
+            <td class="unit-nowrap"><strong>${analysis.lt2?.intensity ? analysis.lt2.intensity.toFixed(isRunning ? 1 : 0) : "–"}</strong></td>
             <td>${analysis.lt2?.hr ? Math.round(analysis.lt2.hr) : "–"}</td>
             <td>${analysis.lt2?.vo2 ? analysis.lt2.vo2.toFixed(1) : "–"}</td>
-            ${refAn ? `<td class="unit-nowrap" style="font-size:10.5px;color:#475569;">${refAn.lt2?.intensity ? `${refAn.lt2.intensity.toFixed(1)} ${unit}` : "–"}</td>` : ""}
+            ${refAn ? `<td class="unit-nowrap" style="font-size:10.5px;color:#475569;">${refAn.lt2?.intensity ? `${refAn.lt2.intensity.toFixed(isRunning ? 1 : 0)} ${unit}` : "–"}</td>` : ""}
           </tr>
           ${!isSubmaxCutoff ? `
           <tr>
             <td><strong>Max</strong></td>
-            <td class="unit-nowrap">${analysis.peakIntensity ? analysis.peakIntensity.toFixed(1) : "–"}</td>
+            <td class="unit-nowrap">${analysis.peakIntensity ? analysis.peakIntensity.toFixed(isRunning ? 1 : 0) : "–"}</td>
             <td><strong>${Math.round(analysis.maxHr)}</strong></td>
             <td>${analysis.vo2MaxLmin ? analysis.vo2MaxLmin.toFixed(1) : "–"}</td>
-            ${refAn ? `<td class="unit-nowrap" style="font-size:10.5px;color:#475569;">${refAn.peakIntensity ? `${refAn.peakIntensity.toFixed(1)} ${unit}` : "–"}</td>` : ""}
-          </tr>
-          <tr>
-            <td>% af max v. LT1</td>
-            <td>–</td>
-            <td>${lt1PctHr}</td>
-            <td>${lt1PctVo2}</td>
-            ${refAn ? `<td>–</td>` : ""}
-          </tr>
-          <tr>
-            <td>% af max v. LT2</td>
-            <td>–</td>
-            <td>${lt2PctHr}</td>
-            <td>${lt2PctVo2}</td>
-            ${refAn ? `<td>–</td>` : ""}
+            ${refAn ? `<td class="unit-nowrap" style="font-size:10.5px;color:#475569;">${refAn.peakIntensity ? `${refAn.peakIntensity.toFixed(isRunning ? 1 : 0)} ${unit}` : "–"}</td>` : ""}
           </tr>` : ""}
           <tr>
-            <td><strong>${esc(econLbl)}</strong></td>
-            <td colspan="${refAn ? "3" : "3"}" class="unit-nowrap"><strong>${esc(econValTxt)}</strong></td>
+            <td colspan="2" class="unit-nowrap"><strong>${esc(econLbl)}</strong></td>
+            <td colspan="2" class="unit-nowrap" style="text-align:right;"><strong>${esc(econValTxt)}</strong></td>
             ${refAn ? `<td class="unit-nowrap" style="font-size:10.5px;color:#475569;">${refEconTxt ? `${esc(refEconTxt)} ${isRunning ? "ml/kg/km" : "% GE"}` : "–"}</td>` : ""}
           </tr>
         </tbody>
       </table>
+      ${!isSubmaxCutoff ? (() => {
+        const showMapPctCol = Boolean(!isRunning && isCombined && analysis.allOut5MinWatt);
+        const lt1PctMap = showMapPctCol && analysis.lt1?.intensity ? `${Math.round((analysis.lt1.intensity / analysis.allOut5MinWatt) * 100)}%` : "–";
+        const lt2PctMap = showMapPctCol && analysis.lt2?.intensity ? `${Math.round((analysis.lt2.intensity / analysis.allOut5MinWatt) * 100)}%` : "–";
+
+        const refLt1Hr = refAn?.lt1?.hr && refAn?.maxHr ? `${Math.round((refAn.lt1.hr / refAn.maxHr) * 100)}%` : null;
+        const refLt1Vo2 = refAn?.lt1?.vo2 && refAn?.vo2MaxLmin ? `${Math.round((refAn.lt1.vo2 / refAn.vo2MaxLmin) * 100)}%` : null;
+        const refLt1Map = showMapPctCol && refAn?.lt1?.intensity && refAn?.allOut5MinWatt ? `${Math.round((refAn.lt1.intensity / refAn.allOut5MinWatt) * 100)}%` : null;
+
+        const refLt2Hr = refAn?.lt2?.hr && refAn?.maxHr ? `${Math.round((refAn.lt2.hr / refAn.maxHr) * 100)}%` : null;
+        const refLt2Vo2 = refAn?.lt2?.vo2 && refAn?.vo2MaxLmin ? `${Math.round((refAn.lt2.vo2 / refAn.vo2MaxLmin) * 100)}%` : null;
+        const refLt2Map = showMapPctCol && refAn?.lt2?.intensity && refAn?.allOut5MinWatt ? `${Math.round((refAn.lt2.intensity / refAn.allOut5MinWatt) * 100)}%` : null;
+
+        const fmtRefFrac = (rHr, rVo2, rMap) => {
+          const parts = [rHr || "–", rVo2 || "–"];
+          if (showMapPctCol) parts.push(rMap || "–");
+          return parts.every((x) => x === "–") ? "–" : parts.join(" / ");
+        };
+
+        return `
+          <div style="margin-top:8px;">
+            <div class="rep-section-bar" style="margin-top:0;">Fraktionel udnyttelse (% af max)</div>
+            <table class="rep-kv-table">
+              <thead>
+                <tr>
+                  <th>Tærskel</th>
+                  <th>% Puls</th>
+                  <th>% VO2</th>
+                  ${showMapPctCol ? `<th>% 5m MAP</th>` : ""}
+                  ${refAn ? `<th class="unit-nowrap">${esc(colDateLbl)}</th>` : ""}
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><strong>LT1</strong></td>
+                  <td>${lt1PctHr}</td>
+                  <td>${lt1PctVo2}</td>
+                  ${showMapPctCol ? `<td>${lt1PctMap}</td>` : ""}
+                  ${refAn ? `<td class="unit-nowrap" style="font-size:10px;color:#475569;">${fmtRefFrac(refLt1Hr, refLt1Vo2, refLt1Map)}</td>` : ""}
+                </tr>
+                <tr>
+                  <td><strong>LT2</strong></td>
+                  <td><strong>${lt2PctHr}</strong></td>
+                  <td><strong>${lt2PctVo2}</strong></td>
+                  ${showMapPctCol ? `<td><strong>${lt2PctMap}</strong></td>` : ""}
+                  ${refAn ? `<td class="unit-nowrap" style="font-size:10px;color:#475569;">${fmtRefFrac(refLt2Hr, refLt2Vo2, refLt2Map)}</td>` : ""}
+                </tr>
+              </tbody>
+            </table>
+          </div>`;
+      })() : ""}
       ${peakPowerSummary}
     `;
 
@@ -577,10 +660,10 @@ export function renderOverviewReportPage({ athlete, test, logoSrc = "", logoFall
     </div>
 
     <!-- Printable / Photo-ready Report Sheet -->
-    <article id="printableFeedbackSheet" class="report-sheet">
+    <article id="printableFeedbackSheet" class="report-sheet ${isCombined ? "is-combined-report" : ""}">
       <header id="repHeader" class="rep-top ${String(test.coachFeedback || "").trim() ? "" : "no-comment"}" style="${!showLogo || !logoSrc ? "grid-template-columns: 1fr;" : ""}">
         <div>
-          <h1 class="rep-main-title">${isRunning ? "LØBETEST" : "CYKELTEST"} #${test.testNumber || 1} – ${esc(prof.name || "UDØVER")}</h1>
+          <h1 class="rep-main-title">${esc(buildReportMainTitle(test, prof, isRunning))}</h1>
           <div class="rep-meta-pairs">
             <span><strong>Dato:</strong></span><span>${esc(test.date || "–")}</span>
             <span><strong>Højde / Vægt:</strong></span><span class="rep-hw-inline">${hwText}</span>
@@ -640,33 +723,47 @@ export function renderOverviewReportPage({ athlete, test, logoSrc = "", logoFall
       ${!isPureMax ? `
         <div class="rep-charts-2col mb-12">
           <div class="chart-card" style="box-shadow:none;">
-            ${isCombined && !isRunning && analysis.powerProfile?.bestPeakWatt ? `
-              <div class="chart-header">
-                <h3 class="chart-title">Effektprofil: Tærskler → 5 min All-Out → Peak Power</h3>
+            <div class="chart-header">
+              <h3 class="chart-title">Distribution fedt og kulhydrat (kcal/min)</h3>
+              <div class="chart-legend">
+                <span class="legend-item"><span class="legend-swatch" style="background:#2563eb"></span>Fedt</span>
+                <span class="legend-item"><span class="legend-swatch" style="background:#dc2626"></span>+ CHO (stablet)</span>
               </div>
-              ${svgCyclingPowerProfileChart(analysis.powerProfile, analysis.weightKg, { width: 500, height: 215 })}
-            ` : `
-              <div class="chart-header">
-                <h3 class="chart-title">Distribution fedt og kulhydrat (kcal/min)</h3>
-                <div class="chart-legend">
-                  <span class="legend-item"><span class="legend-swatch" style="background:#2563eb"></span>Fedt</span>
-                  <span class="legend-item"><span class="legend-swatch" style="background:#dc2626"></span>+ CHO (stablet)</span>
-                </div>
-              </div>
-              ${svgFatChoAreaChart(steps, unit, { width: 500, height: 215 })}
-            `}
+            </div>
+            ${svgFatChoAreaChart(steps, unit, { width: 500, height: 215 })}
           </div>
 
           <div class="chart-card" style="box-shadow:none;">
-            <div class="chart-header">
-              <h3 class="chart-title">Heart Rate &amp; VO2 uptake during test</h3>
-              <div class="chart-legend">
-                <span class="legend-item"><span class="legend-swatch" style="background:#2563eb"></span>VO2</span>
-                <span class="legend-item"><span class="legend-swatch" style="background:#b91c1c"></span>Puls</span>
-                ${refAn ? `<span class="legend-item" style="opacity:0.7;"><span class="legend-swatch" style="background:#64748b"></span>Sml.: ${esc(colDateLbl)}</span>` : ""}
+            ${isCombined && !isRunning ? (() => {
+              const pp = analysis.powerProfile;
+              const cp = pp?.cogganProfile;
+              const chipItems = [
+                cp?.ftp ? `LT2: <strong>${esc(cp.ftp.tierLabel)}</strong>` : "",
+                cp?.map5 ? `5m MAP: <strong>${esc(cp.map5.tierLabel)}</strong>` : "",
+                cp?.sprint ? `Sprint: <strong>${esc(cp.sprint.tierLabel)}</strong>` : ""
+              ].filter(Boolean);
+              return `
+                <div class="chart-header" style="gap:6px;flex-wrap:wrap;">
+                  <h3 class="chart-title">Effektprofil (W/kg): LT1 → LT2 → 5m All-Out → Sprint</h3>
+                  ${pp?.riderTypeShort ? `<span class="badge badge-primary" style="font-size:10px;padding:1px 7px;">🚴 ${esc(pp.riderTypeShort)}</span>` : ""}
+                </div>
+                ${svgCyclingPowerProfileChart(pp, analysis.weightKg, { width: 500, height: 192 })}
+                ${(pp?.riderType || chipItems.length) ? `
+                  <div class="rep-rider-type-strip">
+                    ${pp?.riderType ? `<div style="font-size:10.5px;color:#0f1d2d;line-height:1.35;"><strong>${esc(pp.riderType)}:</strong> ${esc(pp.riderAdvice || "")}</div>` : ""}
+                    ${chipItems.length ? `<div style="font-size:10px;color:#475569;margin-top:3px;"><strong>Coggan (${esc(cp.basisLabel)}):</strong> ${chipItems.join(" · ")}</div>` : ""}
+                  </div>` : ""}`;
+            })() : `
+              <div class="chart-header">
+                <h3 class="chart-title">Heart Rate &amp; VO2 uptake during test</h3>
+                <div class="chart-legend">
+                  <span class="legend-item"><span class="legend-swatch" style="background:#2563eb"></span>VO2</span>
+                  <span class="legend-item"><span class="legend-swatch" style="background:#b91c1c"></span>Puls</span>
+                  ${refAn ? `<span class="legend-item" style="opacity:0.7;"><span class="legend-swatch" style="background:#64748b"></span>Sml.: ${esc(colDateLbl)}</span>` : ""}
+                </div>
               </div>
-            </div>
-            ${svgHrAndVo2Chart(steps, unit, analysis.hrReg, analysis.vo2Reg, { width: 500, height: 215, prevTests: chartPrevTests })}
+              ${svgHrAndVo2Chart(steps, unit, analysis.hrReg, analysis.vo2Reg, { width: 500, height: 215, prevTests: chartPrevTests })}
+            `}
           </div>
         </div>
       ` : ""}
@@ -925,6 +1022,20 @@ export function renderOverviewReportPage({ athlete, test, logoSrc = "", logoFall
       alert("Kunne ikke generere PNG automatisk (" + (err?.message || "browser-begrænsning") + ") — brug 'Gem som PDF / Udskriv'.");
     }
   });
+}
+
+function buildReportMainTitle(test, prof, isRunning) {
+  const athName = String(prof?.name || "UDØVER").trim();
+  const prefix = isRunning ? "LØBETEST" : "CYKELTEST";
+  const lbl = String(test?.label || "").trim();
+  const numMatch = lbl.match(/#\s*([0-9]+(?:[.,][0-9]+)?)/);
+  if (numMatch) {
+    return `${prefix} #${numMatch[1]} – ${athName}`;
+  }
+  if (lbl && !/^test\s*$/i.test(lbl)) {
+    return `${lbl.toUpperCase()} – ${athName}`;
+  }
+  return `${prefix} #${test?.testNumber || 1} – ${athName}`;
 }
 
 function esc(s) { return String(s || "").replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;"); }

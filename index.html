@@ -407,10 +407,16 @@
     <div class="modal-card modal-md" style="max-width:700px;">
       <div class="modal-header">
         <div>
-          <h2 id="cloudSettingsTitle">⚙️ Generelle indstillinger</h2>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <h2 id="cloudSettingsTitle" style="margin:0;">⚙️ Generelle indstillinger</h2>
+            <span id="appBuildVersionBadge" class="badge badge-neutral mono" title="Aktuel indlæst app-version på denne skærm">v122</span>
+          </div>
           <div id="cloudModalStatusBanner" class="help-text mt-4">Branding, rapport-logo &amp; Firebase Cloud</div>
         </div>
-        <button type="button" id="closeCloudModalBtn" class="btn btn-ghost btn-sm" aria-label="Luk">✕</button>
+        <div style="display:flex;align-items:center;gap:6px;">
+          <button type="button" id="manualCheckAppUpdateBtn" class="btn btn-secondary btn-xs" title="Tjek efter ny version på serveren og tving opdatering af cache">🔄 Opdatér app</button>
+          <button type="button" id="closeCloudModalBtn" class="btn btn-ghost btn-sm" aria-label="Luk">✕</button>
+        </div>
       </div>
 
       <!-- Tabs inside General Settings (default tab opens on 'backup' when Firestore/Cloud is active) -->

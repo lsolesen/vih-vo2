@@ -426,7 +426,111 @@ function enrichStepArray(stepsArr, rawSeries, test, weightKg, isPureMaxPhase = f
   });
 }
 
-function computeCyclingPowerProfile({ test, weightKg, lt1, lt2, allOut5MinWatt, peakStepWatt }) {
+const COGGAN_TIER_LABELS = ["Motionist", "Klub", "Licens", "Konkurrence", "Elite / Top"];
+
+function calcAgeYearsOnDate(dobStr, refDateStr) {
+  if (!dobStr) return null;
+  const dob = new Date(dobStr);
+  if (Number.isNaN(dob.getTime())) return null;
+  const ref = refDateStr ? new Date(refDateStr) : new Date();
+  const base = Number.isNaN(ref.getTime()) ? new Date() : ref;
+  let age = base.getFullYear() - dob.getFullYear();
+  const mDiff = base.getMonth() - dob.getMonth();
+  if (mDiff < 0 || (mDiff === 0 && base.getDate() < dob.getDate())) age--;
+  return age >= 5 && age <= 110 ? age : null;
+}
+
+function classifyCogganMetric(wkg, watt, cuts, minVal, maxVal) {
+  if (typeof wkg !== "number" || !Number.isFinite(wkg) || wkg <= 0) return null;
+  const [c1, c2, c3, c4] = cuts;
+  let tierIdx = 0;
+  let score = 1.0;
+  if (wkg < c1) {
+    tierIdx = 0;
+    score = 1.0 + Math.max(0, (wkg - minVal) / Math.max(0.1, c1 - minVal)) * 0.99;
+  } else if (wkg < c2) {
+    tierIdx = 1;
+    score = 2.0 + ((wkg - c1) / Math.max(0.1, c2 - c1)) * 0.99;
+  } else if (wkg < c3) {
+    tierIdx = 2;
+    score = 3.0 + ((wkg - c2) / Math.max(0.1, c3 - c2)) * 0.99;
+  } else if (wkg < c4) {
+    tierIdx = 3;
+    score = 4.0 + ((wkg - c3) / Math.max(0.1, c4 - c3)) * 0.99;
+  } else {
+    tierIdx = 4;
+    score = 5.0 + Math.min(0.65, ((wkg - c4) / Math.max(0.1, maxVal - c4)) * 0.65);
+  }
+  const pctPos = Math.max(4, Math.min(96, ((score - 1.0) / 4.5) * 100));
+  return {
+    wkg: +wkg.toFixed(2),
+    watt: watt ? Math.round(watt) : null,
+    tierIdx,
+    tierLabel: COGGAN_TIER_LABELS[tierIdx],
+    score: +score.toFixed(2),
+    pctPos: +pctPos.toFixed(1),
+    cuts: cuts.map((v) => +v.toFixed(1))
+  };
+}
+
+function buildCogganProfile({ isFemale, age, sprintWkg, sprintWatt, mapWkg, mapWatt, ftpWkg, ftpWatt }) {
+  const isYouth15To17 = typeof age === "number" && age >= 15 && age <= 17;
+  const isJuniorUnder15 = typeof age === "number" && age < 15;
+  const aeroScale = isJuniorUnder15 ? 0.85 : (isYouth15To17 ? 0.90 : 1.0);
+  const sprintScale = isJuniorUnder15 ? 0.82 : (isYouth15To17 ? 0.88 : 1.0);
+
+  const baseMale = {
+    sprint: { cuts: [11.0, 14.0, 16.5, 19.0], min: 7.5, max: 22.5 },
+    map5:   { cuts: [3.4, 4.2, 5.0, 5.8],     min: 2.2, max: 7.0 },
+    ftp:    { cuts: [2.8, 3.5, 4.2, 5.0],     min: 1.8, max: 6.0 }
+  };
+  const baseFemale = {
+    sprint: { cuts: [9.5, 11.8, 13.8, 15.8],  min: 6.5, max: 18.5 },
+    map5:   { cuts: [2.9, 3.6, 4.3, 5.0],     min: 1.9, max: 6.0 },
+    ftp:    { cuts: [2.4, 3.0, 3.6, 4.3],     min: 1.5, max: 5.2 }
+  };
+  const base = isFemale ? baseFemale : baseMale;
+  const scaleArr = (arr, f) => arr.map((v) => +(v * f).toFixed(2));
+
+  const sprint = classifyCogganMetric(
+    sprintWkg, sprintWatt,
+    scaleArr(base.sprint.cuts, sprintScale),
+    base.sprint.min * sprintScale,
+    base.sprint.max * sprintScale
+  );
+  const map5 = classifyCogganMetric(
+    mapWkg, mapWatt,
+    scaleArr(base.map5.cuts, aeroScale),
+    base.map5.min * aeroScale,
+    base.map5.max * aeroScale
+  );
+  const ftp = classifyCogganMetric(
+    ftpWkg, ftpWatt,
+    scaleArr(base.ftp.cuts, aeroScale),
+    base.ftp.min * aeroScale,
+    base.ftp.max * aeroScale
+  );
+
+  const sexTxt = isFemale ? "Kvinde" : "Mand";
+  const basisLabel = isYouth15To17
+    ? `${sexTxt} · ${age} år (15–17 år ungeskala)`
+    : isJuniorUnder15
+    ? `${sexTxt} · ${age} år (ungdomsskala)`
+    : `${sexTxt} · Coggan W/kg`;
+
+  return {
+    basisLabel,
+    isFemale,
+    isYouth: isYouth15To17 || isJuniorUnder15,
+    age,
+    tierLabels: COGGAN_TIER_LABELS,
+    sprint,
+    map5,
+    ftp
+  };
+}
+
+function computeCyclingPowerProfile({ test, athleteProfile = {}, weightKg, lt1, lt2, allOut5MinWatt, peakStepWatt }) {
   if (test.modality !== "cycling") return null;
   const attempts = Array.isArray(test.peakPowerAttempts) ? test.peakPowerAttempts : [];
   let bestPeakWatt = null, bestAvgSprintWatt = null, bestDurationSec = null, bestMaxRpm = null, bestAvgRpm = null;
@@ -453,38 +557,65 @@ function computeCyclingPowerProfile({ test, weightKg, lt1, lt2, allOut5MinWatt, 
   const lt2W = lt2?.intensity && lt2.intensity > 0 ? lt2.intensity : null;
   const mapW = allOut5MinWatt && allOut5MinWatt > 0 ? allOut5MinWatt : (peakStepWatt && peakStepWatt > 0 ? peakStepWatt : null);
 
+  const sprintRefWatt = bestAvgSprintWatt || bestPeakWatt || null;
   const aprWatt = bestPeakWatt && mapW && bestPeakWatt > mapW ? bestPeakWatt - mapW : null;
   const mapToLt2Pct = mapW && lt2W ? (mapW / lt2W) * 100 : null;
   const lt2PctOfMap = mapW && lt2W ? (lt2W / mapW) * 100 : null;
   const peakToLt2Ratio = bestPeakWatt && lt2W ? bestPeakWatt / lt2W : null;
+  const sprintToLt2Ratio = sprintRefWatt && lt2W ? sprintRefWatt / lt2W : null;
 
-  let riderType = null, riderAdvice = null;
-  if (lt2PctOfMap !== null && bestPeakWatt) {
-    if (lt2PctOfMap >= 84 && (peakToLt2Ratio === null || peakToLt2Ratio < 3.4)) {
+  let riderType = null, riderTypeShort = null, riderAdvice = null;
+  if (lt2PctOfMap !== null && sprintRefWatt) {
+    if (lt2PctOfMap >= 84 && (sprintToLt2Ratio === null || sprintToLt2Ratio < 3.2)) {
       riderType = "Diesel / Udholdenheds- & Enkeltstartsprofil";
+      riderTypeShort = "Diesel / Enkeltstart";
       riderAdvice = `Høj fraktionel tærskel (LT2 = ${lt2PctOfMap.toFixed(0)}% af 5-min MAP). Stærk evne til at holde høj watt over lang tid; loftet løftes bedst med VO2max-intervaller og anaerob kapacitet.`;
-    } else if ((peakToLt2Ratio && peakToLt2Ratio >= 4.0) || lt2PctOfMap <= 77) {
+    } else if ((sprintToLt2Ratio && sprintToLt2Ratio >= 3.6) || (peakToLt2Ratio && peakToLt2Ratio >= 4.0) || lt2PctOfMap <= 77) {
       riderType = "Eksplosiv Puncheur / Sprinter-profil";
+      riderTypeShort = "Puncheur / Sprinter";
       riderAdvice = `Stor anaerob reserve (${aprWatt ? `+${Math.round(aprWatt)} W over MAP` : "høj Peak Power"}) og bredt spænd fra LT2 til 5-min MAP (${lt2PctOfMap.toFixed(0)}%). Stort potentiale i submaksimalt tærskel- og Zone 2-arbejde for at løfte FTP/LT2 op mod loftet.`;
     } else {
       riderType = "Allround Cykelprofil";
-      riderAdvice = `Harmonisk balance mellem aerob tærskel (LT2 = ${lt2PctOfMap.toFixed(0)}% af 5-min MAP), 5-min VO2max-effekt og Peak Power.`;
+      riderTypeShort = "Allround";
+      riderAdvice = `Harmonisk balance mellem aerob tærskel (LT2 = ${lt2PctOfMap.toFixed(0)}% af 5-min MAP), 5-min VO2max-effekt og eksplosiv sprint.`;
     }
   } else if (lt2PctOfMap !== null) {
     riderType = lt2PctOfMap >= 84 ? "Diesel / Høj tærskeludnyttelse" : (lt2PctOfMap <= 77 ? "Højt VO2max-loft ift. LT2" : "Harmonisk tærskel/MAP-profil");
+    riderTypeShort = lt2PctOfMap >= 84 ? "Diesel / Udholdenhed" : (lt2PctOfMap <= 77 ? "VO2max-domineret" : "Allround");
     riderAdvice = `LT2 udgør ${lt2PctOfMap.toFixed(0)}% af 5-min All-Out effekten (normalområde 78–85%).`;
   }
 
+  const lt1Wkg = lt1W && weightKg > 0 ? lt1W / weightKg : null;
+  const lt2Wkg = lt2W && weightKg > 0 ? lt2W / weightKg : null;
+  const map5MinWkg = mapW && weightKg > 0 ? mapW / weightKg : null;
+  const bestPeakWkg = bestPeakWatt && weightKg > 0 ? bestPeakWatt / weightKg : null;
+  const bestAvgSprintWkg = bestAvgSprintWatt && weightKg > 0 ? bestAvgSprintWatt / weightKg : null;
+  const sprintRefWkg = bestAvgSprintWkg || bestPeakWkg || null;
+
+  const isFemale = String(athleteProfile?.sex || "").trim().toLowerCase().startsWith("k");
+  const age = calcAgeYearsOnDate(athleteProfile?.dob, test?.date);
+  const cogganProfile = buildCogganProfile({
+    isFemale,
+    age,
+    sprintWkg: sprintRefWkg,
+    sprintWatt: sprintRefWatt,
+    mapWkg: map5MinWkg,
+    mapWatt: mapW,
+    ftpWkg: lt2Wkg,
+    ftpWatt: lt2W
+  });
+
   return {
-    lt1Watt: lt1W, lt1Wkg: lt1W && weightKg > 0 ? lt1W / weightKg : null,
-    lt2Watt: lt2W, lt2Wkg: lt2W && weightKg > 0 ? lt2W / weightKg : null,
-    map5MinWatt: mapW, map5MinWkg: mapW && weightKg > 0 ? mapW / weightKg : null,
-    bestPeakWatt, bestPeakWkg: bestPeakWatt && weightKg > 0 ? bestPeakWatt / weightKg : null,
-    bestAvgSprintWatt, bestAvgSprintWkg: bestAvgSprintWatt && weightKg > 0 ? bestAvgSprintWatt / weightKg : null,
+    lt1Watt: lt1W, lt1Wkg,
+    lt2Watt: lt2W, lt2Wkg,
+    map5MinWatt: mapW, map5MinWkg,
+    bestPeakWatt, bestPeakWkg,
+    bestAvgSprintWatt, bestAvgSprintWkg,
     bestDurationSec, bestMaxRpm, bestAvgRpm,
     aprWatt, aprWkg: aprWatt && weightKg > 0 ? aprWatt / weightKg : null,
-    mapToLt2Pct, lt2PctOfMap, peakToLt2Ratio,
-    riderType, riderAdvice
+    mapToLt2Pct, lt2PctOfMap, peakToLt2Ratio, sprintToLt2Ratio,
+    riderType, riderTypeShort, riderAdvice,
+    cogganProfile
   };
 }
 
@@ -805,7 +936,7 @@ export function analyzeTest(test, athleteProfile = {}) {
     : null;
 
   const taylorCriteria = isMaxTest
-    ? computeTaylorMaxCriteria({ isMaxTest, maxRampAnalysis, vo2DiffLastTwoMl, weightKg, peakRq, maxHr, theoMaxHr, hasMeasuredHr: Boolean(measMaxHr), peakVeVo2, peakLactate, borgPeak: test.sessionMetrics?.borgPeak })
+    ? computeTaylorMaxCriteria({ isMaxTest, isMaxStepTest, maxRampAnalysis, vo2DiffLastTwoMl, weightKg, peakRq, maxHr, theoMaxHr, hasMeasuredHr: Boolean(measMaxHr), peakVeVo2, peakLactate, borgPeak: test.sessionMetrics?.borgPeak })
     : null;
 
   const hasLtThresholds = !isPureMaxTest && Boolean(lt2 && lt2.hr && (lt2.intensity || hrReg));
@@ -831,7 +962,7 @@ export function analyzeTest(test, athleteProfile = {}) {
   });
 
   const powerProfile = computeCyclingPowerProfile({
-    test, weightKg, lt1, lt2, allOut5MinWatt, peakStepWatt: peakSubmaxIntensity
+    test, athleteProfile, weightKg, lt1, lt2, allOut5MinWatt, peakStepWatt: peakSubmaxIntensity
   });
 
   const srmAoObj = test.modality === "cycling" ? (isCombinedTest ? test.maxPhase?.srmAllOut : test.srmAllOut) : null;
@@ -853,7 +984,7 @@ export function analyzeTest(test, athleteProfile = {}) {
     : null;
 
   const dataDiagnostics = detectDataAnomaliesAndBaseline({
-    test, enrichedSteps, rawSeries, isMaxTest, isPureMaxTest, vo2MaxLmin, kondital,
+    test, enrichedSteps, rawSeries, isMaxTest, isPureMaxTest, isMaxStepTest, weightKg, submaxStepIncline, meanEconomy, vo2MaxLmin, kondital,
     maxHr, measMaxHr, explicitSessionMaxHr, maxDataHr, peakStepHr, theoMaxHr, peakRq, peakLactate
   });
 
@@ -1079,12 +1210,26 @@ function buildZoneModels({ zoneMode, hideSpeedAndPace = false, modality, maxHr, 
 export function analyzeFatigueAndRecovery(test, analysis, baselineTest = null, athleteProfile = {}) {
   const findings = [];
   const steps = analysis.enrichedSteps || [];
-  if (steps.length < 2) return { hasSignals: false, findings: [] };
+  if (steps.length < 2) return { hasSignals: false, hasWarnings: false, daysBetween: null, findings: [] };
 
-  const unit = test.modality === "cycling" ? "W" : "km/t";
+  const isCycling = test.modality === "cycling";
+  const unit = isCycling ? "W" : "km/t";
+  const loadWord = isCycling ? "watt-trin" : "hastigheder";
   const baseAn = baselineTest ? analyzeTest(baselineTest, athleteProfile) : null;
 
-  // 1. Compare matched submaximal steps against previous test of same modality!
+  // Calculate calendar days between baselineTest and current test
+  let daysBetween = null;
+  if (test?.date && baselineTest?.date) {
+    const dCur = new Date(test.date);
+    const dPrev = new Date(baselineTest.date);
+    if (!Number.isNaN(dCur.getTime()) && !Number.isNaN(dPrev.getTime())) {
+      daysBetween = Math.round((dCur.getTime() - dPrev.getTime()) / 86400000);
+    }
+  }
+  const isShortInterval = daysBetween !== null && daysBetween >= 0 && daysBetween <= 21;
+  const isLongInterval = daysBetween !== null && daysBetween > 21;
+
+  // 1. Compare matched submaximal steps against previous test of same modality
   if (baseAn && (baseAn.enrichedSteps || []).length >= 2) {
     const matched = [];
     for (const cur of steps) {
@@ -1095,96 +1240,145 @@ export function analyzeFatigueAndRecovery(test, analysis, baselineTest = null, a
     }
 
     if (matched.length >= 2) {
-      // A) Early submaximal HR elevation that converges near max ("sympathetic / post-race fatigue signature")
-      const lowSteps = matched.slice(0, Math.min(3, Math.ceil(matched.length / 2)));
-      const highSteps = matched.slice(-2);
-      const lowHrDiffs = lowSteps
-        .filter((m) => Number(m.cur.hr) > 0 && Number(m.prev.hr) > 0)
-        .map((m) => Number(m.cur.hr) - Number(m.prev.hr));
-      const highHrDiffs = highSteps
-        .filter((m) => Number(m.cur.hr) > 0 && Number(m.prev.hr) > 0)
-        .map((m) => Number(m.cur.hr) - Number(m.prev.hr));
+      // A) Acute early submaximal HR elevation (ONLY meaningful on short retest intervals <= 21 days)
+      if (isShortInterval) {
+        const lowSteps = matched.slice(0, Math.min(3, Math.ceil(matched.length / 2)));
+        const highSteps = matched.slice(-2);
+        const lowHrDiffs = lowSteps
+          .filter((m) => Number(m.cur.hr) > 0 && Number(m.prev.hr) > 0)
+          .map((m) => Number(m.cur.hr) - Number(m.prev.hr));
+        const highHrDiffs = highSteps
+          .filter((m) => Number(m.cur.hr) > 0 && Number(m.prev.hr) > 0)
+          .map((m) => Number(m.cur.hr) - Number(m.prev.hr));
 
-      if (lowHrDiffs.length > 0 && highHrDiffs.length > 0) {
-        const meanLowHrDelta = lowHrDiffs.reduce((a, b) => a + b, 0) / lowHrDiffs.length;
-        const meanHighHrDelta = highHrDiffs.reduce((a, b) => a + b, 0) / highHrDiffs.length;
-        if (meanLowHrDelta >= 2.2 && meanLowHrDelta - meanHighHrDelta >= 1.8) {
-          findings.push({
-            type: "fatigue_hr",
-            title: "Forhøjet submaksimal puls på de første trin",
-            detail: `Pulsen ligger +${meanLowHrDelta.toFixed(1)} bpm højere på de lave trin (${lowSteps.map((m) => m.intensity + " " + unit).join("–")}) ift. ${baselineTest.label}, men flader ud mod toppen (Δ ${meanHighHrDelta >= 0 ? "+" : ""}${meanHighHrDelta.toFixed(1)} bpm). Klassisk tegn på resttræthed, væsketab eller forhøjet sympatisk respons efter hård belastning/konkurrence.`
-          });
+        if (lowHrDiffs.length > 0 && highHrDiffs.length > 0) {
+          const meanLowHrDelta = lowHrDiffs.reduce((a, b) => a + b, 0) / lowHrDiffs.length;
+          const meanHighHrDelta = highHrDiffs.reduce((a, b) => a + b, 0) / highHrDiffs.length;
+          if (meanLowHrDelta >= 2.5 && meanLowHrDelta - meanHighHrDelta >= 2.0) {
+            findings.push({
+              type: "fatigue_hr",
+              severity: "warning",
+              badge: "Resttræthed",
+              title: "Forhøjet submaksimal puls på de første trin",
+              detail: `Pulsen ligger +${meanLowHrDelta.toFixed(1)} bpm højere på de lave trin (${lowSteps.map((m) => m.intensity + " " + unit).join("–")}) ift. ${baselineTest.label} (${daysBetween} dage siden), men flader ud mod toppen (Δ ${meanHighHrDelta >= 0 ? "+" : ""}${meanHighHrDelta.toFixed(1)} bpm). Typisk tegn på resttræthed, væsketab eller forhøjet sympatisk respons efter hård belastning.`
+            });
+          }
         }
       }
 
-      // B) First-step Running Economy / Mechanical Cost impairment (muscle fiber fatigue / DOMS)
-      const firstMatch = matched[0];
-      const curEcon1 = firstMatch.cur.metrics.economyValue;
-      const prevEcon1 = firstMatch.prev.metrics.economyValue;
-      if (test.modality === "running" && typeof curEcon1 === "number" && typeof prevEcon1 === "number") {
-        const econDelta = curEcon1 - prevEcon1;
-        if (econDelta >= 3.5) {
-          findings.push({
-            type: "fatigue_economy",
-            title: "Dårligere løbeøkonomi ved opstart (muskulær træthed)",
-            detail: `Ved ${firstMatch.intensity} km/t koster det ${curEcon1.toFixed(0)} ml/kg/km mod ${prevEcon1.toFixed(0)} ml/kg/km sidst (+${econDelta.toFixed(1)} ml/kg/km højere iltkrav). Ses ofte 1–4 dage efter langvarigt løb (f.eks. halvmaraton), hvor trætte type I-fibre og mikroskader giver stivere afsæt i starten.`
-          });
+      // B) Acute first-step Running Economy impairment (ONLY meaningful <= 21 days)
+      if (isShortInterval && !isCycling) {
+        const firstMatch = matched[0];
+        const curEcon1 = firstMatch.cur.metrics.economyValue;
+        const prevEcon1 = firstMatch.prev.metrics.economyValue;
+        if (typeof curEcon1 === "number" && typeof prevEcon1 === "number") {
+          const econDelta = curEcon1 - prevEcon1;
+          if (econDelta >= 4.0) {
+            findings.push({
+              type: "fatigue_economy",
+              severity: "warning",
+              badge: "Muskulær træthed",
+              title: "Dårligere løbeøkonomi ved opstart (muskulær træthed)",
+              detail: `Ved ${firstMatch.intensity} km/t koster det ${curEcon1.toFixed(0)} ml/kg/km mod ${prevEcon1.toFixed(0)} ml/kg/km for ${daysBetween} dage siden (+${econDelta.toFixed(1)} ml/kg/km højere iltkrav). Ses ofte 1–4 dage efter langvarigt løb eller hård excentrisk belastning.`
+            });
+          }
         }
       }
 
-      // C) Upward RQ shift across submaximal steps (+0.02 to +0.05 higher RQ)
+      // C) Upward RQ shift across submaximal steps (strict thresholds: >= +0.05 short-term warning, >= +0.06 long-term neutral info)
       const subRqDiffs = matched
         .slice(0, Math.max(2, matched.length - 1))
         .filter((m) => typeof m.cur.metrics.rq === "number" && typeof m.prev.metrics.rq === "number")
         .map((m) => m.cur.metrics.rq - m.prev.metrics.rq);
       if (subRqDiffs.length >= 2) {
         const meanRqDelta = subRqDiffs.reduce((a, b) => a + b, 0) / subRqDiffs.length;
-        if (meanRqDelta >= 0.018) {
+        if (isShortInterval && meanRqDelta >= 0.05) {
           findings.push({
             type: "fatigue_rq",
-            title: "Højere RQ på alle submaksimale trin (tidligere kulhydrat-dominans)",
-            detail: `RQ ligger i snit +${meanRqDelta.toFixed(2)} højere på samme hastigheder ift. ${baselineTest.label}. Det peger enten på øget metabolisk stress / tidligere rekruttering af hurtige muskelfibre efter hård belastning eller massiv kulhydrat-opfyldning i dagene før testen.`
+            severity: "warning",
+            badge: "Substrat / RQ",
+            title: "Markant højere RQ på submaksimale trin (tidligere kulhydrat-dominans)",
+            detail: `RQ ligger i snit +${meanRqDelta.toFixed(2)} højere på samme ${loadWord} ift. ${baselineTest.label} (${daysBetween} dage siden). En stigning på ≥ 0,05 peger typisk på høj kulhydrat-tilgængelighed (måltid/opfyldning før test) eller akut metabolisk stress/resttræthed.`
+          });
+        } else if (!isShortInterval && meanRqDelta >= 0.06) {
+          findings.push({
+            type: "substrate_shift",
+            severity: "info",
+            badge: "Substrat-skift",
+            title: "Skift mod højere kulhydratforbrænding (højere submax RQ)",
+            detail: `RQ ligger i snit +${meanRqDelta.toFixed(2)} højere på samme ${loadWord} ift. ${baselineTest.label}${daysBetween !== null ? ` (${daysBetween} dage siden)` : ""}. Over længere tid skyldes dette typisk kost/kulhydratindtag inden testen, ændret træningsfase eller forskel i gasanalysator-kalibrering — ikke akut træthed.`
           });
         }
       }
 
-      // D) Acute body weight shift (+2.0 kg or -1.5 kg) while absolute VO2max is preserved/higher
+      // D) Body weight increase masking absolute VO2max gains:
+      // ONLY relevant when kondital actually stagnated or dropped (<= +0.5 ml/kg/min) despite rising absolute VO2max!
       const curW = Number(test.sessionMetrics?.weightKg);
       const prevW = Number(baselineTest.sessionMetrics?.weightKg);
-      if (Number.isFinite(curW) && Number.isFinite(prevW) && Math.abs(curW - prevW) >= 1.8) {
+      if (Number.isFinite(curW) && Number.isFinite(prevW) && (curW - prevW) >= 1.8) {
         const wDiff = curW - prevW;
         const absVo2Delta = analysis.vo2MaxLmin && baseAn.vo2MaxLmin ? analysis.vo2MaxLmin - baseAn.vo2MaxLmin : null;
-        if (wDiff > 0 && absVo2Delta !== null && absVo2Delta > 0.03) {
-          findings.push({
-            type: "weight_masking",
-            title: `Vægtstigning (+${wDiff.toFixed(1)} kg) skjuler fremgang i absolut VO2max`,
-            detail: `Absolut VO2max er faktisk steget med +${(absVo2Delta * 1000).toFixed(0)} mL/min (${baseAn.vo2MaxLmin.toFixed(2)} → ${analysis.vo2MaxLmin.toFixed(2)} L/min), men +${wDiff.toFixed(1)} kg højere vægt trækker konditallet ned. Efter konkurrence skyldes +1,5–3 kg ofte væskeretention i øm muskulatur (inflammation) samt glykogen-superkompensation (~3 g vand pr. g glykogen).`
-          });
+        const kondDelta = analysis.kondital && baseAn.kondital ? analysis.kondital - baseAn.kondital : null;
+        const kondStagnatedOrDropped = kondDelta !== null && kondDelta <= 0.5;
+
+        if (absVo2Delta !== null && absVo2Delta > 0.04 && kondStagnatedOrDropped) {
+          if (isShortInterval) {
+            findings.push({
+              type: "weight_masking",
+              severity: "warning",
+              badge: "Vægt / Væske",
+              title: `Kortvarig vægtstigning (+${wDiff.toFixed(1)} kg) skjuler fremgang i absolut VO2max`,
+              detail: `Absolut VO2max er steget med +${(absVo2Delta * 1000).toFixed(0)} mL/min (${baseAn.vo2MaxLmin.toFixed(2)} → ${analysis.vo2MaxLmin.toFixed(2)} L/min), mens konditallet ændrer sig med ${kondDelta >= 0 ? "+" : ""}${kondDelta.toFixed(1)} ml/kg/min pga. +${wDiff.toFixed(1)} kg over ${daysBetween} dage. Over få dage/uger skyldes dette ofte væskeretention eller glykogen-opfyldning.`
+            });
+          } else {
+            const age = calcAgeYearsOnDate(athleteProfile?.dob, test?.date);
+            const curH = Number(test.sessionMetrics?.heightCm);
+            const prevH = Number(baselineTest.sessionMetrics?.heightCm);
+            const heightGainCm = Number.isFinite(curH) && Number.isFinite(prevH) ? curH - prevH : 0;
+            const isGrowing = (typeof age === "number" && age < 20) || heightGainCm >= 0.5;
+            const reasonTxt = isGrowing
+              ? `Hos unge i voksealderen${heightGainCm >= 0.5 ? ` (+${heightGainCm.toFixed(1)} cm i højde)` : ""} skyldes dette helt naturligt fysisk vækst og øget muskelmasse.`
+              : `Over en længere træningsperiode skyldes dette typisk øget muskelmasse (f.eks. fra styrketræning) eller ændret kropssammensætning — ikke træthed.`;
+
+            findings.push({
+              type: "weight_growth_context",
+              severity: "info",
+              badge: isGrowing ? "Vækst / Vægt" : "Kropsvægt",
+              title: `Vægtstigning (+${wDiff.toFixed(1)} kg) dæmper udslag i kondital trods højere VO2max`,
+              detail: `Absolut VO2max er steget med +${(absVo2Delta * 1000).toFixed(0)} mL/min (${baseAn.vo2MaxLmin.toFixed(2)} → ${analysis.vo2MaxLmin.toFixed(2)} L/min), mens konditallet kun ændrer sig med ${kondDelta >= 0 ? "+" : ""}${kondDelta.toFixed(1)} ml/kg/min. ${reasonTxt}`
+            });
+          }
         }
       }
     }
   }
 
-  // 2. Standalone single-test warning: Very high starting RQ (>= 0.91) + high starting %HRmax (>= 80%)
+  // 2. Standalone single-test warning: Very high starting RQ (>= 0.92) + high starting %HRmax (>= 82%)
   const s0 = steps[0];
   if (s0 && typeof s0.metrics.rq === "number" && Number(s0.hr) > 0 && analysis.maxHr) {
     const hrPct0 = (Number(s0.hr) / analysis.maxHr) * 100;
-    if (s0.metrics.rq >= 0.91 && hrPct0 >= 80 && findings.length === 0) {
+    const hasWarnAlready = findings.some((f) => f.severity === "warning" || f.severity === "error");
+    if (s0.metrics.rq >= 0.92 && hrPct0 >= 82 && !hasWarnAlready) {
       findings.push({
         type: "high_start_load",
+        severity: "warning",
+        badge: "Høj startbelastning",
         title: "Høj fysiologisk belastning allerede fra første trin",
-        detail: `Første trin (${s0.intensity} ${unit}) starter ved ${Math.round(hrPct0)}% af maxpuls (${Math.round(Number(s0.hr))} bpm) med RQ ${s0.metrics.rq.toFixed(2)}. Skyldes enten høj starthastighed ift. LT1, manglende restitution/træthed på dagen eller nyligt kulhydratindtag.`
+        detail: `Første trin (${s0.intensity} ${unit}) starter ved ${Math.round(hrPct0)}% af maxpuls (${Math.round(Number(s0.hr))} bpm) med RQ ${s0.metrics.rq.toFixed(2)}. Skyldes typisk høj startbelastning ift. LT1, manglende opvarmning/restitution på dagen eller nyligt kulhydratindtag.`
       });
     }
   }
 
+  const hasWarnings = findings.some((f) => f.severity === "warning" || f.severity === "error");
+
   return {
     hasSignals: findings.length > 0,
+    hasWarnings,
+    daysBetween,
     baselineLabel: baselineTest?.label || null,
     findings
   };
 }
-
 
 function formatDurationHhMmSs(totalMinutes) {
   if (!Number.isFinite(totalMinutes) || totalMinutes <= 0) return "–";
@@ -1714,6 +1908,7 @@ export function calculateWizardProtocol({
 
 export function computeTaylorMaxCriteria({
   isMaxTest,
+  isMaxStepTest = false,
   maxRampAnalysis,
   vo2DiffLastTwoMl,
   weightKg,
@@ -1753,17 +1948,29 @@ export function computeTaylorMaxCriteria({
     targetText: `ΔVO2 ≤ ${taylorCutoffMl} mL/min`
   });
 
-  // 2. RER / R-værdi (≥ 1.10 grøn, 1.05–1.09 gul, < 1.05 rød)
+  // 2. RER / R-værdi — protocol-aware:
+  // On long Submax→Max step tests (e.g. Ineos), RQ ≥ 1.05 is green, 1.00–1.04 yellow, < 1.00 red.
+  // On dedicated/combined max tests, classic ≥ 1.10 green, 1.05–1.09 yellow, < 1.05 red.
   let rqState = "gray";
   if (typeof peakRq === "number" && peakRq > 0) {
-    rqState = peakRq >= 1.10 ? "green" : peakRq >= 1.05 ? "yellow" : "red";
+    if (isMaxStepTest) {
+      rqState = peakRq >= 1.05 ? "green" : peakRq >= 1.00 ? "yellow" : "red";
+    } else {
+      rqState = peakRq >= 1.10 ? "green" : peakRq >= 1.05 ? "yellow" : "red";
+    }
   }
+  const rqTargetTxt = isMaxStepTest ? "≥ 1,05 (>1,00)" : "≥ 1,10";
+  const rqValTxt = peakRq
+    ? (isMaxStepTest
+        ? `${peakRq.toFixed(2)} (${peakRq >= 1.05 ? "≥ 1,05 trappetest" : peakRq >= 1.00 ? "1,00–1,04 · trappetest" : "under 1,00"})`
+        : `${peakRq.toFixed(2)} (krav ≥ 1,10)`)
+    : "Ikke målt";
   items.push({
     id: "rer",
     title: "Max R-værdi (RER)",
     state: rqState,
-    valueText: peakRq ? `${peakRq.toFixed(2)} (krav ≥ 1,10)` : "Ikke målt",
-    targetText: "≥ 1,10"
+    valueText: rqValTxt,
+    targetText: rqTargetTxt
   });
 
   // 3. Maxpuls ift. teoretisk max (≥ teor - 10 grøn, teor - 15..11 gul, < teor - 15 rød)
@@ -1853,6 +2060,10 @@ export function detectDataAnomaliesAndBaseline({
   rawSeries,
   isMaxTest,
   isPureMaxTest,
+  isMaxStepTest = false,
+  weightKg,
+  submaxStepIncline,
+  meanEconomy = null,
   vo2MaxLmin,
   kondital,
   maxHr,
@@ -2002,13 +2213,22 @@ export function detectDataAnomaliesAndBaseline({
     let rqSeverity = "warning";
 
     if (rqSteps.length >= 2 || (typeof peakRq === "number" && peakRq > 0)) {
-      // A) Peak RQ check on Maxtest
+      // A) Peak RQ check on Maxtest (protocol-aware for Submax→Max step tests vs dedicated/combined max tests)
       if (typeof peakRq === "number" && peakRq > 0) {
-        if (peakRq < 1.05) {
-          rqSeverity = "error";
-          rqMsgs.push(`Højeste R-værdi (RQ) når kun ${peakRq.toFixed(2)} på en maxtest (forventet ≥ 1,10). Tyder på utæt maske, CO2-kalibreringsfejl eller stop før udtrætning.`);
-        } else if (peakRq < 1.09) {
-          rqMsgs.push(`Højeste R-værdi (${peakRq.toFixed(2)}) ligger under typisk max-niveau (≥ 1,10).`);
+        if (isMaxStepTest) {
+          if (peakRq < 1.00) {
+            rqSeverity = "error";
+            rqMsgs.push(`Højeste R-værdi (RQ) når kun ${peakRq.toFixed(2)} på submax→max trappetesten (bør nå over 1,00). Tyder på utæt maske, CO2-kalibreringsfejl eller stop før udtrætning.`);
+          } else if (peakRq < 1.05) {
+            rqMsgs.push(`Højeste R-værdi (${peakRq.toFixed(2)}) ligger i den lave ende (1,00–1,04). På en lang submax→max trappetest kan testen dog stadig være fuldt ud vellykket, hvis maxpuls, laktat og VO2-plateau bekræfter max.`);
+          }
+        } else {
+          if (peakRq < 1.05) {
+            rqSeverity = "error";
+            rqMsgs.push(`Højeste R-værdi (RQ) når kun ${peakRq.toFixed(2)} på en maxtest (forventet ≥ 1,10). Tyder på utæt maske, CO2-kalibreringsfejl eller stop før udtrætning.`);
+          } else if (peakRq < 1.09) {
+            rqMsgs.push(`Højeste R-værdi (${peakRq.toFixed(2)}) ligger under typisk max-niveau (≥ 1,10).`);
+          }
         }
       }
 
@@ -2075,11 +2295,14 @@ export function detectDataAnomaliesAndBaseline({
 
         // Flat baseline is confirmed IF:
         // (a) curve is flat at start (-0.15 < d01 <= 0.35 and l0 < 2.6), OR
-        // (b) lactate starts slightly higher and dips down on step 2 (d01 <= -0.15, net lactate clearance below LT1!)
-        const hasInitialDip = d01 <= -0.15 && minLac < maxLac - 0.5;
+        // (b) moderate initial dip down to a realistic aerobic baseline (d01 <= -0.15, drop <= 1.2 mM, minLac <= 2.6 mM)
+        const rawInitialDip = d01 <= -0.15 && minLac < maxLac - 0.5;
+        const initialDropMag = l0 - l1;
+        const hasCleanInitialDip = rawInitialDip && initialDropMag <= 1.2 && minLac <= 2.6;
+        const hasElevatedInitialDrop = rawInitialDip && !hasCleanInitialDip;
         const hasFlatStart = d01 > -0.15 && d01 <= 0.35 && l0 < 2.6;
 
-        if (!hasFlatStart && !hasInitialDip) {
+        if (!hasFlatStart && !hasCleanInitialDip && !hasElevatedInitialDrop) {
           lactateBaselineNotice = {
             status: "missing_flat_start",
             severity: "warn",
@@ -2089,7 +2312,17 @@ export function detectDataAnomaliesAndBaseline({
                 ? `Laktat stiger direkte fra 1. til 2. trin (${l0.toFixed(1)} → ${l1.toFixed(1)} mmol/L, +${d01.toFixed(1)} mM ved ${lacPts[0].x}–${lacPts[1].x} ${unit}) uden et indledende fladt plateau eller fald. Da det sande bundniveau under LT1 sandsynligvis ikke er fanget, kan Bsln-beregninger (+0,5 / +1,5 mM) overestimere tærsklerne — støt dig ekstra til visuel aflæsning og ventilatoriske kurver.`
                 : `Laktat starter allerede højt på 1. trin (${l0.toFixed(1)} → ${l1.toFixed(1)} mmol/L ved ${lacPts[0].x} ${unit}) uden at falde ned på et roligt bundniveau først. Startbelastningen har sandsynligvis ligget over LT1, så Bsln-beregninger bør tolkes med forsigtighed.`
           };
-        } else if (hasInitialDip) {
+        } else if (hasElevatedInitialDrop) {
+          lactateBaselineNotice = {
+            status: "elevated_initial_drop",
+            severity: "warn",
+            title: "Høj startlaktat og markant fald fra 1. til 2. trin",
+            detail:
+              minLac > 2.6
+                ? `Laktat starter højt på 1. trin (${l0.toFixed(1)} mmol/L) og falder til ${minLac.toFixed(1)} mmol/L, men bundniveauet ligger stadig relativt højt (${minLac.toFixed(1)} mM). Det peger typisk på for kort eller for hård opvarmning inden testen (eller sved/målefejl i 1. bloddråbe). Overvej længere rolig opvarmning næste gang og støt dig ekstra til visuel aflæsning.`
+                : `Laktat falder markant fra 1. til 2. trin (${l0.toFixed(1)} → ${l1.toFixed(1)} mmol/L, bundpunkt ${minLac.toFixed(1)} mM). Et fald på over 1,2 mmol/L skyldes ofte for kort eller for intens opvarmning lige før testen — eller sved i 1. bloddråbe.`
+          };
+        } else if (hasCleanInitialDip) {
           lactateBaselineNotice = {
             status: "initial_dip_confirmed",
             severity: "info",
@@ -2101,10 +2334,312 @@ export function detectDataAnomaliesAndBaseline({
     }
   }
 
+  // ----------------------------------------------------------------------------
+  // 4. MULTI-SIGNAL EQUIPMENT / CALIBRATION CHECK (ΔVO2/ΔWatt, Aerobic GE% & ACSM Offset)
+  // ----------------------------------------------------------------------------
+  let calibrationAnomaly = {
+    hasAnomaly: false,
+    severity: "warning",
+    direction: null, // "high_vo2_or_low_watt" | "low_vo2_or_high_watt"
+    title: "",
+    summary: "",
+    metrics: null,
+    checklist: []
+  };
+
+  const medianOf = (arr) => {
+    if (!arr.length) return null;
+    const s = [...arr].sort((a, b) => a - b);
+    const m = Math.floor(s.length / 2);
+    return s.length % 2 === 1 ? s[m] : (s[m - 1] + s[m]) / 2;
+  };
+
+  if (!isPureMaxTest && test.modality === "cycling") {
+    // Only use clean, completed steps without existing gas anomalies
+    const cleanCycSteps = steps.filter(
+      (s) =>
+        !s.isIncomplete &&
+        !s.metrics?.hasGasAnomaly &&
+        toFiniteNum(s.intensity) !== null &&
+        toFiniteNum(s.intensity) >= 60 &&
+        typeof s.metrics?.vo2Lmin === "number" &&
+        s.metrics.vo2Lmin > 0.4
+    );
+
+    // Prefer pure aerobic steady-state steps (RQ <= 1.03) so slow-component / hyperventilation never skews slope or GE%
+    const aeroSteps = cleanCycSteps.filter((s) => typeof s.metrics?.rq !== "number" || s.metrics.rq <= 1.03);
+    const regSteps = aeroSteps.length >= 3 ? aeroSteps : cleanCycSteps;
+
+    if (regSteps.length >= 3) {
+      const watts = regSteps.map((s) => toFiniteNum(s.intensity));
+      const wSpan = Math.max(...watts) - Math.min(...watts);
+
+      if (wSpan >= 60) {
+        // 1) OLS regression: VO2 (mL/min) vs. Watt -> slope in mL O2/min/W + R²
+        const pts = regSteps.map((s) => ({ x: toFiniteNum(s.intensity), y: s.metrics.vo2Lmin * 1000 }));
+        const reg = linearRegression(pts);
+        const slopeMlPerW = reg ? reg.slope : null;
+        const slopeR2 = reg ? reg.r2 : null;
+
+        // 2) Aerobic GE% on >= 100 W & RQ <= 1.00 (excludes light warm-up steps where resting VO2 drags GE% down)
+        const geSteps = cleanCycSteps.filter(
+          (s) =>
+            toFiniteNum(s.intensity) >= 100 &&
+            (typeof s.metrics?.rq !== "number" || s.metrics.rq <= 1.00) &&
+            typeof s.metrics?.economyValue === "number" &&
+            Number.isFinite(s.metrics.economyValue)
+        );
+        const aeroGePct = geSteps.length >= 2
+          ? geSteps.reduce((acc, s) => acc + s.metrics.economyValue, 0) / geSteps.length
+          : null;
+
+        // 3) Median % deviation from ACSM cycling equation: VO2 (mL/min) = 10.8 * W + 7 * weightKg
+        const refKg = typeof weightKg === "number" && weightKg > 25 ? weightKg : 70;
+        const acsmSteps = cleanCycSteps.filter(
+          (s) => toFiniteNum(s.intensity) >= 100 && (typeof s.metrics?.rq !== "number" || s.metrics.rq <= 1.03)
+        );
+        const acsmDevs = acsmSteps.map((s) => {
+          const w = toFiniteNum(s.intensity);
+          const expectedMl = 10.8 * w + 7.0 * refKg;
+          const actualMl = s.metrics.vo2Lmin * 1000;
+          return ((actualMl - expectedMl) / expectedMl) * 100;
+        });
+        const acsmDevPct = acsmDevs.length >= 2 ? medianOf(acsmDevs) : null;
+
+        // Always store clean baseline metrics so Lab QC computes true medians across ALL tests (not just outliers!)
+        calibrationAnomaly.metrics = {
+          slopeMlPerW: slopeMlPerW !== null ? +slopeMlPerW.toFixed(1) : null,
+          slopeR2: slopeR2 !== null ? +slopeR2.toFixed(3) : null,
+          aeroGePct: aeroGePct !== null ? +aeroGePct.toFixed(1) : null,
+          runEconMlKgKm: null,
+          acsmDevPct: acsmDevPct !== null ? +acsmDevPct.toFixed(0) : null,
+          stepCount: regSteps.length
+        };
+
+        // Score directional signals (requires multi-signal confirmation OR an extreme single value -> zero false positives)
+        let highSignals = 0;
+        let lowSignals = 0;
+        let extremeHigh = false;
+        let extremeLow = false;
+        const findings = [];
+
+        if (slopeMlPerW !== null && slopeR2 !== null && slopeR2 >= 0.94) {
+          if (slopeMlPerW >= 12.2) {
+            highSignals++;
+            if (slopeMlPerW >= 13.0) extremeHigh = true;
+            findings.push(`ΔVO2/ΔWatt = ${slopeMlPerW.toFixed(1)} mL/W (normalt 9,5–11,5 mL/W · R² ${slopeR2.toFixed(3)})`);
+          } else if (slopeMlPerW <= 8.6) {
+            lowSignals++;
+            if (slopeMlPerW <= 7.8) extremeLow = true;
+            findings.push(`ΔVO2/ΔWatt = ${slopeMlPerW.toFixed(1)} mL/W (normalt 9,5–11,5 mL/W · R² ${slopeR2.toFixed(3)})`);
+          }
+        }
+
+        if (aeroGePct !== null) {
+          if (aeroGePct < 18.8) {
+            highSignals++;
+            if (aeroGePct < 17.8) extremeHigh = true;
+            findings.push(`Aerob GE = ${aeroGePct.toFixed(1)}% (typisk 19,5–24,0% over 100 W)`);
+          } else if (aeroGePct > 25.5) {
+            lowSignals++;
+            if (aeroGePct > 27.0) extremeLow = true;
+            findings.push(`Aerob GE = ${aeroGePct.toFixed(1)}% (usædvanligt højt >25,5%)`);
+          }
+        }
+
+        if (acsmDevPct !== null) {
+          if (acsmDevPct >= 13.0) {
+            highSignals++;
+            if (acsmDevPct >= 18.0) extremeHigh = true;
+            findings.push(`VO2 ligger ${acsmDevPct >= 0 ? "+" : ""}${acsmDevPct.toFixed(0)}% over forventet ACSM O2-krav`);
+          } else if (acsmDevPct <= -13.0) {
+            lowSignals++;
+            if (acsmDevPct <= -18.0) extremeLow = true;
+            findings.push(`VO2 ligger ${acsmDevPct.toFixed(0)}% under forventet ACSM O2-krav`);
+          }
+        }
+
+        if ((highSignals >= 2 || extremeHigh) && lowSignals === 0) {
+          const isErr = highSignals >= 2 || extremeHigh;
+          const approxPct = acsmDevPct !== null ? Math.round(Math.abs(acsmDevPct)) : (slopeMlPerW ? Math.round(((slopeMlPerW - 10.8) / 10.8) * 100) : null);
+          calibrationAnomaly = {
+            hasAnomaly: true,
+            severity: isErr ? "error" : "warning",
+            direction: "high_vo2_or_low_watt",
+            title: "Mistanke om kalibreringsforskydning (høj VO2/Watt & lav GE%)",
+            summary: `Flere uafhængige kontrolmål peger på, at enten gasanalysatoren måler for højt på flow/VO2, eller ergometeret viser for lave watt${approxPct ? ` (ca. ${approxPct}% forskydning)` : ""}: ${findings.join(" · ")}.`,
+            metrics: {
+              slopeMlPerW: slopeMlPerW !== null ? +slopeMlPerW.toFixed(1) : null,
+              slopeR2: slopeR2 !== null ? +slopeR2.toFixed(3) : null,
+              aeroGePct: aeroGePct !== null ? +aeroGePct.toFixed(1) : null,
+              acsmDevPct: acsmDevPct !== null ? +acsmDevPct.toFixed(0) : null,
+              stepCount: regSteps.length
+            },
+            checklist: [
+              "Tjek ergometerets watt mod et sæt kendte wattpedaler eller anden wattmåler (2 min @ 200 W).",
+              "Udfør 3-liters sprøjtekalibrering (flow/volumen) og O2/CO2-gaskalibrering på gasanalysatoren.",
+              "Kontrollér om den rigtige flow-sensor, slangelængde og filteropsætning er valgt i softwaren.",
+              "Husk at sammenligning på tværs af to forskellige gasanalysatorer (f.eks. Oxigraf vs. Innocor) kan give et fast niveauskift."
+            ]
+          };
+        } else if ((lowSignals >= 2 || extremeLow) && highSignals === 0) {
+          const isErr = lowSignals >= 2 || extremeLow;
+          const approxPct = acsmDevPct !== null ? Math.round(Math.abs(acsmDevPct)) : (slopeMlPerW ? Math.round(((10.8 - slopeMlPerW) / 10.8) * 100) : null);
+          calibrationAnomaly = {
+            hasAnomaly: true,
+            severity: isErr ? "error" : "warning",
+            direction: "low_vo2_or_high_watt",
+            title: "Mistanke om kalibreringsforskydning eller maskelækage (lav VO2/Watt)",
+            summary: `Flere uafhængige kontrolmål peger på, at enten gasanalysatoren måler for lavt (f.eks. utæt maske/flow-drift), eller ergometeret viser for høje watt${approxPct ? ` (ca. ${approxPct}% forskydning)` : ""}: ${findings.join(" · ")}.`,
+            metrics: {
+              slopeMlPerW: slopeMlPerW !== null ? +slopeMlPerW.toFixed(1) : null,
+              slopeR2: slopeR2 !== null ? +slopeR2.toFixed(3) : null,
+              aeroGePct: aeroGePct !== null ? +aeroGePct.toFixed(1) : null,
+              acsmDevPct: acsmDevPct !== null ? +acsmDevPct.toFixed(0) : null,
+              stepCount: regSteps.length
+            },
+            checklist: [
+              "Kontrollér masketæthed omkring næse og hage samt sampling-slangen for knæk/utæthed.",
+              "Tjek ergometerets watt mod kendte wattpedaler (2 min @ 200 W).",
+              "Udfør 3-liters sprøjtekalibrering og O2/CO2-kalibrering på gasanalysatoren."
+            ]
+          };
+        } else if (highSignals === 1 && slopeMlPerW !== null && slopeMlPerW >= 12.2 && slopeR2 >= 0.96) {
+          calibrationAnomaly = {
+            hasAnomaly: true,
+            severity: "warning",
+            direction: "high_vo2_or_low_watt",
+            title: "Stejl VO2-hældning pr. Watt (tjek udstyrskalibrering)",
+            summary: `${findings.join(" · ")}. En stejl hældning over 12,2 mL/W ved høj linearitet tyder ofte på flow-/watt-kalibreringsdrift.`,
+            metrics: {
+              slopeMlPerW: +slopeMlPerW.toFixed(1),
+              slopeR2: +slopeR2.toFixed(3),
+              aeroGePct: aeroGePct !== null ? +aeroGePct.toFixed(1) : null,
+              acsmDevPct: acsmDevPct !== null ? +acsmDevPct.toFixed(0) : null,
+              stepCount: regSteps.length
+            },
+            checklist: [
+              "Tjek ergometerets watt mod kendte wattpedaler ved 200 W.",
+              "Tjek 3-liters sprøjtekalibrering og O2-sensor på gasanalysatoren."
+            ]
+          };
+        }
+      }
+    }
+  } else if (!isPureMaxTest && test.modality === "running" && typeof weightKg === "number" && weightKg > 25) {
+    // Running Economy & ACSM O2-cost sanity check (flags unusually high/low ml/kg/km or systematic VO2 offset)
+    const cleanRunSteps = steps.filter(
+      (s) =>
+        !s.isIncomplete &&
+        !s.metrics?.hasGasAnomaly &&
+        toFiniteNum(s.intensity) !== null &&
+        toFiniteNum(s.intensity) >= 7.0 &&
+        typeof s.metrics?.vo2MlKgMin === "number" &&
+        s.metrics.vo2MlKgMin > 15 &&
+        (typeof s.metrics?.rq !== "number" || s.metrics.rq <= 1.03)
+    );
+    const incPct = typeof submaxStepIncline === "number" ? submaxStepIncline : 1;
+    const grade = incPct / 100;
+    // Extra O2 cost above 1% incline is ~9 ml/kg/km per 1% grade
+    const extraGradeAllowance = Math.max(0, incPct - 1.0) * 9.0;
+    const highEconWarn = 238 + extraGradeAllowance;
+    const highEconErr = 252 + extraGradeAllowance;
+    const lowEconWarn = 168;
+    const lowEconErr = 158;
+
+    // Prefer aerobic steady-state running economy (>= 7.5 km/t, RQ <= 1.02)
+    const aeroEconSteps = cleanRunSteps.filter(
+      (s) =>
+        toFiniteNum(s.intensity) >= 7.5 &&
+        (typeof s.metrics?.rq !== "number" || s.metrics.rq <= 1.02) &&
+        typeof s.metrics?.economyValue === "number" &&
+        Number.isFinite(s.metrics.economyValue)
+    );
+    const aeroRunEcon = aeroEconSteps.length >= 2
+      ? aeroEconSteps.reduce((acc, s) => acc + s.metrics.economyValue, 0) / aeroEconSteps.length
+      : (typeof meanEconomy === "number" && Number.isFinite(meanEconomy) ? meanEconomy : null);
+
+    let medDev = null;
+    if (cleanRunSteps.length >= 2) {
+      const runDevs = cleanRunSteps.map((s) => {
+        const vMmin = (toFiniteNum(s.intensity) * 1000) / 60;
+        const expVo2 = 0.2 * vMmin + 0.9 * vMmin * grade + 3.5;
+        return ((s.metrics.vo2MlKgMin - expVo2) / expVo2) * 100;
+      });
+      medDev = medianOf(runDevs);
+    }
+
+    // Always store clean baseline metrics so Lab QC computes true medians across ALL tests (not just outliers!)
+    calibrationAnomaly.metrics = {
+      slopeMlPerW: null,
+      slopeR2: null,
+      aeroGePct: null,
+      runEconMlKgKm: aeroRunEcon !== null ? Math.round(aeroRunEcon) : null,
+      acsmDevPct: medDev !== null ? +medDev.toFixed(0) : null,
+      stepCount: Math.max(cleanRunSteps.length, aeroEconSteps.length)
+    };
+
+    const isHighEcon = aeroRunEcon !== null && aeroRunEcon >= highEconWarn;
+    const isLowEcon = aeroRunEcon !== null && aeroRunEcon <= lowEconWarn;
+    const isHighAcsm = medDev !== null && medDev >= 17.0;
+    const isLowAcsm = medDev !== null && medDev <= -17.0;
+
+    if (isHighEcon || isHighAcsm || isLowEcon || isLowAcsm) {
+      const isHigh = isHighEcon || isHighAcsm;
+      const isSevere =
+        (aeroRunEcon !== null && (aeroRunEcon >= highEconErr || aeroRunEcon <= lowEconErr)) ||
+        (medDev !== null && Math.abs(medDev) >= 23.0) ||
+        (isHighEcon && isHighAcsm) ||
+        (isLowEcon && isLowAcsm);
+
+      const parts = [];
+      if (aeroRunEcon !== null) {
+        parts.push(`Løbeøkonomi = ${Math.round(aeroRunEcon)} ml/kg/km (normalt ~185–225 ml/kg/km ved ${incPct.toFixed(1)}% hældning)`);
+      }
+      if (medDev !== null) {
+        parts.push(`VO2 afviger ${medDev > 0 ? "+" : ""}${medDev.toFixed(0)}% ift. ACSM-løbekrav`);
+      }
+
+      calibrationAnomaly = {
+        hasAnomaly: true,
+        severity: isSevere ? "error" : "warning",
+        direction: isHigh ? "high_vo2_or_low_watt" : "low_vo2_or_high_watt",
+        title: isHigh
+          ? "Meget høj løbeøkonomi / VO2 pr. km/t (tjek VO2-overvurdering, vægt eller hældning)"
+          : "Usædvanligt lavt VO2-krav pr. km/t (tjek maskelækage, vægt eller båndhastighed)",
+        summary: `${parts.join(" · ")}. ${
+          isHigh
+            ? "Hvis gasanalysatoren måler VO2/flow for højt (eller vægten står for lavt), bliver både konditallet overvurderet og løbeøkonomien kunstigt høj (dårlig)."
+            : "Et usædvanligt lavt iltkrav skyldes ofte utæt maske, for højt indtastet vægt eller løbebåndskalibrering."
+        }`,
+        metrics: {
+          slopeMlPerW: null,
+          slopeR2: null,
+          aeroGePct: null,
+          runEconMlKgKm: aeroRunEcon !== null ? Math.round(aeroRunEcon) : null,
+          acsmDevPct: medDev !== null ? +medDev.toFixed(0) : null,
+          stepCount: Math.max(cleanRunSteps.length, aeroEconSteps.length)
+        },
+        checklist: isHigh
+          ? [
+              "Tjek om vægten (kg) i testen er tastet for lavt, eller om løbebåndets reelle hældning (%) var højere end angivet.",
+              "Tjek 3-liters sprøjtekalibrering (flow/volumen) og O2-gaskalibrering — overvurderet VO2 løfter konditallet og giver kunstigt dårlig løbeøkonomi.",
+              "Vurdér om løberen reelt har en meget tung/uøkonomisk løbestil eller løb anspændt med masken på."
+            ]
+          : [
+              "Kontrollér masken for utæthed omkring næse og kinder (lækage trækker både VO2 og ml/kg/km kunstigt ned).",
+              "Tjek om vægten (kg) er tastet for højt, eller om løbebåndets hastighed viser mere end båndet reelt kører.",
+              "Udfør 3-liters sprøjtekalibrering og O2/CO2-kalibrering på gasanalysatoren."
+            ]
+      };
+    }
+  }
+
   return {
-    hasAnyAlert: hrAnomaly.hasAnomaly || rqAnomaly.hasAnomaly,
+    hasAnyAlert: hrAnomaly.hasAnomaly || rqAnomaly.hasAnomaly || calibrationAnomaly.hasAnomaly,
     hrAnomaly,
     rqAnomaly,
+    calibrationAnomaly,
     lactateBaselineNotice
   };
 }
