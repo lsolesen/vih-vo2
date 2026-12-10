@@ -55,17 +55,17 @@ export const DEFAULT_LAB_SETTINGS = {
     customLogoDataUrl: "",
     orgName: "Vejle Idrætshøjskole"
   },
-  defaultGasAnalyzer: "Innocor",
-  defaultLactateMeter: "Lactate Pro 2",
+  defaultGasAnalyzer: "",
+  defaultLactateMeter: "",
   lastTester: "",
-  knownGasAnalyzers: ["Innocor", "Cosmed", " Oxycon / Jaeger", "Kun laktat (uden maske)"],
-  knownLactateMeters: ["Lactate Pro 2", "Lactate Scout 4", "Biosen C-Line", "Lactate Plus", " Ingen laktatmåling"],
+  knownGasAnalyzers: [],
+  knownLactateMeters: [],
   knownTesters: []
 };
 
 export function ensureLabSettings(state) {
   if (!state.labSettings) {
-    state.labSettings = { ...DEFAULT_LAB_SETTINGS, knownTesters: [] };
+    state.labSettings = { ...DEFAULT_LAB_SETTINGS, knownGasAnalyzers: [], knownLactateMeters: [], knownTesters: [] };
   } else {
     state.labSettings = {
       ...DEFAULT_LAB_SETTINGS,
@@ -74,29 +74,39 @@ export function ensureLabSettings(state) {
         ...DEFAULT_LAB_SETTINGS.branding,
         ...(state.labSettings.branding || {})
       },
-      knownGasAnalyzers: Array.from(new Set([...DEFAULT_LAB_SETTINGS.knownGasAnalyzers, ...(state.labSettings.knownGasAnalyzers || [])])).map((s) => s.trim()).filter(Boolean),
-      knownLactateMeters: Array.from(new Set([...DEFAULT_LAB_SETTINGS.knownLactateMeters, ...(state.labSettings.knownLactateMeters || [])])).map((s) => s.trim()).filter(Boolean),
       knownTesters: Array.from(new Set(state.labSettings.knownTesters || [])).map((s) => s.trim()).filter(Boolean)
     };
   }
-  // Harvest any testers / meters / machines already entered on tests
+
+  // Strictly build knownGasAnalyzers & knownLactateMeters ONLY from equipment actually used on tests (plus user-pinned default if any) — zero pre-invented equipment!
+  const activeGasAnalyzers = [];
+  const activeLactateMeters = [];
+  if (state.labSettings.defaultGasAnalyzer?.trim()) {
+    activeGasAnalyzers.push(state.labSettings.defaultGasAnalyzer.trim());
+  }
+  if (state.labSettings.defaultLactateMeter?.trim()) {
+    activeLactateMeters.push(state.labSettings.defaultLactateMeter.trim());
+  }
+
   for (const ath of state.athletes || []) {
     for (const t of ath.tests || []) {
       if (!t.equipment) {
         t.equipment = {
-          gasAnalyzer: state.labSettings.defaultGasAnalyzer,
-          lactateMeter: state.labSettings.defaultLactateMeter,
+          gasAnalyzer: state.labSettings.defaultGasAnalyzer || "",
+          lactateMeter: state.labSettings.defaultLactateMeter || "",
           tester: state.labSettings.lastTester || ""
         };
       }
       if (t.equipment.tester && !state.labSettings.knownTesters.includes(t.equipment.tester.trim())) {
         state.labSettings.knownTesters.push(t.equipment.tester.trim());
       }
-      if (t.equipment.gasAnalyzer && !state.labSettings.knownGasAnalyzers.includes(t.equipment.gasAnalyzer.trim())) {
-        state.labSettings.knownGasAnalyzers.push(t.equipment.gasAnalyzer.trim());
+      const ga = String(t.equipment.gasAnalyzer || "").trim();
+      if (ga && !activeGasAnalyzers.includes(ga)) {
+        activeGasAnalyzers.push(ga);
       }
-      if (t.equipment.lactateMeter && !state.labSettings.knownLactateMeters.includes(t.equipment.lactateMeter.trim())) {
-        state.labSettings.knownLactateMeters.push(t.equipment.lactateMeter.trim());
+      const lm = String(t.equipment.lactateMeter || "").trim();
+      if (lm && !activeLactateMeters.includes(lm)) {
+        activeLactateMeters.push(lm);
       }
       if (t.templateKey === "run_combined" || t.templateKey === "cycle_combined" || t.protocolType === "combined_submax_max") {
         t.protocolType = "combined_submax_max";
@@ -121,6 +131,9 @@ export function ensureLabSettings(state) {
       state.labSettings.knownCategories.push(ath.profile.category.trim());
     }
   }
+  state.labSettings.knownGasAnalyzers = activeGasAnalyzers;
+  state.labSettings.knownLactateMeters = activeLactateMeters;
+
   const activeAssignedTags = [];
   for (const ath of state.athletes || []) {
     for (const singleTag of parseAthleteTags(ath.profile)) {
@@ -262,17 +275,16 @@ export function buildDefaultMaxPhase(modality, weightKg = null, wizardConfig = n
   const isCycling = modality === "cycling";
   const realW = Number(weightKg) > 0 ? Number(weightKg) : null;
   if (isCycling) {
-    const lastSubW = Number(existingSteps?.[existingSteps.length - 1]?.intensity) || Math.round((realW || 75) * 3.2);
-    const target5m = Number(wizardConfig?.allOutTargetWatt) || Math.round((lastSubW * 1.18) / 5) * 5;
+    // 5-min All-Out on Cycling: 5 × 1-minute intervals with EMPTY Watt by default (not a ramp, no guessed Watts!)
     const steps = Array.from({ length: 5 }, (_, idx) => ({
       id: `ms_${Date.now()}_${idx + 1}`,
       name: `Min ${idx}–${idx + 1}`,
-      startTime: `${String(idx).padStart(2, "0")}:00`,
-      endTime: `${String(idx + 1).padStart(2, "0")}:00`,
-      intensity: target5m,
+      startTime: "",
+      endTime: "",
+      intensity: null,
       lactate: null,
       hr: null,
-      inclineOrWkg: realW ? +(target5m / realW).toFixed(2) : null,
+      inclineOrWkg: null,
       fromRow: null,
       toRow: null,
       vo2Lmin: null,
@@ -286,7 +298,7 @@ export function buildDefaultMaxPhase(modality, weightKg = null, wizardConfig = n
       fileMode: "same_file",
       innocor: null,
       allOutWatt: null,
-      targetAllOutWatt: target5m,
+      targetAllOutWatt: null,
       allOutDurationSec: 300,
       fromRow: null,
       toRow: null,
@@ -371,16 +383,15 @@ export function createTestOption(modality, tplKey, testNumber = 1, baseMetrics =
 
   let steps = [];
   if (tpl.key === "cycle_5min_allout") {
-    const startW = Number(wizardConfig?.startIntensity) || Math.round(calcW * 4.0);
-    steps = [{
-      id: `s_${Date.now()}_1`,
-      name: "5 min All-Out",
-      startTime: "00:00",
-      endTime: "05:00",
-      intensity: startW,
+    steps = Array.from({ length: 5 }, (_, idx) => ({
+      id: `s_${Date.now()}_${idx + 1}`,
+      name: `Min ${idx}–${idx + 1}`,
+      startTime: "",
+      endTime: "",
+      intensity: null,
       lactate: null,
       hr: null,
-      inclineOrWkg: weightKg ? +(startW / weightKg).toFixed(2) : null,
+      inclineOrWkg: null,
       fromRow: null,
       toRow: null,
       vo2Lmin: null,
@@ -389,7 +400,7 @@ export function createTestOption(modality, tplKey, testNumber = 1, baseMetrics =
       rf: null,
       rq: null,
       cvVo2Pct: null
-    }];
+    }));
   } else if (!isCycling && tpl.protocolType === "vo2_max") {
     const baseSpeed = Number(wizardConfig?.startIntensity) || 13.5;
     const flatMins = Number.isFinite(Number(wizardConfig?.rampFlatMinutes)) ? Math.max(1, Math.round(Number(wizardConfig.rampFlatMinutes))) : 2;
@@ -480,8 +491,8 @@ export function createTestOption(modality, tplKey, testNumber = 1, baseMetrics =
     reportCompareEnabled: true,
     fixedInclinePct: isCycling ? 0 : (Number.isFinite(Number(wizardConfig?.fixedInclinePct)) ? Number(wizardConfig.fixedInclinePct) : 1.0),
     equipment: {
-      gasAnalyzer: lab.defaultGasAnalyzer || "Innocor",
-      lactateMeter: lab.defaultLactateMeter || "Lactate Pro 2",
+      gasAnalyzer: lab.defaultGasAnalyzer || lab.knownGasAnalyzers?.[0] || "",
+      lactateMeter: lab.defaultLactateMeter || lab.knownLactateMeters?.[0] || "",
       tester: lab.lastTester || ""
     },
     sessionMetrics: {

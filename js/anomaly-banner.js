@@ -1,5 +1,6 @@
 // js/anomaly-banner.js — Prominent Data Anomaly Warnings (HR & Max-RQ) with instant inline Quick-Edit / Repair on both Data & Analysis tabs
 import { toFiniteNum } from "./physiology.js";
+import { extractStepAveragesFromInnocor, findRowRangeByEndTime } from "./innocor-parser.js";
 
 export function buildAnomalyAlertsHtml(test, analysis) {
   const diag = analysis?.dataDiagnostics;
@@ -40,6 +41,9 @@ export function buildAnomalyAlertsHtml(test, analysis) {
             <div class="anomaly-banner-desc">${esc(ha.summary)}</div>
           </div>
           <div class="btn-group">
+            ${test.innocor?.series?.some((r) => typeof r.hr === "number" && r.hr > 30) ? `
+              <button type="button" class="btn btn-secondary btn-xs" id="reloadHrFromInnocorQuickBtn" title="Genberegn trinnenes puls direkte fra Innocor-rækkerne (Fra # – Til #)">↻ Hent puls fra Innocor</button>
+            ` : ""}
             <button type="button" class="btn btn-primary btn-xs" id="toggleHrQuickFixBtn">✏️ Ret / indtast nye pulsværdier</button>
             ${flaggedSet.size > 0 || ha.flagMaxHr ? `
               <button type="button" class="btn btn-ghost btn-xs" id="clearBadHrQuickBtn" title="Sletter kun de fejlbehæftede pulstal, så de ikke forvrænger grafer og zoner">🗑️ Ryd fejl-puls</button>
@@ -201,6 +205,25 @@ export function bindAnomalyAlertEvents(container, { test, analysis, onSaveAndRer
       const frac = (i - anchorIdx) / spanSteps;
       stepInps[i].value = Math.round(anchorHr + frac * (endStepTarget - anchorHr));
     }
+  });
+
+  // 1-click refresh of all step HRs directly from Innocor rows
+  container.querySelector("#reloadHrFromInnocorQuickBtn")?.addEventListener("click", () => {
+    if (!test.innocor?.series?.length) return;
+    for (const st of test.steps || []) {
+      if ((!st.fromRow || !st.toRow) && st.endTime) {
+        const rr = findRowRangeByEndTime(test.innocor, st.endTime, 6);
+        if (rr) { st.fromRow = rr.fromRow; st.toRow = rr.toRow; }
+      }
+      if (st.fromRow && st.toRow) {
+        const ex = extractStepAveragesFromInnocor(test.innocor, st.fromRow, st.toRow);
+        if (ex && ex.hrAvg) {
+          st.hr = ex.hrAvg;
+          st.userManualHr = false;
+        }
+      }
+    }
+    onSaveAndRerender();
   });
 
   // Clear only the faulty HR numbers

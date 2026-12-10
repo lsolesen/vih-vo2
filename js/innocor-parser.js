@@ -765,22 +765,36 @@ export function parsePastedStepsFromOldSheet(rawText, existingSteps = [], modali
 // Upgraded interval detector combining VO2 drop + HR pause drop (>= 10 bpm) + final step capture!
 export function detectPauseSplitInSingleInnocor(innocor) {
   const series = innocor?.series || [];
-  if (series.length < 30) {
+  if (series.length < 24) {
     return { splitFound: false, submaxEndRow: series.length, maxStartRow: 1, maxEndRow: series.length };
   }
 
-  for (let i = 24; i < series.length - 12; i++) {
+  const cleanVo2 = (idx) => {
+    const pt = series[idx];
+    if (!pt || isMaskOffOrSpikeSample(pt, idx, series)) return 0;
+    return typeof pt.vo2Lmin === "number" && Number.isFinite(pt.vo2Lmin) ? pt.vo2Lmin : 0;
+  };
+
+  // 1) Explicit Clock Gap >= 50s OR Clock Reset (`sPrev - sCur >= 40`, e.g. 00:21:31 -> 00:00:10 when Del 2 Max is appended below Del 1 Submax in the same sheet!)
+  for (let i = 18; i < series.length - 8; i++) {
     const sPrev = series[i - 1]?.sec;
     const sCur = series[i]?.sec;
-    if (typeof sPrev === "number" && typeof sCur === "number" && sCur - sPrev >= 50) {
-      const subPrePeak = Math.max(...series.slice(0, i).map((x) => x.vo2Lmin || 0));
-      const maxPostPeak = Math.max(...series.slice(i).map((x) => x.vo2Lmin || 0));
+    const isForwardGap = typeof sPrev === "number" && typeof sCur === "number" && (sCur - sPrev >= 50);
+    const isClockReset = typeof sPrev === "number" && typeof sCur === "number" && sPrev >= 180 && (sPrev - sCur >= 40);
+    if (isForwardGap || isClockReset) {
+      let subPrePeak = 0;
+      for (let k = 0; k < i; k++) subPrePeak = Math.max(subPrePeak, cleanVo2(k));
+      let maxPostPeak = 0;
+      for (let k = i; k < series.length; k++) maxPostPeak = Math.max(maxPostPeak, cleanVo2(k));
+
       if (subPrePeak > 1.1 && maxPostPeak > 1.3) {
+        let subEndIdx = i - 1;
+        while (subEndIdx > 6 && cleanVo2(subEndIdx) < subPrePeak * 0.72) subEndIdx--;
         return {
           splitFound: true,
           reason: "clock_gap",
-          submaxEndRow: series[i - 1].seqRow,
-          pauseStartRow: series[i - 1].seqRow,
+          submaxEndRow: series[subEndIdx].seqRow,
+          pauseStartRow: series[subEndIdx].seqRow,
           pauseEndRow: series[i].seqRow,
           maxStartRow: series[i].seqRow,
           maxEndRow: series[series.length - 1].seqRow
@@ -789,31 +803,41 @@ export function detectPauseSplitInSingleInnocor(innocor) {
     }
   }
 
-  const minSubIdx = Math.min(36, Math.floor(series.length * 0.35));
-  const maxSearchEnd = series.length - 14;
+  // 2) Rest / Mask-Off Valley (continuous 10s timestamps where VO2 drops to rest or 0/null for >= 50s and then climbs back up to max!)
+  const minSubIdx = Math.min(30, Math.floor(series.length * 0.28));
+  const maxSearchEnd = series.length - 8;
   let bestValley = null;
   let i = minSubIdx;
+
   while (i < maxSearchEnd) {
-    const prePeak = Math.max(...series.slice(Math.max(0, i - 36), i).map((x) => x.vo2Lmin || 0));
-    const restThresh = Math.min(1.25, Math.max(0.85, prePeak * 0.50));
-    if (prePeak >= 1.4 && (series[i].vo2Lmin || 0) <= restThresh) {
+    let prePeak = 0;
+    for (let k = Math.max(0, i - 42); k < i; k++) prePeak = Math.max(prePeak, cleanVo2(k));
+    const restThresh = Math.min(1.45, Math.max(0.85, prePeak * 0.48));
+
+    if (prePeak >= 1.35 && cleanVo2(i) <= restThresh) {
       let j = i;
-      while (j < series.length - 8 && (series[j].vo2Lmin || 0) <= restThresh * 1.12) j++;
+      while (j < series.length - 5 && cleanVo2(j) <= restThresh * 1.15) j++;
       const valleyLen = j - i;
-      const postPeak = Math.max(...series.slice(j).map((x) => x.vo2Lmin || 0));
-      if (valleyLen >= 5 && postPeak >= prePeak * 0.88) {
-        const score = valleyLen * 100 + (postPeak - prePeak) * 50;
+      const valleyDurSec =
+        typeof series[i]?.sec === "number" && typeof series[Math.max(i, j - 1)]?.sec === "number"
+          ? series[Math.max(i, j - 1)].sec - series[i].sec + 10
+          : valleyLen * 10;
+
+      let postPeak = 0;
+      for (let k = j; k < series.length; k++) postPeak = Math.max(postPeak, cleanVo2(k));
+
+      if ((valleyLen >= 5 || valleyDurSec >= 50) && postPeak >= Math.min(2.0, prePeak * 0.78)) {
+        const score = Math.max(valleyLen * 10, valleyDurSec) * 10 + postPeak * 60;
         if (!bestValley || score > bestValley.score) {
           let subEndIdx = i - 1;
-          while (subEndIdx > 6 && (series[subEndIdx].vo2Lmin || 0) < prePeak * 0.75) subEndIdx--;
-          let maxStartIdx = j;
-          while (maxStartIdx < series.length - 8 && (series[maxStartIdx].vo2Lmin || 0) < Math.max(0.95, restThresh * 1.15)) maxStartIdx++;
+          while (subEndIdx > 6 && cleanVo2(subEndIdx) < prePeak * 0.72) subEndIdx--;
           bestValley = {
             score,
             submaxEndRow: series[subEndIdx].seqRow,
             pauseStartRow: series[i].seqRow,
             pauseEndRow: series[Math.max(i, j - 1)].seqRow,
-            maxStartRow: series[maxStartIdx].seqRow,
+            // Pass start of post-pause window; autoSliceContinuousRampIntervals will skip mask-fitting & light spin!
+            maxStartRow: series[Math.max(subEndIdx + 2, j - 2)].seqRow,
             maxEndRow: series[series.length - 1].seqRow
           };
         }
@@ -868,11 +892,24 @@ export function autoSliceContinuousStepIntervals(innocor, stepDurationMin = 4, r
   let startIdx = 0;
   while (startIdx < series.length - 8 && (series[startIdx].vo2Lmin || 0) < 0.72) startIdx++;
 
-  let peakVo2 = 0, peakRelIdx = startIdx;
-  for (let i = startIdx; i < series.length; i++) {
-    if ((series[i].vo2Lmin || 0) >= peakVo2) { peakVo2 = series[i].vo2Lmin || 0; peakRelIdx = i; }
+  // Never allow continuous submax step slicing to cross a restarted clock (e.g. 00:21:31 -> 00:00:10 appended in same sheet)
+  let clockResetCutoffIdx = series.length - 1;
+  for (let k = startIdx + 12; k < series.length; k++) {
+    const sp = series[k - 1]?.sec, sc = series[k]?.sec;
+    if (typeof sp === "number" && typeof sc === "number" && sp >= 180 && sp - sc >= 40) {
+      clockResetCutoffIdx = k - 1;
+      break;
+    }
   }
-  let endWorkIdx = series.length - 1;
+
+  let peakVo2 = 0, peakRelIdx = startIdx;
+  for (let i = startIdx; i <= clockResetCutoffIdx; i++) {
+    if (!isMaskOffOrSpikeSample(series[i], i, series) && (series[i].vo2Lmin || 0) >= peakVo2) {
+      peakVo2 = series[i].vo2Lmin || 0;
+      peakRelIdx = i;
+    }
+  }
+  let endWorkIdx = clockResetCutoffIdx;
   while (endWorkIdx > peakRelIdx && (series[endWorkIdx].vo2Lmin || 0) < peakVo2 * 0.68) endWorkIdx--;
 
   const durSec = Math.max(60, Math.round((Number(stepDurationMin) || 4) * 60));
@@ -885,7 +922,7 @@ export function autoSliceContinuousStepIntervals(innocor, stepDurationMin = 4, r
     let curEnd = curStart;
     if (typeof series[curStart].sec === "number") {
       const targetEndSec = startSec0 + stepNum * durSec;
-      while (curEnd + 1 <= endWorkIdx && typeof series[curEnd + 1].sec === "number" && series[curEnd + 1].sec <= targetEndSec + 4) curEnd++;
+      while (curEnd + 1 <= endWorkIdx && typeof series[curEnd + 1].sec === "number" && series[curEnd + 1].sec >= (series[curEnd].sec ?? 0) - 5 && series[curEnd + 1].sec <= targetEndSec + 4) curEnd++;
     } else {
       curEnd = Math.min(endWorkIdx, curStart + samplesPerStep - 1);
     }
@@ -992,8 +1029,20 @@ export function findRowRangeByEndTime(innocor, endTimeStr, windowSamples = 6, ra
   const targetSec = timeToSeconds(endTimeStr);
   if (targetSec === null) return null;
 
+  // If searching from start of file (minSeq <= 1), stop before any appended clock-reset recording so e.g. "03:00" matches Del 1 (#18) and never Del 2 (#147)!
+  let searchLimit = series.length;
+  if (minSeq <= 1) {
+    for (let k = 18; k < series.length; k++) {
+      const sp = series[k - 1]?.sec, sc = series[k]?.sec;
+      if (typeof sp === "number" && typeof sc === "number" && sp >= 180 && sp - sc >= 40) {
+        searchLimit = k;
+        break;
+      }
+    }
+  }
+
   let bestIdx = -1, bestDiff = Infinity;
-  for (let i = 0; i < series.length; i++) {
+  for (let i = 0; i < searchLimit; i++) {
     if (series[i].sec !== null) {
       const d = Math.abs(series[i].sec - targetSec);
       if (d < bestDiff) { bestDiff = d; bestIdx = i; }
@@ -1055,30 +1104,138 @@ export function extractStepAveragesFromInnocor(innocor, fromRow, toRow) {
   };
 }
 
+// Smart 1-minute slicer for Running Max-Ramp AND Cycling 5-min All-Out!
+// Never starts prematurely when the athlete puts the mask back on (0.9–1.4 L/min resting/light spin) — finds true All-Out / Ramp exercise onset!
 export function autoSliceContinuousRampIntervals(innocor, rangeOpts = {}) {
   const fullSeries = innocor?.series || [];
   const minSeq = Number(rangeOpts.minSeqRow) || 1;
   const maxSeq = Number(rangeOpts.maxSeqRow) || Infinity;
+  const isAllOut5Min = Boolean(rangeOpts.isAllOut5Min);
   const series = fullSeries.filter((s) => s.seqRow >= minSeq && s.seqRow <= maxSeq);
   if (series.length < 5) return [];
 
-  let startIdx = 0;
-  while (startIdx < series.length - 5 && (series[startIdx].vo2Lmin || 0) < 0.90) startIdx++;
+  const cleanV = (idx) => {
+    const pt = series[idx];
+    if (!pt || isMaskOffOrSpikeSample(pt, idx, series)) return 0;
+    return typeof pt.vo2Lmin === "number" && Number.isFinite(pt.vo2Lmin) ? pt.vo2Lmin : 0;
+  };
 
-  let peakIdx = startIdx;
-  for (let i = startIdx; i < series.length; i++) {
-    if (!isMaskOffOrSpikeSample(series[i], i, series) && (series[i].vo2Lmin || 0) >= (series[peakIdx].vo2Lmin || 0)) peakIdx = i;
+  // 1) Locate true physiological VO2 peak in this window (ignoring mask-off spikes!)
+  let peakIdx = 0;
+  let peakVo2 = 0;
+  for (let i = 0; i < series.length; i++) {
+    const v = cleanV(i);
+    if (v >= peakVo2) {
+      peakVo2 = v;
+      peakIdx = i;
+    }
   }
-  let endWorkIdx = peakIdx;
-  const peakVo2 = series[peakIdx].vo2Lmin || 0;
-  while (endWorkIdx + 1 < series.length && (series[endWorkIdx + 1].vo2Lmin || 0) >= peakVo2 * 0.85) endWorkIdx++;
+  if (peakVo2 <= 0.5) return [];
 
+  // 2) Locate exact end of active maximal effort (`endWorkIdx`) right before cooldown/stop drop!
+  let endWorkIdx = peakIdx;
+  while (endWorkIdx + 1 < series.length) {
+    const nxtV = cleanV(endWorkIdx + 1);
+    if (nxtV >= peakVo2 * 0.85) {
+      endWorkIdx++;
+    } else {
+      break;
+    }
+  }
+
+  // 3) Locate TRUE exercise surge onset (`surgeOnsetIdx`), skipping mask-fitting & light resting spin!
+  // During mask-fitting / sitting / light spin after pause, VO2 typically hovers around 0.4–1.45 L/min (< 36% of peakVo2).
+  // Once the All-Out or Max-Ramp actually begins, VO2 surges steeply past ~45% of peakVo2!
+  const activeThreshold = Math.max(1.55, peakVo2 * 0.44);
+  const lowRestCeiling = Math.max(1.38, peakVo2 * 0.34);
+
+  let firstActiveIdx = 0;
+  while (firstActiveIdx < peakIdx && cleanV(firstActiveIdx) < activeThreshold) {
+    firstActiveIdx++;
+  }
+
+  // Walk backward from `firstActiveIdx` down the steep climb until VO2 hits the flat pre-start baseline (max 2-3 samples = ~15-20s transit delay)
+  let surgeOnsetIdx = firstActiveIdx;
+  while (surgeOnsetIdx > 0 && (firstActiveIdx - surgeOnsetIdx) < 3) {
+    const prevVal = cleanV(surgeOnsetIdx - 1);
+    const curVal = cleanV(surgeOnsetIdx);
+    // Stop walking back if previous sample was flat or below resting ceiling
+    if (prevVal <= 0.25 || (prevVal < lowRestCeiling && curVal - prevVal < 0.22)) {
+      break;
+    }
+    surgeOnsetIdx--;
+  }
+
+  let startIdx = surgeOnsetIdx;
+
+  // 4) Special precision lock for Cycling 5-min All-Out (`isAllOut5Min = true`):
+  // The protocol is fixed at 5 minutes (300s = 5 × 60s ending at `endWorkIdx`).
+  // Check 300s before `endWorkIdx`: if the rider rode a full ~5-min effort (so 300s back aligns near `surgeOnsetIdx` without sitting in dead rest),
+  // anchor exact 5 × 1-minute intervals (`Min 0–1` .. `Min 4–5`)!
+  if (isAllOut5Min) {
+    const endSec = series[endWorkIdx]?.sec;
+    let back5MinIdx = Math.max(0, endWorkIdx - 29); // 30 samples of 10s = 300s
+    if (typeof endSec === "number") {
+      const targetStartSec = endSec - 290; // inclusive 30 samples: [t, t+290] = 300s
+      let bestD = Infinity;
+      for (let k = 0; k <= endWorkIdx; k++) {
+        if (typeof series[k]?.sec === "number") {
+          const d = Math.abs(series[k].sec - targetStartSec);
+          if (d < bestD) { bestD = d; back5MinIdx = k; }
+        }
+      }
+    }
+    // Check if samples right after `back5MinIdx` are dead rest (meaning athlete stopped early, e.g. 3.5 min all-out)
+    const earlyCheckEnd = Math.min(endWorkIdx, back5MinIdx + 4);
+    const earlySliceMaxVo2 = Math.max(...Array.from({ length: earlyCheckEnd - back5MinIdx + 1 }, (_, o) => cleanV(back5MinIdx + o)));
+    const back5IsDeadRest = (surgeOnsetIdx - back5MinIdx >= 5) && earlySliceMaxVo2 < lowRestCeiling;
+
+    if (!back5IsDeadRest) {
+      startIdx = back5MinIdx;
+    }
+
+    // Build up to 5 clean 1-minute intervals (`Min 0–1` .. `Min 4–5`) from `startIdx` to `endWorkIdx`
+    const totalSpanSamples = endWorkIdx - startIdx + 1;
+    const numMins = Math.max(1, Math.min(5, Math.round(totalSpanSamples / 6)));
+    const slices5 = [];
+    for (let m = 0; m < numMins; m++) {
+      const bStart = startIdx + Math.round((m * totalSpanSamples) / numMins);
+      const bEnd = m === numMins - 1
+        ? endWorkIdx
+        : Math.max(bStart, startIdx + Math.round(((m + 1) * totalSpanSamples) / numMins) - 1);
+      if (bStart > endWorkIdx) break;
+      const fromSeq = series[bStart].seqRow;
+      const toSeq = series[Math.min(endWorkIdx, bEnd)].seqRow;
+      const ex = extractStepAveragesFromInnocor(innocor, fromSeq, toSeq);
+      slices5.push({
+        stepIndex: m + 1,
+        name: `Min ${m}–${m + 1}`,
+        defaultIncline: 0,
+        fromRow: fromSeq,
+        toRow: toSeq,
+        startTime: ex?.fromMmSs || "",
+        endTime: ex?.toMmSs || "",
+        ...ex
+      });
+    }
+    return slices5;
+  }
+
+  // Standard Running Max-Ramp (1-minute contiguous slices from `startIdx` to `endWorkIdx`)
   const maxSlices = Number(rangeOpts.maxMinutes) || 12;
   const slices = [];
   let cur = startIdx, minNum = 1;
   while (cur <= endWorkIdx && slices.length < maxSlices) {
     if (endWorkIdx - cur + 1 < 3 && slices.length > 0) break;
-    const blockEnd = Math.min(endWorkIdx, cur + 5);
+    let blockEnd = Math.min(endWorkIdx, cur + 5);
+    if (typeof series[cur]?.sec === "number") {
+      const targetBlockEndSec = series[cur].sec + 50;
+      let bIdx = cur;
+      while (bIdx + 1 <= endWorkIdx && typeof series[bIdx + 1]?.sec === "number" && series[bIdx + 1].sec <= targetBlockEndSec + 4) {
+        bIdx++;
+      }
+      if (bIdx >= cur + 2) blockEnd = bIdx;
+    }
     const fromSeq = series[cur].seqRow;
     const toSeq = series[blockEnd].seqRow;
     const ex = extractStepAveragesFromInnocor(innocor, fromSeq, toSeq);

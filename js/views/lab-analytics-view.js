@@ -76,8 +76,8 @@ export function renderLabAnalyticsPage({ state, filters = {}, onFilterChange, on
         caloricEcon: an.deepPhysiology?.caloricEconomy?.meanKcalKgKm || null,
         minLac: (an.enrichedSteps || []).reduce((m, s) => (Number.isFinite(Number(s.lactate)) && Number(s.lactate) < m ? Number(s.lactate) : m), Infinity),
         peakLac: an.peakLactate,
-        gasAnalyzer: eq.gasAnalyzer || "Innocor",
-        lactateMeter: eq.lactateMeter || "Lactate Pro 2",
+        gasAnalyzer: eq.gasAnalyzer || "Ikke angivet",
+        lactateMeter: eq.lactateMeter || "Ikke angivet",
         tester: eq.tester || "Ikke angivet"
       });
     }

@@ -1205,18 +1205,31 @@ export function analyzeMaxProgressionAndPlateau({
 }) {
   const isRunning = test.modality === "running";
   const unit = isRunning ? "km/t" : "W";
-  const valid = (enrichedSteps || []).filter((s) => Number.isFinite(Number(s.intensity)) || Number.isFinite(Number(s.inclineOrWkg)));
+  const isCyclingAllOut = !isRunning && (test.protocolType === "combined_submax_max" || test.templateKey === "cycle_combined" || test.templateKey === "cycle_5min_allout" || test.protocolType === "vo2_max");
+  const overallAllOutW = !isRunning ? (toFiniteNum(test.maxPhase?.allOutWatt) || toFiniteNum(test.maxData?.intensity)) : null;
 
-  const speeds = valid.map((s) => Number(s.intensity)).filter((v) => Number.isFinite(v) && v > 0);
+  const valid = (enrichedSteps || []).filter(
+    (s) =>
+      !s.isIncomplete &&
+      (toFiniteNum(s.intensity) !== null ||
+        (isRunning && toFiniteNum(s.inclineOrWkg) !== null) ||
+        typeof s.metrics?.vo2Lmin === "number" ||
+        Number(s.hr) > 0)
+  );
+
+  const speeds = valid.map((s) => toFiniteNum(s.intensity)).filter((v) => v !== null && v > 0);
   const inclines = valid.map((s) => Number(s.inclineOrWkg) || 0);
 
   const speedSpan = speeds.length >= 2 ? Math.max(...speeds) - Math.min(...speeds) : 0;
   const inclineSpan = isRunning && inclines.length >= 2 ? Math.max(...inclines) - Math.min(...inclines) : 0;
 
-  // Determine what drives the workload increase!
-  let driver = "speed"; // 'incline' | 'speed' | 'combined'
+  // Determine what drives the workload progression!
+  let driver = "speed"; // 'incline' | 'speed' | 'combined' | 'allout_time'
   let driverLabel = isRunning ? "Hastigheds-stigning (km/t)" : "Effekt-stigning (Watt)";
-  if (isRunning && inclineSpan >= 0.5 && speedSpan < 0.3) {
+  if (isCyclingAllOut && (speeds.length < 2 || speedSpan < 5)) {
+    driver = "allout_time";
+    driverLabel = overallAllOutW ? `5 min All-Out (${Math.round(overallAllOutW)} W gns.)` : "5 min All-Out (1-minuts forløb)";
+  } else if (isRunning && inclineSpan >= 0.5 && speedSpan < 0.3) {
     driver = "incline";
     driverLabel = `Hældnings-rampe (% stigning v. fast ${speeds[0]?.toFixed(1) || ""} km/t)`;
   } else if (isRunning && inclineSpan >= 0.5 && speedSpan >= 0.3) {
@@ -1226,7 +1239,8 @@ export function analyzeMaxProgressionAndPlateau({
 
   // Build stage progression descriptors with theoretical ACSM O2 demand (mL/kg/min & L/min)
   const stages = valid.map((s, idx) => {
-    const spd = Number(s.intensity) || 0;
+    const rawInt = toFiniteNum(s.intensity);
+    const spd = rawInt ?? (isCyclingAllOut && overallAllOutW ? overallAllOutW : 0);
     const inc = isRunning ? (Number(s.inclineOrWkg) || 0) : 0;
     let acsmMlKgMin = null;
     if (isRunning && spd > 0) {
@@ -1238,21 +1252,31 @@ export function analyzeMaxProgressionAndPlateau({
     const acsmLmin = acsmMlKgMin !== null && weightKg > 0 ? (acsmMlKgMin * weightKg) / 1000 : null;
 
     let stageAxisLabel = "";
-    if (driver === "incline") {
-      // Distinguish multiple 0% warmup/start minutes (e.g. Min 0-1 @ 0%, Min 1-2 @ 0%) cleanly!
+    if (driver === "allout_time") {
+      stageAxisLabel = rawInt ? `${idx + 1}' (${Math.round(rawInt)}W)` : `Min ${idx + 1}'`;
+    } else if (driver === "incline") {
       stageAxisLabel = `${inc.toFixed(inc % 1 === 0 ? 0 : 1)}% (${idx + 1}')`;
     } else if (driver === "combined") {
       stageAxisLabel = `${spd.toFixed(1)}/${inc.toFixed(0)}%`;
     } else {
-      stageAxisLabel = isRunning ? `${spd.toFixed(1)}` : `${Math.round(spd)}`;
+      stageAxisLabel = isRunning ? `${spd.toFixed(1)}` : (rawInt ? `${Math.round(rawInt)}` : `Min ${idx + 1}'`);
+    }
+
+    let fullIntLbl = "All-Out";
+    if (isRunning) {
+      fullIntLbl = (inc > 0 || driver !== "speed") ? `${spd.toFixed(1)} km/t · ${inc.toFixed(inc % 1 === 0 ? 0 : 1)}%` : `${spd} ${unit}`;
+    } else if (rawInt !== null) {
+      fullIntLbl = `${Math.round(rawInt)} W`;
+    } else if (overallAllOutW) {
+      fullIntLbl = `All-Out (~${Math.round(overallAllOutW)} W gns)`;
     }
 
     return {
       index: idx + 1,
       isIncomplete: Boolean(s.isIncomplete),
-      name: s.name || `Trin ${idx + 1}`,
+      name: s.name || `Min ${idx}–${idx + 1}`,
       axisLabel: stageAxisLabel,
-      fullIntensityLabel: isRunning && (inc > 0 || driver !== "speed") ? `${spd.toFixed(1)} km/t · ${inc.toFixed(inc % 1 === 0 ? 0 : 1)}%` : `${spd} ${unit}`,
+      fullIntensityLabel: fullIntLbl,
       speed: spd,
       incline: inc,
       vo2Lmin: s.metrics.vo2Lmin,

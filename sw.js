@@ -1,5 +1,5 @@
-// sw.js — Sikker PWA Service Worker til VO2 & Laktat Test-Lab
-const CACHE_NAME = "vo2-test-lab-v87";
+// sw.js — Sikker PWA Service Worker til VO2 & Laktat Test-Lab (v92)
+const CACHE_NAME = "vo2-test-lab-v92";
 const PRECACHE_ASSETS = [
   "./",
   "./index.html",
@@ -19,13 +19,18 @@ self.addEventListener("install", (event) => {
   self.skipWaiting();
 });
 
+self.addEventListener("message", (event) => {
+  if (event.data && event.data.type === "SKIP_WAITING") {
+    self.skipWaiting();
+  }
+});
+
 self.addEventListener("activate", (event) => {
   event.waitUntil(
     caches.keys().then((keys) =>
       Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k)))
-    )
+    ).then(() => self.clients.claim())
   );
-  self.clients.claim();
 });
 
 self.addEventListener("fetch", (event) => {
@@ -44,7 +49,6 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // Undgå at cache/intercepte API-lignende stier
   if (req.cache === "only-if-cached" && req.mode !== "same-origin") {
     return;
   }

@@ -476,12 +476,12 @@ function updateLabEquipmentFromTest(updates = {}, pinAsDefault = false) {
     lab.lastTester = tName;
     if (tName && !lab.knownTesters.includes(tName)) lab.knownTesters.push(tName);
   }
-  if (updates.gasAnalyzer) {
+  if (updates.gasAnalyzer !== undefined) {
     const ga = updates.gasAnalyzer.trim();
     if (ga && !lab.knownGasAnalyzers.includes(ga)) lab.knownGasAnalyzers.push(ga);
     if (pinAsDefault) lab.defaultGasAnalyzer = ga;
   }
-  if (updates.lactateMeter) {
+  if (updates.lactateMeter !== undefined) {
     const lm = updates.lactateMeter.trim();
     if (lm && !lab.knownLactateMeters.includes(lm)) lab.knownLactateMeters.push(lm);
     if (pinAsDefault) lab.defaultLactateMeter = lm;
@@ -556,10 +556,10 @@ function renderAthleteDropdownMenu(filterText = "") {
     html += `<button type="button" class="athlete-dd-option athlete-dd-create" data-create-name="${esc(raw)}">
       <span>+ Opret ny udøver "${esc(raw)}"</span>
     </button>`;
-  }
-
-  if (!html) {
-    html = `<div class="help-text" style="padding:8px 10px;">Skriv et navn for at oprette udøver</div>`;
+  } else {
+    html += `<button type="button" class="athlete-dd-option athlete-dd-create" data-open-create-modal="1">
+      <span>+ Tilføj ny udøver...</span>
+    </button>`;
   }
 
   menu.innerHTML = html;
@@ -574,7 +574,8 @@ function renderAthleteDropdownMenu(filterText = "") {
   menu.querySelector(".athlete-dd-create")?.addEventListener("click", (e) => {
     const n = e.currentTarget.dataset.createName;
     menu.classList.add("hidden");
-    quickCreateAthleteAndOpenModal(n);
+    if (n) quickCreateAthleteAndOpenModal(n);
+    else openUserFormModal(null);
   });
 }
 
@@ -1046,20 +1047,107 @@ function renderHeaderAndTabs() {
   syncNavigationVisibility();
 }
 
-function openRawInnocorModal(customInnocor = null) {
+function buildRawInnocorCsvString(inn, { delimiter = ";", decimalComma = true } = {}) {
+  const series = inn?.series || [];
+  const fmtN = (v, dec = 3) => {
+    if (typeof v !== "number" || !Number.isFinite(v)) return "";
+    const s = v.toFixed(dec);
+    return decimalComma ? s.replace(".", ",") : s;
+  };
+  const headers = ["Række", "Tid", "Sekunder", "VO2 (L/min)", "VCO2 (L/min)", "VE (L/min)", "R-værdi (RQ)", "Puls (bpm)", "VE/VO2", "VE/VCO2", "Rf (1/min)"];
+  const lines = [headers.join(delimiter)];
+  for (const r of series) {
+    lines.push([
+      r.seqRow ?? "",
+      r.time || r.mmss || "",
+      r.sec ?? "",
+      fmtN(r.vo2Lmin, 3),
+      fmtN(r.vco2Lmin, 3),
+      fmtN(r.veLmin, 1),
+      fmtN(r.rq, 2),
+      typeof r.hr === "number" && Number.isFinite(r.hr) ? Math.round(r.hr) : "",
+      fmtN(r.veVo2, 1),
+      fmtN(r.veVco2, 1),
+      fmtN(r.rf, 1)
+    ].join(delimiter));
+  }
+  return lines.join("\r\n");
+}
+
+function openRawInnocorModal(arg = null) {
   const test = getActiveTest();
-  const inn = (customInnocor && Array.isArray(customInnocor.series)) ? customInnocor : test?.innocor;
+  const ath = getActiveAthlete();
+  const isContextObj = arg && typeof arg === "object" && !Array.isArray(arg.series) && ("innocor" in arg || "onResetRawData" in arg);
+  const inn = isContextObj
+    ? arg.innocor
+    : ((arg && Array.isArray(arg.series)) ? arg : test?.innocor);
+
   const modal = document.getElementById("rawInnocorModal");
+  const titleEl = document.getElementById("rawInnocorModalTitle");
   const body = document.getElementById("rawInnocorModalBody");
   if (!inn || !modal || !body) return;
 
+  const slotLabel = (isContextObj && arg.slotLabel) || "Rå Innocor-tidsserie";
+  if (titleEl) titleEl.textContent = slotLabel;
+
   const series = inn.series || [];
+  const hasActions = Boolean(isContextObj && (arg.onTriggerFileReplace || arg.onOpenPasteReplace || arg.onResetRawData));
+
   body.innerHTML = `
-    <p class="help-text">Fil: <code>${esc(inn.fileName)}</code> · Viser ${series.length} rækker (10-sek målinger).</p>
-    <div class="table-responsive" style="max-height:62vh;">
+    <div class="raw-modal-toolbar mb-12">
+      <div class="raw-modal-meta">
+        <div><strong>Fil / kilde:</strong> <code>${esc(inn.fileName || "Indlæst tidsserie")}</code></div>
+        <div class="help-text">${series.length} målinger (10-sek intervaller)${inn.hasHrColumn ? " · Inkl. pulskolonne" : " · Uden pulskolonne"}</div>
+      </div>
+
+      <div class="raw-modal-actions">
+        ${hasActions && arg.onTriggerFileReplace ? `
+          <button type="button" id="rawModalReplaceFileBtn" class="btn btn-secondary btn-xs" title="Upload en anden Innocor / Excel / CSV fil">
+            📂 Skift fil
+          </button>
+        ` : ""}
+        ${hasActions && arg.onOpenPasteReplace ? `
+          <button type="button" id="rawModalPasteSheetBtn" class="btn btn-secondary btn-xs" title="Kopiér og indsæt nye rådata fra Google Sheets eller Excel (Ctrl+V)">
+            📋 Indsæt rådata (Ctrl+V)
+          </button>
+        ` : ""}
+        <button type="button" id="rawModalCopyTsvBtn" class="btn btn-ghost btn-xs" title="Kopiér rådata til udklipsholder (klar til Ctrl+V i Excel eller Google Sheets)">
+          📄 Kopiér
+        </button>
+        <button type="button" id="rawModalExportCsvBtn" class="btn btn-primary btn-xs" title="Download rådata som CSV-fil (semikolon-separeret til dansk Excel)">
+          ⬇️ Eksportér CSV
+        </button>
+        ${hasActions && arg.onResetRawData ? `
+          <button type="button" id="rawModalToggleResetBtn" class="btn btn-danger btn-xs" title="Fjern og nulstil de indlæste rådata på denne test">
+            🗑️ Nulstil rådata
+          </button>
+        ` : ""}
+      </div>
+    </div>
+
+    <div id="rawModalResetConfirmBox" class="raw-reset-confirm-box hidden mb-12">
+      <div class="flex-between" style="gap:12px;flex-wrap:wrap;">
+        <div>
+          <strong style="color:#991b1b;">⚠️ Nulstil og slet indlæste rådata fra denne test?</strong>
+          <div class="help-text" style="color:#7f1d1d;margin-top:2px;">
+            Dine indtastede <strong>laktatmålinger</strong> og <strong>hastigheder / watt</strong> på trinnene bevares altid.
+          </div>
+          <label class="checkbox-inline mt-8" style="font-size:12px;font-weight:600;color:#0f1d2d;">
+            <input type="checkbox" id="rawModalClearStepGasChk" checked />
+            <span>Ryd samtidig de udtrukne gas- og rækketal (VO2, VCO2, VE, R-værdi og Fra#/Til#) fra trintabellen</span>
+          </label>
+        </div>
+        <div class="btn-group">
+          <button type="button" id="rawModalCancelResetBtn" class="btn btn-ghost btn-xs">Annullér</button>
+          <button type="button" id="rawModalConfirmResetBtn" class="btn btn-danger btn-sm">🗑️ Slet rådata nu</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="table-responsive" style="max-height:58vh;border:1px solid var(--border-color);border-radius:8px;">
       <table class="data-table">
         <thead>
-          <tr><th>#</th><th>Tid</th><th>VO2 (L/min)</th><th>VCO2 (L/min)</th><th>VE (L/min)</th><th>RQ</th><th>Puls</th><th>VE/VO2</th><th>VE/VCO2</th><th>Rf</th></tr>
+          <tr><th>#</th><th>Tid</th><th>VO2 (L/min)</th><th>VCO2 (L/min)</th><th>VE (L/min)</th><th>R-værdi</th><th>Puls</th><th>VE/VO2</th><th>VE/VCO2</th><th>Rf</th></tr>
         </thead>
         <tbody>
           ${series.map((r) => `
@@ -1079,7 +1167,74 @@ function openRawInnocorModal(customInnocor = null) {
       </table>
     </div>
   `;
+
   modal.classList.remove("hidden");
+
+  document.getElementById("rawModalReplaceFileBtn")?.addEventListener("click", () => {
+    if (isContextObj && arg.onTriggerFileReplace) {
+      arg.onTriggerFileReplace();
+    }
+  });
+
+  document.getElementById("rawModalPasteSheetBtn")?.addEventListener("click", () => {
+    modal.classList.add("hidden");
+    if (isContextObj && arg.onOpenPasteReplace) {
+      arg.onOpenPasteReplace();
+    }
+  });
+
+  document.getElementById("rawModalCopyTsvBtn")?.addEventListener("click", async () => {
+    const tsv = buildRawInnocorCsvString(inn, { delimiter: "\t", decimalComma: true });
+    try {
+      await navigator.clipboard.writeText(tsv);
+      const btn = document.getElementById("rawModalCopyTsvBtn");
+      if (btn) {
+        const orig = btn.textContent;
+        btn.textContent = "✓ Kopieret!";
+        setTimeout(() => { btn.textContent = orig; }, 1800);
+      }
+    } catch {
+      alert("Kunne ikke kopiere automatisk — brug Eksportér CSV i stedet.");
+    }
+  });
+
+  document.getElementById("rawModalExportCsvBtn")?.addEventListener("click", () => {
+    // UTF-8 BOM + semicolon + Danish decimal comma opens cleanly in Danish Excel in 1 double-click!
+    const csvContent = "\uFEFF" + buildRawInnocorCsvString(inn, { delimiter: ";", decimalComma: true });
+    const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const aName = String((isContextObj && arg.athleteName) || ath?.profile?.name || "udoever")
+      .toLowerCase()
+      .replace(/[^a-z0-9æøå]+/gi, "-")
+      .replace(/^-|-$/g, "");
+    const tLbl = String((isContextObj && arg.testLabel) || test?.label || "test")
+      .toLowerCase()
+      .replace(/[^a-z0-9æøå]+/gi, "-")
+      .replace(/^-|-$/g, "");
+    const dStr = (isContextObj && arg.testDate) || test?.date || new Date().toISOString().slice(0, 10);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `raadata-${aName}-${tLbl}-${dStr}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1500);
+  });
+
+  const confirmBox = document.getElementById("rawModalResetConfirmBox");
+  document.getElementById("rawModalToggleResetBtn")?.addEventListener("click", () => {
+    confirmBox?.classList.toggle("hidden");
+  });
+  document.getElementById("rawModalCancelResetBtn")?.addEventListener("click", () => {
+    confirmBox?.classList.add("hidden");
+  });
+  document.getElementById("rawModalConfirmResetBtn")?.addEventListener("click", () => {
+    const clearGas = Boolean(document.getElementById("rawModalClearStepGasChk")?.checked);
+    modal.classList.add("hidden");
+    if (isContextObj && arg.onResetRawData) {
+      arg.onResetRawData(clearGas);
+    }
+  });
 }
 
 function resolveLiveTargetByIds(ownerAthleteId, ownerTestId) {
@@ -1396,7 +1551,7 @@ function renderWizardInputs() {
         const incPct = i < flatM ? 0 : +(Number(wizardState.rampFirstJumpPct) + (i - flatM) * Number(wizardState.rampInclineStep)).toFixed(1);
         stagePills.push(`<span class="sw-stage-pill">${i}–${i + 1}' <span>${wizardState.startIntensity} · ${incPct}%</span></span>`);
       } else if (is5MinAllOut) {
-        stagePills.push(`<span class="sw-stage-pill">5 min All-Out: <span>~${wizardState.startIntensity} W</span></span>`);
+        stagePills.push(`<span class="sw-stage-pill">5 min All-Out: <span>5 × 1 min intervaller</span></span>`);
       } else {
         const val = +(Number(wizardState.startIntensity) + i * Number(wizardState.increment)).toFixed(1);
         const paceHint = isRunning && val > 0 ? ` (${speedToPaceMmSs(val)})` : "";
@@ -1405,7 +1560,7 @@ function renderWizardInputs() {
     }
     if (isCombined && isRunning) stagePills.push(`<span class="sw-stage-pill" style="border-color:#f87171;color:#fecaca;">Pause → Max-Rampe: <span>${wizardState.rampSpeedKmh} km/t + stigning</span></span>`);
     else if (isCombined && !isRunning) {
-      stagePills.push(`<span class="sw-stage-pill" style="border-color:#fb923c;color:#fed7aa;">Del 2: <span>5 min All-Out (~${wizardState.allOutTargetWatt} W)</span></span>`);
+      stagePills.push(`<span class="sw-stage-pill" style="border-color:#fb923c;color:#fed7aa;">Del 2: <span>5 min All-Out (5 × 1 min)</span></span>`);
       stagePills.push(`<span class="sw-stage-pill" style="border-color:#c084fc;color:#e9d5ff;">Del 3: <span>Peak Power sprints</span></span>`);
     }
     sumEl.innerHTML = `${telemetryChips}<div class="sw-stage-track">${stagePills.join("")}</div>`;
@@ -2703,14 +2858,96 @@ function bindEvents() {
 
 function esc(s) { return String(s || "").replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;"); }
 
-document.addEventListener("DOMContentLoaded", () => {
-  if ("serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "localhost" || location.hostname === "127.0.0.1")) {
-    window.addEventListener("load", () => {
-      navigator.serviceWorker.register("./sw.js").catch((err) => {
-        console.warn("Service worker kunne ikke registreres:", err);
+function showPwaUpdateBanner(reg = null) {
+  if (document.getElementById("pwaUpdateToastBanner")) return;
+  const bar = document.createElement("div");
+  bar.id = "pwaUpdateToastBanner";
+  bar.className = "pwa-update-banner no-print";
+  bar.setAttribute("role", "status");
+  bar.setAttribute("aria-live", "polite");
+  bar.innerHTML = `
+    <div class="pwa-upd-content">
+      <span class="pwa-upd-dot" aria-hidden="true"></span>
+      <span class="pwa-upd-text"><strong>Ny version klar</strong> – klik for at opdatere</span>
+    </div>
+    <div class="pwa-upd-actions">
+      <button type="button" id="pwaApplyUpdateNowBtn" class="pwa-upd-btn">🔄 Opdatér nu</button>
+      <button type="button" id="pwaDismissUpdateBtn" class="pwa-upd-close" title="Skjul påmindelse" aria-label="Luk">✕</button>
+    </div>
+  `;
+  document.body.appendChild(bar);
+
+  document.getElementById("pwaApplyUpdateNowBtn")?.addEventListener("click", () => {
+    const btn = document.getElementById("pwaApplyUpdateNowBtn");
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = "Opdaterer...";
+    }
+    try {
+      commitActiveWorkspaceInput();
+      saveState(state);
+    } catch {}
+    if (reg?.waiting) {
+      try { reg.waiting.postMessage({ type: "SKIP_WAITING" }); } catch {}
+    }
+    setTimeout(() => window.location.reload(), 160);
+  });
+
+  document.getElementById("pwaDismissUpdateBtn")?.addEventListener("click", () => {
+    bar.remove();
+  });
+}
+
+function setupPwaAutoUpdateNotifier() {
+  if (!("serviceWorker" in navigator)) return;
+  if (!(location.protocol === "https:" || location.hostname === "localhost" || location.hostname === "127.0.0.1")) return;
+
+  window.addEventListener("load", async () => {
+    try {
+      const hadControllerAtBoot = Boolean(navigator.serviceWorker.controller);
+      let updateShown = false;
+      let reg = null;
+      const triggerBanner = (registration) => {
+        if (updateShown) return;
+        updateShown = true;
+        showPwaUpdateBanner(registration);
+      };
+
+      navigator.serviceWorker.addEventListener("controllerchange", () => {
+        if (hadControllerAtBoot) {
+          triggerBanner(reg);
+        }
       });
-    });
-  }
+
+      reg = await navigator.serviceWorker.register("./sw.js", { updateViaCache: "none" });
+
+      if (reg.waiting && hadControllerAtBoot) {
+        triggerBanner(reg);
+      }
+
+      reg.addEventListener("updatefound", () => {
+        const newWorker = reg.installing;
+        if (!newWorker) return;
+        newWorker.addEventListener("statechange", () => {
+          if (newWorker.state === "installed" && navigator.serviceWorker.controller) {
+            triggerBanner(reg);
+          }
+        });
+      });
+
+      document.addEventListener("visibilitychange", () => {
+        if (document.visibilityState === "visible" && reg) {
+          reg.update().catch(() => {});
+        }
+      });
+    } catch (err) {
+      console.warn("Service worker kunne ikke registreres:", err);
+    }
+  });
+}
+
+document.addEventListener("DOMContentLoaded", () => {
+  setupPwaAutoUpdateNotifier();
 
   if (isIpadHelperMode()) {
     initIpadHelperMode();

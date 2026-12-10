@@ -1,4 +1,5 @@
 import { isMaskOffOrSpikeSample } from "./innocor-parser.js";
+function toampNum(v) { if (v === null || v === undefined || v === "") return null; const n = Number(v); return Number.isFinite(n) ? n : null; }
 // js/charts-svg.js — Reusable SVG graphs matching your spreadsheet charts (with optional faded previous-test overlays on Lactate+HR and HR+VO2!)
 
 export function svgLactateAndHrChart(steps, unit, lt1, lt2, { width = 580, height = 270, prevTests = [], interactive = false } = {}) {
@@ -272,7 +273,11 @@ function resolveStepAxisPositions(validSteps, unit, padL, pw) {
       return padL + ((incs[idx] - minInc) / spanInc) * pw;
     };
 
+    const allZeroIntensityAndIncline = Math.max(...ints) === 0 && Math.max(...incs) === 0;
     const tickLabels = validSteps.map((s, idx) => {
+      if (allZeroIntensityAndIncline) {
+        return { x: xAtIdx(idx), label: s.name || `Min ${idx + 1}'` };
+      }
       const inc = incs[idx];
       const incStr = `${inc % 1 === 0 ? inc.toFixed(0) : inc.toFixed(1)}%`;
       return {
@@ -679,7 +684,7 @@ export function svgFatChoAreaChart(steps, unit, { width = 540, height = 240 } = 
 }
 
 export function svgWassermanChart(steps, unit, { width = 540, height = 235 } = {}) {
-  const valid = (steps || []).filter((s) => !s.isIncomplete && (Number.isFinite(Number(s.intensity)) || Number.isFinite(Number(s.inclineOrWkg))) && typeof s.metrics?.veVo2 === "number");
+  const valid = (steps || []).filter((s) => !s.isIncomplete && (toampNum(s.intensity) !== null || toampNum(s.inclineOrWkg) !== null || typeof s.metrics?.vo2Lmin === "number") && typeof s.metrics?.veVo2 === "number");
   if (valid.length < 2) return `<p class="help-text">Kræver VE, VO2 &amp; VCO2 på mindst 2 trin for Wasserman VT1/VT2-graf.</p>`;
 
   const padL = 40, padR = 38, padT = 18, padB = 38;
@@ -731,7 +736,7 @@ export function svgWassermanChart(steps, unit, { width = 540, height = 235 } = {
 }
 
 export function svgVentilationRfChart(steps, unit, { width = 540, height = 235 } = {}) {
-  const valid = (steps || []).filter((s) => !s.isIncomplete && (Number.isFinite(Number(s.intensity)) || Number.isFinite(Number(s.inclineOrWkg))) && typeof s.metrics?.veLmin === "number");
+  const valid = (steps || []).filter((s) => !s.isIncomplete && (toampNum(s.intensity) !== null || toampNum(s.inclineOrWkg) !== null || typeof s.metrics?.vo2Lmin === "number") && typeof s.metrics?.veLmin === "number");
   if (valid.length < 2) return `<p class="help-text">Kræver VE &amp; Rf på mindst 2 trin.</p>`;
 
   const padL = 40, padR = 34, padT = 18, padB = 38;
