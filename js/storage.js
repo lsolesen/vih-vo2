@@ -78,9 +78,11 @@ export function ensureLabSettings(state) {
     };
   }
 
-  // Strictly build knownGasAnalyzers & knownLactateMeters ONLY from equipment actually used on tests (plus user-pinned default if any) — zero pre-invented equipment!
+  // Strictly build knownGasAnalyzers, knownLactateMeters & knownTesters ONLY from values actually used on active tests!
   const activeGasAnalyzers = [];
   const activeLactateMeters = [];
+  const activeTesters = [];
+  let totalTestsCount = 0;
   if (state.labSettings.defaultGasAnalyzer?.trim()) {
     activeGasAnalyzers.push(state.labSettings.defaultGasAnalyzer.trim());
   }
@@ -90,15 +92,17 @@ export function ensureLabSettings(state) {
 
   for (const ath of state.athletes || []) {
     for (const t of ath.tests || []) {
+      totalTestsCount++;
       if (!t.equipment) {
         t.equipment = {
           gasAnalyzer: state.labSettings.defaultGasAnalyzer || "",
           lactateMeter: state.labSettings.defaultLactateMeter || "",
-          tester: state.labSettings.lastTester || ""
+          tester: ""
         };
       }
-      if (t.equipment.tester && !state.labSettings.knownTesters.includes(t.equipment.tester.trim())) {
-        state.labSettings.knownTesters.push(t.equipment.tester.trim());
+      const tn = String(t.equipment.tester || "").trim();
+      if (tn && !activeTesters.includes(tn)) {
+        activeTesters.push(tn);
       }
       const ga = String(t.equipment.gasAnalyzer || "").trim();
       if (ga && !activeGasAnalyzers.includes(ga)) {
@@ -136,6 +140,10 @@ export function ensureLabSettings(state) {
   }
   state.labSettings.knownGasAnalyzers = activeGasAnalyzers;
   state.labSettings.knownLactateMeters = activeLactateMeters;
+  state.labSettings.knownTesters = activeTesters;
+  if (totalTestsCount > 0 && state.labSettings.lastTester && !activeTesters.includes(state.labSettings.lastTester.trim())) {
+    state.labSettings.lastTester = activeTesters[0] || "";
+  }
 
   const activeAssignedTags = [];
   for (const ath of state.athletes || []) {

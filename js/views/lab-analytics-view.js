@@ -1,6 +1,6 @@
 // js/views/lab-analytics-view.js — Cross-athlete & cross-test Lab Analytics with Top-Measurements Leaderboards on Core Metrics, Scatterplots, Progress & Equipment check
-import { analyzeTest, speedToPaceMmSs } from "../physiology.js";
-import { parseAthleteTags } from "../storage.js";
+import { analyzeTest, speedToPaceMmSs } from "../physiology.js?v=125";
+import { parseAthleteTags, isArchivedAthlete } from "../storage.js?v=125";
 
 export function renderLabAnalyticsPage({ state, filters = {}, onFilterChange, onOpenAthleteTest, onCloseLabPage }) {
   const container = document.getElementById("labPageContent");
@@ -8,11 +8,12 @@ export function renderLabAnalyticsPage({ state, filters = {}, onFilterChange, on
 
   const modFilter = filters.modality || "running";
   const sexFilter = filters.sex || "all";
-  const meterFilter = filters.lactateMeter || "all";
-  const machineFilter = filters.gasAnalyzer || "all";
-  const testerFilter = filters.tester || "all";
-  const categoryFilter = filters.category || "all";
-  const groupFilter = filters.groupTag || "all";
+  const rawMeterFilter = filters.lactateMeter || "all";
+  const rawMachineFilter = filters.gasAnalyzer || "all";
+  const rawTesterFilter = filters.tester || "all";
+  const rawCategoryFilter = filters.category || "all";
+  const rawGroupFilter = filters.groupTag || "all";
+  const includeArchived = Boolean(filters.includeArchived);
   const bestPerPersonOnly = filters.bestPerPerson !== false; // default true: show each person's best measurement in top lists
   const tableSortBy = filters.sortBy || "kondital"; // 'kondital' | 'vo2max' | 'lt2' | 'lt1' | 'economy' | 'date'
   const labSubTab = filters.subTab === "equipment" ? "equipment" : "cohort";
@@ -21,19 +22,19 @@ export function renderLabAnalyticsPage({ state, filters = {}, onFilterChange, on
   const metersSet = new Set();
   const machinesSet = new Set();
   const testersSet = new Set();
-  const categoriesSet = new Set(state.labSettings?.knownCategories || []);
+  const categoriesSet = new Set();
   const groupsSet = new Set();
+  const archivedCount = (state.athletes || []).filter((a) => isArchivedAthlete(a)).length;
 
   for (const ath of state.athletes || []) {
+    if (!includeArchived && isArchivedAthlete(ath)) continue;
     const prof = ath.profile || {};
-    if (prof.category) categoriesSet.add(prof.category);
     const pTags = parseAthleteTags(prof);
-    for (const tg of pTags) groupsSet.add(tg);
     for (const t of ath.tests || []) {
       const eq = t.equipment || {};
-      if (eq.lactateMeter) metersSet.add(eq.lactateMeter);
-      if (eq.gasAnalyzer) machinesSet.add(eq.gasAnalyzer);
-      if (eq.tester) testersSet.add(eq.tester);
+      const cleanGas = String(eq.gasAnalyzer || "").trim();
+      const cleanMeter = String(eq.lactateMeter || "").trim();
+      const cleanTester = String(eq.tester || "").trim();
 
       const an = analyzeTest(t, prof);
       const effVo2Max = an.vo2MaxLmin || an.deepPhysiology?.projectedVo2MaxLmin || null;
@@ -56,13 +57,24 @@ export function renderLabAnalyticsPage({ state, filters = {}, onFilterChange, on
       const hasAnyData = effKondital || effVo2Max || lt2Int || lt1Int || an.meanEconomy || peakSprintW;
       if (!hasAnyData) continue;
 
+      // Only populate filter options from valid tests in the currently selected discipline!
+      if (t.modality === modFilter) {
+        if (cleanMeter) metersSet.add(cleanMeter);
+        if (cleanGas) machinesSet.add(cleanGas);
+        if (cleanTester) testersSet.add(cleanTester);
+        if (prof.category && String(prof.category).trim()) categoriesSet.add(String(prof.category).trim());
+        for (const tg of pTags) {
+          if (tg) groupsSet.add(tg);
+        }
+      }
+
       allRecords.push({
         athleteId: ath.id,
         athleteName: prof.name || "Udøver",
         sex: prof.sex || "Mand",
-        category: prof.category || "",
-        groupTag: parseAthleteTags(prof).join(", "),
-        tagsList: parseAthleteTags(prof),
+        category: prof.category ? String(prof.category).trim() : "",
+        groupTag: pTags.join(", "),
+        tagsList: pTags,
         weightKg,
         test: t,
         analysis: an,
@@ -77,12 +89,18 @@ export function renderLabAnalyticsPage({ state, filters = {}, onFilterChange, on
         caloricEcon: an.deepPhysiology?.caloricEconomy?.meanKcalKgKm || null,
         minLac: (an.enrichedSteps || []).reduce((m, s) => (Number.isFinite(Number(s.lactate)) && Number(s.lactate) < m ? Number(s.lactate) : m), Infinity),
         peakLac: an.peakLactate,
-        gasAnalyzer: eq.gasAnalyzer || "Ikke angivet",
-        lactateMeter: eq.lactateMeter || "Ikke angivet",
-        tester: eq.tester || "Ikke angivet"
+        gasAnalyzer: cleanGas || "Ikke angivet",
+        lactateMeter: cleanMeter || "Ikke angivet",
+        tester: cleanTester || "Ikke angivet"
       });
     }
   }
+
+  const meterFilter = rawMeterFilter !== "all" && !metersSet.has(rawMeterFilter) ? "all" : rawMeterFilter;
+  const machineFilter = rawMachineFilter !== "all" && !machinesSet.has(rawMachineFilter) ? "all" : rawMachineFilter;
+  const testerFilter = rawTesterFilter !== "all" && !testersSet.has(rawTesterFilter) ? "all" : rawTesterFilter;
+  const categoryFilter = rawCategoryFilter !== "all" && !categoriesSet.has(rawCategoryFilter) ? "all" : rawCategoryFilter;
+  const groupFilter = rawGroupFilter !== "all" && !groupsSet.has(rawGroupFilter) ? "all" : rawGroupFilter;
 
   const filtered = allRecords.filter((r) => {
     if (r.test.modality !== modFilter) return false;
@@ -351,6 +369,11 @@ export function renderLabAnalyticsPage({ state, filters = {}, onFilterChange, on
               ${Array.from(testersSet).map((t) => `<option value="${esc(t)}" ${testerFilter === t ? "selected" : ""}>${esc(t)}</option>`).join("")}
             </select>
           </div>
+          ${archivedCount > 0 ? `
+            <label style="display:inline-flex;align-items:center;gap:5px;font-size:12px;font-weight:600;color:#475569;cursor:pointer;align-self:flex-end;padding-bottom:6px;">
+              <input type="checkbox" id="labIncludeArchivedToggle" ${includeArchived ? "checked" : ""} />
+              <span>Inkl. arkiverede (${archivedCount})</span>
+            </label>` : ""}
         </div>
 
         <div class="analysis-subtabs-bar mb-12" role="tablist" aria-label="Tværanalyse visning">
@@ -542,6 +565,7 @@ export function renderLabAnalyticsPage({ state, filters = {}, onFilterChange, on
       tester: document.getElementById("labTesterSelect")?.value || "all",
       category: document.getElementById("labCatSelect")?.value || "all",
       groupTag: document.getElementById("labGroupSelect")?.value || "all",
+      includeArchived: document.getElementById("labIncludeArchivedToggle")?.checked ?? includeArchived,
       bestPerPerson: document.getElementById("labBestPerPersonToggle")?.checked ?? true,
       sortBy: tableSortBy,
       subTab: labSubTab,
@@ -549,7 +573,7 @@ export function renderLabAnalyticsPage({ state, filters = {}, onFilterChange, on
     });
   };
 
-  ["labModSelect", "labSexSelect", "labCatSelect", "labGroupSelect", "labMachineSelect", "labMeterSelect", "labTesterSelect", "labBestPerPersonToggle"].forEach((id) => {
+  ["labModSelect", "labSexSelect", "labCatSelect", "labGroupSelect", "labMachineSelect", "labMeterSelect", "labTesterSelect", "labBestPerPersonToggle", "labIncludeArchivedToggle"].forEach((id) => {
     document.getElementById(id)?.addEventListener("change", () => emitFilter());
   });
 

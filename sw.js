@@ -1,16 +1,17 @@
-// sw.js — Sikker PWA Service Worker til VO2 & Laktat Test-Lab (v122)
-const APP_VERSION = "v122";
-const CACHE_NAME = "vo2-test-lab-v122";
+// sw.js — Sikker PWA Service Worker til VO2 & Laktat Test-Lab (v125)
+const APP_VERSION = "v125";
+const CACHE_NAME = "vo2-test-lab-v125";
 const PRECACHE_ASSETS = [
   "./",
   "./index.html",
   "./manifest.json",
   "./assets/pwa-icon.svg",
-  "./css/base.css",
-  "./css/layout.css",
-  "./css/components.css",
-  "./css/charts.css",
-  "./css/feedback-print.css"
+  "./css/base.css?v=125",
+  "./css/layout.css?v=125",
+  "./css/components.css?v=125",
+  "./css/charts.css?v=125",
+  "./css/feedback-print.css?v=125",
+  "./js/app.js?v=125"
 ];
 
 self.addEventListener("install", (event) => {
@@ -42,7 +43,6 @@ self.addEventListener("activate", (event) => {
     caches.keys().then((keys) =>
       Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k)))
     ).then(() => self.clients.claim()).then(async () => {
-      // Notify all open windows/monitors immediately when a new SW version takes control!
       const clients = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
       for (const client of clients) {
         client.postMessage({ type: "SW_ACTIVATED", version: APP_VERSION });
@@ -86,10 +86,10 @@ self.addEventListener("fetch", (event) => {
         return networkResp;
       })
       .catch(async () => {
-        const cached = await caches.match(req);
+        const cached = (await caches.match(req)) || (await caches.match(req, { ignoreSearch: true }));
         if (cached) return cached;
         if (req.mode === "navigate") {
-          const fallback = await caches.match("./index.html");
+          const fallback = (await caches.match("./index.html")) || (await caches.match("./index.html", { ignoreSearch: true }));
           if (fallback) return fallback;
         }
         return new Response("Offline — ressource ikke i cache", {

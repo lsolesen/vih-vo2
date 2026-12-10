@@ -1,5 +1,5 @@
 // js/views/tests-hub-view.js — Simple, fast Recent Tests list: Search by name + Filter by tester + Inline Assign Tester when missing + Newest tests on top
-import { parseAthleteTags, isArchivedAthlete, findProtocolMeta } from "../storage.js";
+import { parseAthleteTags, isArchivedAthlete, findProtocolMeta } from "../storage.js?v=125";
 
 let openAssignTesterKey = null; // `${athleteId}__${testId}`
 
@@ -74,18 +74,18 @@ export function renderTestsHubPage({
     return (b.updatedAt || 0) - (a.updatedAt || 0);
   });
 
-  const knownTesters = Array.from(
-    new Set([
-      ...(state.labSettings?.knownTesters || []).map((s) => String(s || "").trim()).filter(Boolean),
-      ...Array.from(testerCounts.keys())
-    ])
-  );
+  // Strictly only testers actually present on >= 1 test in the pool!
+  const activeTesterNames = Array.from(testerCounts.keys());
+  const knownTesters = activeTesterNames;
+  const effectiveTesterFilter = (testerFilter !== "all" && testerFilter !== "__none__" && !testerCounts.has(testerFilter))
+    ? "all"
+    : testerFilter;
 
   const filtered = allEntries.filter((e) => {
-    if (testerFilter !== "all") {
-      if (testerFilter === "__none__") {
+    if (effectiveTesterFilter !== "all") {
+      if (effectiveTesterFilter === "__none__") {
         if (e.tester) return false;
-      } else if (e.tester !== testerFilter) {
+      } else if (e.tester !== effectiveTesterFilter) {
         return false;
       }
     }
@@ -175,12 +175,12 @@ export function renderTestsHubPage({
           <input id="thubSearchInput" type="text" class="text-input" style="max-width:290px;" value="${esc(filters.search || "")}" placeholder="Søg på navn..." />
 
           <div class="filter-chip-bar">
-            <button type="button" class="filter-chip thub-tester-chip ${testerFilter === "all" ? "active" : ""}" data-tester="all">Alle testere (${allEntries.length})</button>
+            <button type="button" class="filter-chip thub-tester-chip ${effectiveTesterFilter === "all" ? "active" : ""}" data-tester="all">Alle testere (${allEntries.length})</button>
             ${knownTesters.map((tName) => {
               const cnt = testerCounts.get(tName) || 0;
-              return `<button type="button" class="filter-chip thub-tester-chip ${testerFilter === tName ? "active" : ""}" data-tester="${esc(tName)}">👤 ${esc(tName)} (${cnt})</button>`;
+              return `<button type="button" class="filter-chip thub-tester-chip ${effectiveTesterFilter === tName ? "active" : ""}" data-tester="${esc(tName)}">👤 ${esc(tName)} (${cnt})</button>`;
             }).join("")}
-            ${unassignedTesterCount > 0 ? `<button type="button" class="filter-chip thub-tester-chip ${testerFilter === "__none__" ? "active" : ""}" data-tester="__none__">Uden tester (${unassignedTesterCount})</button>` : ""}
+            ${unassignedTesterCount > 0 ? `<button type="button" class="filter-chip thub-tester-chip ${effectiveTesterFilter === "__none__" ? "active" : ""}" data-tester="__none__">Uden tester (${unassignedTesterCount})</button>` : ""}
           </div>
         </div>
 

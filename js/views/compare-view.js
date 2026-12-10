@@ -1,7 +1,7 @@
 // js/views/compare-view.js — Like-for-Like Protocol Curve Comparison + Bottom Cross-Protocol VO2max & Kondital Section across all Max Tests
-import { analyzeTest, toFiniteNum, speedToPaceMmSs } from "../physiology.js";
-import { getCanonicalTestKind } from "../storage.js";
-import { svgCogganProfileCompareChart, svgRiderProfileShiftChart } from "../charts-svg.js";
+import { analyzeTest, toFiniteNum, speedToPaceMmSs } from "../physiology.js?v=125";
+import { getCanonicalTestKind } from "../storage.js?v=125";
+import { svgCogganProfileCompareChart, svgRiderProfileShiftChart } from "../charts-svg.js?v=125";
 
 const PALETTE = [
   "#0f5c8a", // Primary active test (Deep Ocean Blue)
@@ -13,6 +13,15 @@ const PALETTE = [
 ];
 
 const uiStateByAthlete = new Map();
+
+function deriveShortTestTag(test, idx) {
+  const lbl = String(test?.label || "").trim();
+  const numMatch = lbl.match(/#\s*([0-9]+(?:[.,][0-9]+)?)/);
+  if (numMatch) return `#${numMatch[1]}`;
+  const cleaned = lbl.replace(/\s*[–-]\s*(Cykel|Løb).*$/i, "").trim();
+  if (cleaned && cleaned.length <= 10) return cleaned;
+  return `#${test?.testNumber || idx + 1}`;
+}
 
 function compareTestsByDateAndName(a, b) {
   const da = String(a?.date || "").trim();
@@ -116,7 +125,7 @@ function getAthleteCompareUiState(athlete, activeTestId) {
   return st;
 }
 
-export function renderComparePage({ athlete, activeTestId }) {
+export function renderComparePage({ athlete, activeTestId, onOpenTest }) {
   const container = document.getElementById("compareContent");
   if (!container) return;
 
@@ -152,7 +161,7 @@ export function renderComparePage({ athlete, activeTestId }) {
     const color = isCurrent ? PALETTE[0] : PALETTE[paletteCounter++ % PALETTE.length];
     return {
       test: t,
-      shortTag: `#${t.testNumber || idx + 1}`,
+      shortTag: deriveShortTestTag(t, idx),
       analysis: analyzeTest(t, athlete?.profile),
       isCurrent,
       isSelected: ui.selectedTestIds.has(t.id),
@@ -238,6 +247,15 @@ export function renderComparePage({ athlete, activeTestId }) {
         unit,
         isPureMaxKind,
         chartType: ui.metricChartType === "bar" ? "bar" : "line"
+      })
+    : "";
+
+  const calibrationReviewHtml = visibleAnalyzed.length >= 2
+    ? buildCompareCalibrationReviewCardHtml(visibleAnalyzed, {
+        athlete,
+        isCycling,
+        isPureMaxKind,
+        canJumpToTest: typeof onOpenTest === "function"
       })
     : "";
 
@@ -380,6 +398,7 @@ export function renderComparePage({ athlete, activeTestId }) {
     ${bottomMaxComparisonHtml}
     ${riderProfileCompareHtml}
     ${perMetricChartsHtml}
+    ${calibrationReviewHtml}
   `;
 
   container.querySelectorAll(".cmp-test-chip").forEach((btn) => {
@@ -391,7 +410,7 @@ export function renderComparePage({ athlete, activeTestId }) {
       } else {
         ui.selectedTestIds.add(tid);
       }
-      renderComparePage({ athlete, activeTestId });
+      renderComparePage({ athlete, activeTestId, onOpenTest });
     });
   });
 
@@ -401,7 +420,7 @@ export function renderComparePage({ athlete, activeTestId }) {
       if (!nextKind || nextKind === ui.protocolKind) return;
       ui.protocolKind = nextKind;
       ui.selectedTestIds = new Set(sameModalityTests.filter((t) => getCanonicalTestKind(t) === nextKind).map((t) => t.id));
-      renderComparePage({ athlete, activeTestId });
+      renderComparePage({ athlete, activeTestId, onOpenTest });
     });
   });
 
@@ -412,7 +431,7 @@ export function renderComparePage({ athlete, activeTestId }) {
       if (!ui.showLactate && !ui.showHr && !ui.showVo2) {
         ui.showLactate = true;
       }
-      renderComparePage({ athlete, activeTestId });
+      renderComparePage({ athlete, activeTestId, onOpenTest });
     });
   });
 
@@ -423,7 +442,7 @@ export function renderComparePage({ athlete, activeTestId }) {
       const firstKind = modTests[0] ? getCanonicalTestKind(modTests[0]) : `${ui.modality}:vo2_submax_to_max`;
       ui.protocolKind = firstKind;
       ui.selectedTestIds = new Set(modTests.filter((t) => getCanonicalTestKind(t) === firstKind).map((t) => t.id));
-      renderComparePage({ athlete, activeTestId });
+      renderComparePage({ athlete, activeTestId, onOpenTest });
     });
   });
 
@@ -436,9 +455,18 @@ export function renderComparePage({ athlete, activeTestId }) {
       const nextType = btn.dataset.mchart === "bar" ? "bar" : "line";
       if (ui.metricChartType === nextType) return;
       ui.metricChartType = nextType;
-      renderComparePage({ athlete, activeTestId });
+      renderComparePage({ athlete, activeTestId, onOpenTest });
     });
   });
+
+  if (typeof onOpenTest === "function") {
+    container.querySelectorAll(".cmp-jump-analysis-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const tid = btn.dataset.tid;
+        if (tid) onOpenTest(tid);
+      });
+    });
+  }
 }
 
 function fmtSignedDeltaBadge(curVal, prevVal, decimals = 1, suffix = "") {
@@ -857,12 +885,13 @@ function svgSingleMetricTrendChart(points, opts = {}) {
       const yy = yOf(p.val);
       const bh = Math.max(4, padT + ph - yy);
       const fillOp = p.isCurrent ? "1" : "0.78";
+      const calRingColor = p.calFlag === "error" ? "#dc2626" : p.calFlag === "warning" ? "#d97706" : null;
       return `
         <g>
-          <rect x="${(cx - bw / 2).toFixed(1)}" y="${yy.toFixed(1)}" width="${bw.toFixed(1)}" height="${bh.toFixed(1)}" rx="5" fill="${color}" fill-opacity="${fillOp}" stroke="${p.isCurrent ? "#0f1d2d" : "none"}" stroke-width="${p.isCurrent ? "1.3" : "0"}">
-            <title>${esc(p.label)} (${esc(p.date || "")}): ${p.val.toFixed(decimals)}${esc(unitSuffix)}${p.sub ? ` · ${esc(p.sub)}` : ""}</title>
+          <rect x="${(cx - bw / 2).toFixed(1)}" y="${yy.toFixed(1)}" width="${bw.toFixed(1)}" height="${bh.toFixed(1)}" rx="5" fill="${color}" fill-opacity="${fillOp}" stroke="${calRingColor || (p.isCurrent ? "#0f1d2d" : "none")}" stroke-width="${calRingColor ? "2.0" : (p.isCurrent ? "1.3" : "0")}" ${calRingColor ? 'stroke-dasharray="3 2"' : ""}>
+            <title>${esc(p.label)} (${esc(p.date || "")}): ${p.val.toFixed(decimals)}${esc(unitSuffix)}${p.sub ? ` · ${esc(p.sub)}` : ""}${p.calNote ? ` · ⚠️ ${esc(p.calNote)}` : ""}</title>
           </rect>
-          <text x="${cx.toFixed(1)}" y="${(yy - 5).toFixed(1)}" text-anchor="middle" font-size="10.2" font-weight="800" fill="#0f1d2d">${p.val.toFixed(decimals)}</text>
+          <text x="${cx.toFixed(1)}" y="${(yy - 5).toFixed(1)}" text-anchor="middle" font-size="10.2" font-weight="800" fill="${calRingColor || "#0f1d2d"}">${p.val.toFixed(decimals)}${calRingColor ? "⚠" : ""}</text>
         </g>`;
     }).join("");
   } else {
@@ -876,13 +905,17 @@ function svgSingleMetricTrendChart(points, opts = {}) {
     seriesSvg = `
       <polygon points="${areaPtsStr}" fill="${color}" fill-opacity="0.10" />
       <polyline fill="none" stroke="${color}" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round" points="${linePtsStr}" />
-      ${plotted.map((p) => `
+      ${plotted.map((p) => {
+        const calRingColor = p.calFlag === "error" ? "#dc2626" : p.calFlag === "warning" ? "#d97706" : null;
+        return `
         <g>
+          ${calRingColor ? `<circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="8.0" fill="none" stroke="${calRingColor}" stroke-width="1.6" stroke-dasharray="2.5 2" />` : ""}
           <circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="${p.isCurrent ? "5.2" : "4.2"}" fill="${color}" stroke="#ffffff" stroke-width="1.6">
-            <title>${esc(p.label)} (${esc(p.date || "")}): ${p.val.toFixed(decimals)}${esc(unitSuffix)}${p.sub ? ` · ${esc(p.sub)}` : ""}</title>
+            <title>${esc(p.label)} (${esc(p.date || "")}): ${p.val.toFixed(decimals)}${esc(unitSuffix)}${p.sub ? ` · ${esc(p.sub)}` : ""}${p.calNote ? ` · ⚠️ ${esc(p.calNote)}` : ""}</title>
           </circle>
-          <text x="${p.x.toFixed(1)}" y="${(p.y - 8.5).toFixed(1)}" text-anchor="middle" font-size="10.2" font-weight="800" fill="#0f1d2d">${p.val.toFixed(decimals)}</text>
-        </g>`).join("")}`;
+          <text x="${p.x.toFixed(1)}" y="${(p.y - (calRingColor ? 10.5 : 8.5)).toFixed(1)}" text-anchor="middle" font-size="10.2" font-weight="800" fill="#0f1d2d">${p.val.toFixed(decimals)}</text>
+        </g>`;
+      }).join("")}`;
   }
 
   const xLabelsSvg = points.map((p, idx) => {
@@ -962,6 +995,7 @@ function buildPerMetricChartsSectionHtml(visibleAnalyzed, opts = {}) {
   const metricDefs = [
     {
       title: "Kondital",
+      vo2Sensitive: true,
       unitSuffix: " ml/kg/min",
       decimals: 1,
       color: "#0284c7",
@@ -970,6 +1004,7 @@ function buildPerMetricChartsSectionHtml(visibleAnalyzed, opts = {}) {
     },
     {
       title: "VO2max (absolut)",
+      vo2Sensitive: true,
       unitSuffix: " L/min",
       decimals: 2,
       color: "#0f5c8a",
@@ -1026,6 +1061,7 @@ function buildPerMetricChartsSectionHtml(visibleAnalyzed, opts = {}) {
   if (!isPureMaxKind) {
     metricDefs.push({
       title: isCycling ? "Bruttoeffektivitet (GE %)" : "Gns. Løbeøkonomi (ml/kg/km)",
+      vo2Sensitive: true,
       unitSuffix: isCycling ? " %" : " ml/kg/km",
       decimals: isCycling ? 1 : 0,
       color: "#0d9488",
@@ -1036,13 +1072,31 @@ function buildPerMetricChartsSectionHtml(visibleAnalyzed, opts = {}) {
   }
 
   const cardsHtml = metricDefs.map((def) => {
-    const pts = visibleAnalyzed.map((item) => ({
-      label: item.test.label,
-      date: item.test.date,
-      isCurrent: item.isCurrent,
-      val: def.getVal(item),
-      sub: def.getSub(item)
-    }));
+    const pts = visibleAnalyzed.map((item) => {
+      const diag = item.analysis?.dataDiagnostics || {};
+      const cal = diag.calibrationAnomaly;
+      const rqErr = diag.rqAnomaly?.hasAnomaly && diag.rqAnomaly.severity === "error";
+      let calFlag = null;
+      let calNote = "";
+      if (def.vo2Sensitive) {
+        if (cal?.hasAnomaly) {
+          calFlag = cal.severity === "error" ? "error" : "warning";
+          calNote = cal.title || "Mulig kalibreringsforskydning";
+        } else if (rqErr) {
+          calFlag = "error";
+          calNote = "Rød RQ-fejl på maxtest (mulig maskelækage / CO2-fejl)";
+        }
+      }
+      return {
+        label: item.test.label,
+        date: item.test.date,
+        isCurrent: item.isCurrent,
+        val: def.getVal(item),
+        sub: def.getSub(item),
+        calFlag,
+        calNote
+      };
+    });
     const valid = pts.filter((p) => typeof p.val === "number" && Number.isFinite(p.val));
     if (valid.length < 2) return "";
 
@@ -1076,12 +1130,30 @@ function buildPerMetricChartsSectionHtml(visibleAnalyzed, opts = {}) {
 
   if (!cardsHtml) return "";
 
+  const calFlagCnt = visibleAnalyzed.filter((x) => {
+    const d = x.analysis?.dataDiagnostics;
+    return Boolean(d?.calibrationAnomaly?.hasAnomaly || (d?.rqAnomaly?.hasAnomaly && d.rqAnomaly.severity === "error"));
+  }).length;
+  const distinctGasSet = new Set(visibleAnalyzed.map((x) => String(x.test?.equipment?.gasAnalyzer || "").trim()).filter(Boolean));
+  const jumpCalBadgeHtml = calFlagCnt > 0
+    ? `<a href="#cmpCalibrationReviewCard" class="badge badge-warning no-print" style="text-decoration:none;cursor:pointer;" title="Hop ned til kalibrerings- og udstyrsgennemgangen">🔬 ${calFlagCnt} ${calFlagCnt === 1 ? "test" : "tests"} med kalibrerings-obs ↓</a>`
+    : distinctGasSet.size >= 2
+    ? `<a href="#cmpCalibrationReviewCard" class="badge badge-warning no-print" style="text-decoration:none;cursor:pointer;" title="Hop ned til kalibrerings- og udstyrsgennemgangen">🔬 Maskinskift mellem tests ↓</a>`
+    : `<a href="#cmpCalibrationReviewCard" class="badge badge-success no-print" style="text-decoration:none;cursor:pointer;" title="Hop ned til kalibrerings- og udstyrsgennemgangen">🔬 Kalibreringstjek ↓</a>`;
+
   return `
     <div class="card mt-16">
       <div class="card-header" style="flex-wrap:wrap;gap:10px;">
         <div>
-          <h2>Udvikling pr. nøgletal — ${esc(athlete?.profile?.name || "Udøver")}</h2>
-          <p class="card-sub">Én dedikeret graf pr. nøgletal på tværs af de valgte tests (sorteret kronologisk fra ældste til nyeste).</p>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <h2>Udvikling pr. nøgletal — ${esc(athlete?.profile?.name || "Udøver")}</h2>
+            ${jumpCalBadgeHtml}
+          </div>
+          <p class="card-sub">Én dedikeret graf pr. nøgletal på tværs af de valgte tests (sorteret kronologisk fra ældste til nyeste).${
+            visibleAnalyzed.some((x) => x.analysis?.dataDiagnostics?.calibrationAnomaly?.hasAnomaly || (x.analysis?.dataDiagnostics?.rqAnomaly?.hasAnomaly && x.analysis.dataDiagnostics.rqAnomaly.severity === "error"))
+              ? ' <span style="color:#b45309;font-weight:700;">Stiplet ring omkring datapunkt = mulig kalibrerings-/RQ-forskydning (se gennemgang herunder).</span>'
+              : ""
+          }</p>
         </div>
         <div class="cmp-pills-group no-print" role="group" aria-label="Vælg graftype for nøgletal">
           <button type="button" class="cmp-layer-chip cmp-mchart-type-btn ${chartType === "line" ? "active" : ""}" data-mchart="line">📈 Linjediagram</button>
@@ -1091,6 +1163,270 @@ function buildPerMetricChartsSectionHtml(visibleAnalyzed, opts = {}) {
       <div class="card-body">
         <div class="cmp-metric-charts-grid">
           ${cardsHtml}
+        </div>
+      </div>
+    </div>`;
+}
+
+function buildCompareCalibrationReviewCardHtml(visibleAnalyzed, { athlete, isCycling, isPureMaxKind, canJumpToTest = false } = {}) {
+  if (!Array.isArray(visibleAnalyzed) || visibleAnalyzed.length < 2) return "";
+
+  const meanNum = (arr) => {
+    const c = (arr || []).filter((v) => typeof v === "number" && Number.isFinite(v));
+    return c.length ? c.reduce((a, b) => a + b, 0) / c.length : null;
+  };
+
+  // Inspect each test
+  const rows = visibleAnalyzed.map((item) => {
+    const { test, analysis, color, isCurrent } = item;
+    const diag = analysis?.dataDiagnostics || {};
+    const cal = diag.calibrationAnomaly || {};
+    const cm = cal.metrics || {};
+    const rqErr = Boolean(diag.rqAnomaly?.hasAnomaly && diag.rqAnomaly.severity === "error");
+    const hrErr = Boolean(diag.hrAnomaly?.hasAnomaly);
+
+    const gas = String(test.equipment?.gasAnalyzer || "").trim() || "Ikke angivet";
+    const meter = String(test.equipment?.lactateMeter || "").trim() || "Ikke angivet";
+    const tester = String(test.equipment?.tester || "").trim() || "";
+
+    const econ = typeof cm.aeroGePct === "number"
+      ? cm.aeroGePct
+      : (typeof cm.runEconMlKgKm === "number" ? cm.runEconMlKgKm : (typeof analysis?.meanEconomy === "number" ? analysis.meanEconomy : null));
+    const slope = typeof cm.slopeMlPerW === "number" ? cm.slopeMlPerW : null;
+    const slopeR2 = typeof cm.slopeR2 === "number" ? cm.slopeR2 : null;
+    const acsmDev = typeof cm.acsmDevPct === "number" ? cm.acsmDevPct : null;
+
+    let statusSeverity = "ok"; // 'ok' | 'warning' | 'error'
+    let statusBadge = "Normal kalibrering";
+    const notes = [];
+
+    if (cal.hasAnomaly) {
+      statusSeverity = cal.severity === "error" ? "error" : "warning";
+      if (isCycling) {
+        statusBadge = cal.direction === "low_vo2_or_high_watt" ? "Lav VO2 / høj Watt" : "Høj VO2 / lav Watt";
+        notes.push(
+          cal.direction === "low_vo2_or_high_watt"
+            ? "Lavt målt O2-krav pr. Watt — mulig maskelækage eller for højt viste watt på ergometer."
+            : "Høj ΔVO2/ΔW og/eller lav GE% — ergometeret kan vise for lave watt, eller iltmaskinen måler VO2/flow til den høje side."
+        );
+      } else {
+        statusBadge = cal.direction === "low_vo2_or_high_watt" ? "Lavt O2-krav" : "Høj løbeøkon. / VO2";
+        notes.push(
+          cal.direction === "low_vo2_or_high_watt"
+            ? "Usædvanligt lavt VO2-krav — tjek masketæthed, indtastet vægt eller båndhastighed."
+            : "Meget højt iltkrav pr. km/t — hvis VO2 er overvurderet (eller vægt tastet for lavt), trækkes konditallet kunstigt op."
+        );
+      }
+    }
+
+    if (rqErr) {
+      statusSeverity = "error";
+      if (!cal.hasAnomaly) statusBadge = "Rød RQ-fejl";
+      const prq = typeof analysis?.peakRq === "number" ? analysis.peakRq.toFixed(2) : "lav";
+      notes.push(`Rød RQ-advarsel på maxdelen (top-RQ ${prq}) — tjek for utæt maske, CO2-sensor eller tidligt stop.`);
+    }
+
+    if (hrErr) {
+      if (statusSeverity === "ok") {
+        statusSeverity = "warning";
+        statusBadge = "Puls-udfald";
+      }
+      notes.push("Puls-anomali registreret på testen (påvirker kun puls/puls-zoner, ikke VO2 eller watt/fart).");
+    }
+
+    if (!notes.length) {
+      notes.push(
+        isPureMaxKind
+          ? "Ingen RQ- eller puls-anomalier registreret på maxtesten."
+          : (isCycling
+              ? "GE% og VO2/Watt-forhold ligger inden for forventet fysiologisk normalområde."
+              : "Løbeøkonomi og iltkrav pr. km/t ligger inden for forventet normalområde.")
+      );
+    }
+
+    return {
+      test,
+      analysis,
+      color,
+      isCurrent,
+      gas,
+      meter,
+      tester,
+      econ,
+      slope,
+      slopeR2,
+      acsmDev,
+      calHasAnomaly: Boolean(cal.hasAnomaly),
+      rqErr,
+      hrErr,
+      statusSeverity,
+      statusBadge,
+      noteText: notes.join(" ")
+    };
+  });
+
+  // Synthesize cross-test comparability insights
+  const insights = [];
+  const distinctGas = Array.from(new Set(rows.map((r) => r.gas).filter((g) => g !== "Ikke angivet")));
+  const distinctMeters = Array.from(new Set(rows.map((r) => r.meter).filter((m) => m !== "Ikke angivet")));
+
+  // 1) Gas analyzer switch across the compared tests
+  if (distinctGas.length >= 2) {
+    const perGasSummary = distinctGas.map((g) => {
+      const gRows = rows.filter((r) => r.gas === g);
+      const mEcon = meanNum(gRows.map((r) => r.econ));
+      const econPart = mEcon !== null
+        ? (isCycling ? ` (gns. ${mEcon.toFixed(1)}% GE)` : ` (gns. ${Math.round(mEcon)} ml/kg/km)`)
+        : "";
+      return `<strong>${esc(g)}</strong>: ${gRows.length} ${gRows.length === 1 ? "test" : "tests"}${econPart}`;
+    }).join(" vs. ");
+
+    insights.push({
+      severity: "warning",
+      title: "Skift af iltmaskine på tværs af de sammenlignede tests",
+      detail: `Testsene er kørt på forskellige gasanalysatorer (${perGasSummary}). Et maskinskift giver ofte et systematisk niveauskift i både VO2max/kondital og beregnet ${isCycling ? "bruttoeffektivitet (GE%)" : "løbeøkonomi"} — sammenlign derfor også selve præstationstallene (${isCycling ? "LT1/LT2-watt og 5 min All-Out watt" : "LT1/LT2-hastighed i km/t"}) direkte.`
+    });
+  }
+
+  // 2) Lactate meter switch
+  if (!isPureMaxKind && distinctMeters.length >= 2) {
+    insights.push({
+      severity: "info",
+      title: "Skift af laktatmåler mellem tests",
+      detail: `Der er brugt forskellige laktatmålere (${distinctMeters.map((m) => `<strong>${esc(m)}</strong>`).join(" vs. ")}). Forskellige håndholdte målere kan ligge ~0,3–0,6 mmol/L forskudt i absolut niveau, så kurvens knæk (visuel LT1/LT2 og Bsln + Δ) er mere sammenligneligt end faste 2,0 / 4,0 mM-grænser.`
+    });
+  }
+
+  // 3) Large economy / slope shift across this athlete's tests
+  const validEcons = rows.map((r) => r.econ).filter((v) => typeof v === "number" && Number.isFinite(v));
+  if (validEcons.length >= 2) {
+    const minE = Math.min(...validEcons);
+    const maxE = Math.max(...validEcons);
+    const spanE = maxE - minE;
+
+    if (isCycling && spanE >= 1.6) {
+      const flaggedNames = rows.filter((r) => r.calHasAnomaly).map((r) => r.test.label);
+      insights.push({
+        severity: flaggedNames.length ? "warning" : "info",
+        title: `Stor spredning i bruttoeffektivitet mellem tests (${minE.toFixed(1)}% – ${maxE.toFixed(1)}% GE, spænd ${spanE.toFixed(1)} %-point)`,
+        detail: `Hos samme rytter ændrer reel mekanisk GE% sig normalt kun ~0,5–1,2 %-point over en sæson. Et udsving på ${spanE.toFixed(1)} %-point${flaggedNames.length ? ` (kalibreringsflag på ${flaggedNames.join(", ")})` : ""} tyder på kalibreringsforskydning i ergometerets watt eller gasanalysatorens VO2-flow — på tests med lav GE% / høj ΔVO2/ΔW vil VO2max og kondital fremstå relativt højere ift. trådte watt.`
+      });
+    } else if (!isCycling && spanE >= 15) {
+      const flaggedNames = rows.filter((r) => r.calHasAnomaly).map((r) => r.test.label);
+      insights.push({
+        severity: flaggedNames.length ? "warning" : "info",
+        title: `Stor variation i målt løbeøkonomi (${Math.round(minE)} – ${Math.round(maxE)} ml/kg/km, spænd ${Math.round(spanE)} ml/kg/km)`,
+        detail: `Et udsving på ${Math.round(spanE)} ml/kg/km mellem tests${flaggedNames.length ? ` (flag på ${flaggedNames.join(", ")})` : ""} kan enten afspejle reel teknisk/muskulær ændring, ændret sko/hældning eller en VO2-kalibreringsforskydning. Husk at en for højt målt VO2 både giver dårligere (højere) løbeøkonomi-tal og et kunstigt højt kondital, mens LT2-farten på båndet er upåvirket af iltmaskinen.`
+      });
+    }
+  }
+
+  // 4) Flagged tests without large span (e.g. ALL cycling tests equally shifted on an uncalibrated SRM ergometer!)
+  const calFlaggedCount = rows.filter((r) => r.calHasAnomaly).length;
+  if (calFlaggedCount > 0 && !insights.some((i) => i.title.startsWith("Stor "))) {
+    if (calFlaggedCount === rows.length && isCycling) {
+      const avgSlope = meanNum(rows.map((r) => r.slope));
+      insights.push({
+        severity: "warning",
+        title: `Ensartet kalibreringsforskydning på tværs af alle ${rows.length} cykeltests`,
+        detail: `Samtlige valgte tests viser forhøjet VO2/Watt-forhold${avgSlope ? ` (gns. ΔVO2/ΔW ${avgSlope.toFixed(1)} mL/W)` : ""}. Hvis alle tests er kørt på samme ukalibrerede cykelergometer (med ensartet watt-offset), er den indbyrdes udvikling fra test til test stadig brugbar — men de absolutte watt/GE%-tal ligger forskudt ift. landevejen.`
+      });
+    } else {
+      const fNames = rows.filter((r) => r.calHasAnomaly).map((r) => r.test.label).join(", ");
+      insights.push({
+        severity: "warning",
+        title: `Kalibrerings- eller økonomi-afvigelse på ${calFlaggedCount} af ${rows.length} tests`,
+        detail: `Vær ekstra opmærksom ved tolkning af VO2max, kondital og økonomi på: ${fNames} (markeret med stiplet ring på nøgletalsgraferne ovenfor).`
+      });
+    }
+  }
+
+  const anyErr = rows.some((r) => r.statusSeverity === "error");
+  const anyWarn = rows.some((r) => r.statusSeverity === "warning") || insights.some((i) => i.severity === "warning");
+
+  const headerBadge = anyErr
+    ? `<span class="badge badge-error">🚨 ${calFlaggedCount + rows.filter((r) => r.rqErr && !r.calHasAnomaly).length} med kalibrerings-/RQ-fejl</span>`
+    : anyWarn
+    ? `<span class="badge badge-warning">⚠️ Vær obs på udstyr / kalibrering</span>`
+    : `<span class="badge badge-success">✅ Ensartet kalibrering på alle ${rows.length} tests</span>`;
+
+  const insightsHtml = insights.length
+    ? `<div class="cmp-cal-insights-stack mb-12">
+        ${insights.map((ins) => `
+          <div class="cmp-cal-insight-item ${ins.severity === "warning" ? "is-warn" : "is-info"}">
+            <strong>${ins.severity === "warning" ? "⚠️ " : "ℹ️ "}${ins.title}:</strong>
+            <span>${ins.detail}</span>
+          </div>`).join("")}
+       </div>`
+    : `<div class="cmp-cal-insight-item is-ok mb-12">
+         <strong>✅ Ingen tegn på kalibreringsdrift eller udstyrsskift:</strong>
+         <span>Alle ${rows.length} valgte tests for ${esc(athlete?.profile?.name || "udøveren")} har konsistent udstyr og realistiske fysiologiske kontrolmål — udviklingen på graferne ovenfor kan tolkes direkte.</span>
+       </div>`;
+
+  const tableRowsHtml = rows.map((r) => {
+    const bCls = r.statusSeverity === "error" ? "badge-error" : r.statusSeverity === "warning" ? "badge-warning" : "badge-success";
+    const econTxt = typeof r.econ === "number"
+      ? (isCycling ? `${r.econ.toFixed(1)} % GE` : `${Math.round(r.econ)} ml/kg/km`)
+      : "–";
+    const slopeOrMetaTxt = isCycling
+      ? (r.slope !== null ? `${r.slope.toFixed(1)} mL/W${r.slopeR2 !== null ? ` (R² ${r.slopeR2.toFixed(2)})` : ""}` : "–")
+      : `${r.test.sessionMetrics?.weightKg ?? "–"} kg${typeof r.analysis?.submaxStepIncline === "number" ? ` · ${r.analysis.submaxStepIncline}%` : ""}`;
+    const acsmTxt = r.acsmDev !== null ? `${r.acsmDev > 0 ? "+" : ""}${Math.round(r.acsmDev)}%` : "–";
+
+    return `
+      <tr>
+        <td>
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+            <span class="cmp-color-dot" style="background:${r.color};"></span>
+            <strong>${esc(r.test.label || "Test")}</strong>
+            ${r.isCurrent ? `<span class="badge badge-success" style="font-size:9px;padding:1px 5px;">Aktiv</span>` : ""}
+          </div>
+          <div class="help-text mono" style="font-size:10.5px;">${esc(r.test.date || "–")}</div>
+        </td>
+        <td class="help-text" style="font-size:11.5px;">
+          <div><strong>${esc(r.gas)}</strong></div>
+          <div>${esc(r.meter)}${r.tester ? ` · ${esc(r.tester)}` : ""}</div>
+        </td>
+        <td class="mono"><strong>${econTxt}</strong></td>
+        <td class="mono">${slopeOrMetaTxt}</td>
+        <td class="mono">${acsmTxt}</td>
+        <td>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+            <span class="badge ${bCls}">${esc(r.statusBadge)}</span>
+            ${canJumpToTest ? `<button type="button" class="btn btn-ghost btn-xs cmp-jump-analysis-btn no-print" data-tid="${esc(r.test.id)}" title="Åbn denne test på Analyse-fanen">Åbn i Analyse ↗</button>` : ""}
+          </div>
+          <div class="help-text mt-4" style="font-size:11px;line-height:1.35;color:#334155;">${esc(r.noteText)}</div>
+        </td>
+      </tr>`;
+  }).join("");
+
+  return `
+    <div id="cmpCalibrationReviewCard" class="card mt-16">
+      <div class="card-header" style="flex-wrap:wrap;gap:10px;">
+        <div>
+          <h2>🔬 Kalibrerings- &amp; Sammenligningsvurdering på tværs af tests</h2>
+          <p class="card-sub">Gennemgår automatisk de valgte tests for udstyrsskift, VO2/Watt-hældning, økonomi og ACSM-afvigelse, så du kan se om udsving på graferne skyldes fysiologi eller kalibrering.</p>
+        </div>
+        ${headerBadge}
+      </div>
+      <div class="card-body">
+        ${insightsHtml}
+        <div class="table-responsive">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Test &amp; Dato</th>
+                <th>Udstyr (Ilt · Laktat)</th>
+                <th>${isCycling ? "Aerob / Gns. GE %" : "Løbeøkonomi"}</th>
+                <th>${isCycling ? "ΔVO2/ΔWatt (normal 9,5–11,5)" : "Vægt &amp; Hældning"}</th>
+                <th>ACSM-afv.</th>
+                <th>Kalibreringsvurdering &amp; betydning for graferne</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${tableRowsHtml}
+            </tbody>
+          </table>
         </div>
       </div>
     </div>`;

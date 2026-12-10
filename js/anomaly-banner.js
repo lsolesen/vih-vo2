@@ -1,6 +1,6 @@
 // js/anomaly-banner.js — Prominent Data Anomaly Warnings (HR & Max-RQ) with instant inline Quick-Edit / Repair on both Data & Analysis tabs
-import { toFiniteNum } from "./physiology.js";
-import { extractStepAveragesFromInnocor, findRowRangeByEndTime } from "./innocor-parser.js";
+import { toFiniteNum } from "./physiology.js?v=125";
+import { extractStepAveragesFromInnocor, findRowRangeByEndTime } from "./innocor-parser.js?v=125";
 
 export function buildAnomalyAlertsHtml(test, analysis) {
   const diag = analysis?.dataDiagnostics;

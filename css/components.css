@@ -4933,3 +4933,36 @@
   padding-top: 8px;
   border-top: 1px dashed #cbd5e1;
 }
+
+
+/* v124: Compare Page Calibration & Comparability Review */
+.cmp-cal-insights-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.cmp-cal-insight-item {
+  padding: 9px 12px;
+  border-radius: 8px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: #0f1d2d;
+  border: 1px solid #cbd5e1;
+  border-left-width: 4px;
+  background: #f8fafc;
+}
+.cmp-cal-insight-item.is-warn {
+  background: #fffbeb;
+  border-color: #fde68a;
+  border-left-color: #d97706;
+}
+.cmp-cal-insight-item.is-info {
+  background: #f0f9ff;
+  border-color: #bae6fd;
+  border-left-color: #0284c7;
+}
+.cmp-cal-insight-item.is-ok {
+  background: #f0fdf4;
+  border-color: #bbf7d0;
+  border-left-color: #16a34a;
+}

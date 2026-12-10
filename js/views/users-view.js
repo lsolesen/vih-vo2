@@ -1,5 +1,5 @@
-import { installGlobalFocusGuard, restorePendingFocus } from "../focus-guard.js";
-import { parseAthleteTags, isArchivedAthlete } from "../storage.js";
+import { installGlobalFocusGuard, restorePendingFocus } from "../focus-guard.js?v=125";
+import { parseAthleteTags, isArchivedAthlete } from "../storage.js?v=125";
 
 // js/views/users-view.js — Streamlined Users & Archive page: Name + Category + Tag on left, ONE compact "X aktive tests ▾" popover button + Archive/Edit/Delete on right
 let openTestsMenuUid = null;
