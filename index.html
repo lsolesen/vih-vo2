@@ -331,6 +331,66 @@
     </div>
   </div>
 
+  <!-- Modal: Paste SRM Ergometer Free-Text (5-min All-Out or Peak Sprints) -->
+  <div id="pasteSrmModal" class="modal-backdrop hidden no-print" role="dialog" aria-modal="true" aria-labelledby="pasteSrmModalTitle">
+    <div class="modal-card modal-md">
+      <div class="modal-header">
+        <h2 id="pasteSrmModalTitle" style="font-size:16px;margin:0;">⚡ Indsæt SRM-rådata (fritekst)</h2>
+        <button type="button" id="closePasteSrmModalBtn" class="btn btn-ghost btn-sm" aria-label="Luk">✕</button>
+      </div>
+      <div class="modal-body">
+        <p id="pasteSrmModalDesc" class="help-text mb-8" style="font-size:12.5px;color:#334155;">
+          Åbn SRM <code>.txt</code>-filen, tryk <code>Ctrl+A</code> → <code>Ctrl+C</code>, og sæt teksten ind herunder med <code>Ctrl+V</code>. Rålinjerne analyseres med det samme og gemmes ultra-kompakt.
+        </p>
+        <textarea
+          id="pasteSrmTextarea"
+          rows="8"
+          class="text-input mono-textarea"
+          placeholder="Indsæt SRM-tekst her (f.eks. 314  148   90  43.1  0:00:00.50   2)..."
+        ></textarea>
+        <div id="pasteSrmPreviewBox" class="mt-8" style="background:#f8fafc;border:1px solid #cbd5e1;border-radius:8px;padding:9px 12px;font-size:12px;">
+          <span class="help-text">Sæt SRM-data ind ovenfor for at se forhåndsvisning af Watt, Kadence (RPM) og Puls.</span>
+        </div>
+        <div class="flex-between mt-12">
+          <span class="help-text">💡 Gemmer kun kompakte nøgletal (~1 KB) — fylder ikke databasen.</span>
+          <div class="btn-group">
+            <button type="button" id="cancelPasteSrmBtn" class="btn btn-ghost btn-sm">Annullér</button>
+            <button type="button" id="confirmPasteSrmBtn" class="btn btn-primary btn-sm">⚡ Overfør SRM-tal til testen</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Recalculate / Auto-detect Choice when clicking "Opdater fra Innocor" -->
+  <div id="recalcInnocorChoiceModal" class="modal-backdrop hidden no-print" role="dialog" aria-modal="true" aria-labelledby="recalcChoiceModalTitle">
+    <div class="modal-card" style="max-width:510px;">
+      <div class="modal-header">
+        <h2 id="recalcChoiceModalTitle" style="font-size:16px;margin:0;">⚠️ Opdater trintabel fra Innocor</h2>
+        <button type="button" id="closeRecalcChoiceModalX" class="btn btn-ghost btn-sm" aria-label="Luk">✕</button>
+      </div>
+      <div class="modal-body">
+        <p style="margin:0 0 10px;font-size:13.2px;color:#0f1d2d;line-height:1.48;">
+          Der er allerede registreret sluttider / intervaller i trintabellen. Hvordan vil du opdatere fra Innocor-filen?
+        </p>
+        <div class="recalc-choice-cards">
+          <button type="button" id="recalcUseExistingTimesBtn" class="recalc-choice-option is-primary">
+            <div class="rco-title">🕒 Brug eksisterende sluttider</div>
+            <div class="rco-desc">Beholder dine nuværende sluttider og genberegner VO2, VCO2, VE, R-værdi og puls for hvert trin.</div>
+          </button>
+          <button type="button" id="recalcAutoDetectAgainBtn" class="recalc-choice-option is-accent">
+            <div class="rco-title">⚡ Auto-find intervaller på ny</div>
+            <div class="rco-desc">Finder trinnenes sluttider forfra ud fra kurven i Innocor-filen (dine indtastede laktattal og watt/km/t bevares).</div>
+          </button>
+        </div>
+        <div class="flex-between mt-12">
+          <span class="help-text">💡 Laktatmålinger og hastighed/watt slettes aldrig.</span>
+          <button type="button" id="cancelRecalcChoiceBtn" class="btn btn-ghost btn-sm">Annullér</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- Modal: Raw Innocor Data Table -->
   <div id="rawInnocorModal" class="modal-backdrop hidden no-print" role="dialog" aria-modal="true" aria-labelledby="rawInnocorModalTitle">
     <div class="modal-card modal-lg">

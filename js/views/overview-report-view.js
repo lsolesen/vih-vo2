@@ -1,7 +1,7 @@
 import { areTestsSameProtocolKind } from "../storage.js";
 // js/views/overview-report-view.js — Tab 4: Clean Overview & Athlete Feedback Report (Photo / PNG / PDF)
 import { analyzeTest, calcTheoreticalMaxHr } from "../physiology.js";
-import { svgLactateAndHrChart, svgFatChoAreaChart, svgHrAndVo2Chart, buildTaylorTrafficLightsHtml, svgHighResMaxGasChart } from "../charts-svg.js";
+import { svgLactateAndHrChart, svgFatChoAreaChart, svgHrAndVo2Chart, buildTaylorTrafficLightsHtml, svgHighResMaxGasChart, svgCyclingPowerProfileChart } from "../charts-svg.js";
 import { buildZonesTablesHtml } from "./zones-view.js";
 import { buildAnomalyAlertsHtml, bindAnomalyAlertEvents } from "../anomaly-banner.js";
 
@@ -224,9 +224,9 @@ export function renderOverviewReportPage({ athlete, test, logoSrc = "", logoFall
         ? `Maksimal (Rampe${analysis.maxStepIncline ? ` · ${analysis.maxStepIncline.toFixed(0)}%` : ""})`
         : "5 min All-Out (VO2max)")
     : "Maksimal";
-  const maxRowIntDisplay = isCombined && !isRunning && analysis.allOut5MinWatt
-    ? `${Math.round(analysis.allOut5MinWatt)}`
-    : (analysis.peakIntensity ? analysis.peakIntensity.toFixed(1) : "–");
+  const maxRowIntDisplay = isCombined && !isRunning
+    ? (analysis.allOut5MinWatt ? `${Math.round(analysis.allOut5MinWatt)}` : "–")
+    : (analysis.peakIntensity ? (isRunning ? analysis.peakIntensity.toFixed(1) : `${Math.round(analysis.peakIntensity)}`) : "–");
   const maxRowHtml = (mx.vo2Lmin || analysis.vo2MaxLmin) && analysis.isMaxTest
     ? `
       <tr style="background:#eef2f7;font-weight:700;border-top:2px solid #0f1d2d;">
@@ -264,14 +264,19 @@ export function renderOverviewReportPage({ athlete, test, logoSrc = "", logoFall
           ${isCombined && analysis.allOut5MinWatt ? `
             <tr style="background:#fffbeb;">
               <td><strong>5 min All-Out (MAP)</strong></td>
-              <td><strong>${Math.round(analysis.allOut5MinWatt)} W</strong> (${analysis.weightKg ? (analysis.allOut5MinWatt / analysis.weightKg).toFixed(2) + " W/kg" : "–"})</td>
+              <td><strong>${Math.round(analysis.allOut5MinWatt)} W</strong> (${analysis.weightKg ? (analysis.allOut5MinWatt / analysis.weightKg).toFixed(2) + " W/kg" : "–"})${analysis.allOut5MinSummary?.avgCadence ? ` · ${Math.round(analysis.allOut5MinSummary.avgCadence)} RPM` : ""}</td>
             </tr>` : ""}
-          ${(test.peakPowerAttempts || []).filter((a) => a.maxWatt).map((a, i) => `
+          ${(test.peakPowerAttempts || []).filter((a) => a.maxWatt || a.avgWatt).map((a, i) => {
+            const durS = a.durationSec || 6;
+            const avgTxt = a.avgWatt ? `<strong>${durS}s gns: ${Math.round(a.avgWatt)} W</strong>${analysis.weightKg ? ` (${(a.avgWatt / analysis.weightKg).toFixed(2)} W/kg)` : ""}` : "";
+            const pkTxt = a.maxWatt ? `Peak: <strong>${Math.round(a.maxWatt)} W</strong>${analysis.weightKg && !a.avgWatt ? ` (${(a.maxWatt / analysis.weightKg).toFixed(2)} W/kg)` : ""}` : "";
+            const rpmTxt = a.avgRpm ? `${Math.round(a.avgRpm)}/${a.maxRpm ? Math.round(a.maxRpm) : "–"} RPM` : (a.maxRpm ? `${Math.round(a.maxRpm)} RPM` : "");
+            return `
             <tr>
-              <td><strong>Peak Sprint #${i + 1}</strong></td>
-              <td><strong>${Math.round(a.maxWatt)} W</strong> (${analysis.weightKg ? (a.maxWatt / analysis.weightKg).toFixed(2) + " W/kg" : ""})${a.avgWatt ? ` · ${a.durationSec || 6}s gns: ${Math.round(a.avgWatt)} W` : ""}</td>
-            </tr>
-          `).join("")}
+              <td><strong>Sprint #${i + 1}</strong></td>
+              <td>${[avgTxt, pkTxt, rpmTxt].filter(Boolean).join(" · ")}</td>
+            </tr>`;
+          }).join("")}
           ${analysis.powerProfile?.aprWatt ? `
             <tr>
               <td>Anaerob Reserve (APR)</td>
@@ -705,9 +710,13 @@ export function renderOverviewReportPage({ athlete, test, logoSrc = "", logoFall
     renderOverviewReportPage({ athlete, test, logoSrc, logoFallbackUrl, showLogo, onSave });
   });
 
-  document.getElementById("repCoachComment")?.addEventListener("input", (e) => {
+  document.getElementById("repCoachComment")?.addEventListener("change", (e) => {
     test.coachFeedback = e.target.value;
     onSave();
+  });
+  document.getElementById("repCoachComment")?.addEventListener("input", (e) => {
+    test.coachFeedback = e.target.value;
+    onSave({ typing: true });
     const trimmed = String(e.target.value || "").trim();
     const block = document.getElementById("repCommentBlock");
     const box = document.getElementById("repRenderedComment");

@@ -183,6 +183,53 @@ function parseBbbSubjectHeaderLine(lineStr) {
   return null;
 }
 
+// Ensures a single Innocor series has a strictly continuous timeline clock even if two exports (Del 1 + Del 2) were pasted below each other in one sheet with a clock reset (00:21:31 -> 00:00:10)
+export function ensureMonotonicInnocorTimeline(innocor) {
+  const series = innocor?.series;
+  if (!Array.isArray(series) || series.length < 10) return innocor;
+
+  let hasClockReset = false;
+  for (let i = 1; i < series.length; i++) {
+    const sp = series[i - 1]?.sec;
+    const sc = series[i]?.sec;
+    if (typeof sp === "number" && typeof sc === "number" && sp >= 180 && sp - sc >= 40) {
+      hasClockReset = true;
+      break;
+    }
+  }
+  if (!hasClockReset) return innocor;
+
+  let offsetSec = 0;
+  let prevRawSec = null;
+  let prevEffectiveSec = 0;
+
+  for (let i = 0; i < series.length; i++) {
+    const pt = series[i];
+    const rawSec = typeof pt.rawSec === "number" ? pt.rawSec : (typeof pt.sec === "number" ? pt.sec : timeToSeconds(pt.rawTime || pt.time));
+    if (typeof rawSec !== "number" || !Number.isFinite(rawSec)) continue;
+
+    if (prevRawSec !== null && prevEffectiveSec >= 180 && prevRawSec - rawSec >= 40) {
+      offsetSec = Math.ceil((prevEffectiveSec + 50) / 60) * 60;
+    }
+
+    if (pt.rawTime === undefined && pt.time) pt.rawTime = pt.time;
+    if (pt.rawSec === undefined) pt.rawSec = rawSec;
+
+    const effSec = rawSec + offsetSec;
+    pt.sec = effSec;
+    pt.mmss = secondsToMmSs(effSec);
+    if (offsetSec > 0) {
+      pt.time = formatSecondsToHhMmSs(effSec);
+    }
+
+    prevRawSec = rawSec;
+    prevEffectiveSec = effSec;
+  }
+
+  innocor.hadConcatenatedClockReset = true;
+  return innocor;
+}
+
 export function parseInnocorRows(rows, fileName = "innocor-data", extraMetaRows = []) {
   const metaMap = {};
   let bbbSubject = null;
@@ -405,7 +452,7 @@ export function parseInnocorRows(rows, fileName = "innocor-data", extraMetaRows 
     explicitWeight = +sortedW[Math.floor(sortedW.length / 2)].toFixed(1);
   }
 
-  return {
+  const builtInnocor = {
     fileName,
     importedAt: new Date().toISOString(),
     isLegacyBbbFormat,
@@ -436,6 +483,7 @@ export function parseInnocorRows(rows, fileName = "innocor-data", extraMetaRows 
     },
     series: timeSeries
   };
+  return ensureMonotonicInnocorTimeline(builtInnocor);
 }
 
 function extractTextFromGoogleKixBinary(rawStr) {

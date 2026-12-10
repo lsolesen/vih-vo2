@@ -359,6 +359,7 @@
 .zone-tr-4 { background: var(--z4-soft); border-left: 5px solid var(--z4-bg); }
 .zone-tr-5 { background: var(--z5-soft); border-left: 5px solid var(--z5-bg); }
 .zone-tr-6 { background: var(--z6-soft); border-left: 5px solid var(--z6-bg); }
+.zone-tr-7 { background: var(--z7-soft); border-left: 5px solid var(--z7-bg); }
 .zone-tr-marker { background: #f1f5f9; font-weight: 700; font-size: 11.5px; color: #334155; }
 
 .coach-insight-box {
@@ -3913,4 +3914,606 @@
   border: 1px solid #fca5a5;
   border-radius: 9px;
   padding: 11px 14px;
+}
+
+
+/* v93: Choice Dialog for "Opdater fra Innocor" (Use Existing End Times vs Auto-Detect Intervals Again) */
+.recalc-choice-cards {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+.recalc-choice-option {
+  width: 100%;
+  text-align: left;
+  padding: 11px 14px;
+  border-radius: 9px;
+  border: 1.5px solid #cbd5e1;
+  background: #f8fafc;
+  cursor: pointer;
+  transition: all 0.14s ease;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.recalc-choice-option.is-primary:hover {
+  border-color: #0f5c8a;
+  background: #f0f9ff;
+}
+.recalc-choice-option.is-accent:hover {
+  border-color: #0d9488;
+  background: #f0fdf4;
+}
+.recalc-choice-option .rco-title {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: #0f1d2d;
+}
+.recalc-choice-option .rco-desc {
+  font-size: 12px;
+  color: #475569;
+  line-height: 1.4;
+}
+
+
+/* v94: Cycling 7-Zone Coggan Indoor / Outdoor Stepper (- 20 +) & Header Bar Correction Label */
+.outdoor-watt-control-box {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  background: #f8fafc;
+  border: 1px solid #cbd5e1;
+  border-radius: 9px;
+  padding: 5px 10px;
+  flex-wrap: wrap;
+}
+.outdoor-watt-lbl {
+  font-size: 12px;
+  font-weight: 700;
+  color: #0f1d2d;
+  white-space: nowrap;
+}
+.outdoor-watt-stepper {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid #94a3b8;
+  border-radius: 7px;
+  background: #ffffff;
+  overflow: hidden;
+}
+.ow-step-btn {
+  border: none;
+  background: #f1f5f9;
+  color: #0f1d2d;
+  width: 30px;
+  height: 28px;
+  font-size: 15px;
+  font-weight: 700;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background 0.12s ease;
+  user-select: none;
+}
+.ow-step-btn:hover {
+  background: #e2e8f0;
+}
+.ow-step-btn:active {
+  background: #cbd5e1;
+}
+.ow-step-input-wrap {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 6px;
+  gap: 2px;
+  border-left: 1px solid #cbd5e1;
+  border-right: 1px solid #cbd5e1;
+}
+.ow-step-input {
+  width: 44px;
+  height: 26px;
+  border: none;
+  background: transparent;
+  text-align: center;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 700;
+  color: #0f1d2d;
+  outline: none;
+  padding: 0;
+}
+.ow-step-unit {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #475569;
+  padding-right: 2px;
+}
+.rep-section-bar-split {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  text-align: left;
+  padding-left: 12px;
+  padding-right: 12px;
+}
+.rep-bar-corr-tag {
+  font-size: 11.5px;
+  font-weight: 700;
+  background: rgba(255, 255, 255, 0.14);
+  padding: 1px 8px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+
+
+/* v97: iPad UX Overhaul — Machine Clock Sync, Yellow Current Row, Green Completed Row, Non-Shifting Consent, Toggleable Protocol Card, Table HR Toggle & Wake Lock */
+.ipad-closable-card {
+  position: relative;
+}
+.ipad-corner-close-x {
+  position: absolute;
+  top: 7px;
+  right: 8px;
+  z-index: 3;
+  border: none;
+  background: #f1f5f9;
+  color: #475569;
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 800;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+.ipad-corner-close-x:hover {
+  background: #e2e8f0;
+  color: #0f1d2d;
+}
+.ipad-corner-close-dark {
+  position: absolute;
+  top: 8px;
+  right: 9px;
+}
+
+/* Wake Lock Sun Indicator in Topbar */
+.ipad-wakelock-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  font-size: 13px;
+  background: rgba(255, 255, 255, 0.08);
+  color: #64748b;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+}
+.ipad-wakelock-pill.is-on {
+  background: rgba(250, 204, 21, 0.18);
+  color: #fde047;
+  border-color: rgba(250, 204, 21, 0.45);
+}
+
+/* Subtle amber border on 👤 ! Samtykke topbar button when consent isn't clicked yet */
+.ipad-top-toggle.needs-attention:not(.active) {
+  border-color: #fbbf24;
+  color: #fde68a;
+}
+
+/* Fixed, non-shifting Consent Card & Color-Transition Consent Button */
+.ipad-consent-fixed-row {
+  padding-right: 30px;
+}
+.ipad-user-card.needs-consent .ipad-consent-fixed-row {
+  border-bottom-color: #fde68a;
+}
+.ipad-user-card.is-consented .ipad-consent-fixed-row {
+  border-bottom: 1px dashed #cbd5e1;
+}
+.ipad-consent-state-btn {
+  min-width: 178px;
+  height: 36px;
+  padding: 0 15px;
+  border: none;
+  border-radius: 8px;
+  font-size: 13px;
+  font-weight: 800;
+  cursor: pointer;
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background 0.18s ease, color 0.18s ease, box-shadow 0.18s ease;
+}
+.ipad-consent-state-btn.is-pending {
+  background: #d97706;
+  color: #ffffff;
+  box-shadow: 0 2px 6px rgba(217, 119, 6, 0.28);
+}
+.ipad-consent-state-btn.is-accepted {
+  background: #16a34a;
+  color: #ffffff;
+  box-shadow: 0 1px 4px rgba(22, 163, 74, 0.22);
+}
+
+/* Toggleable Protocol Info Card */
+.ipad-proto-card {
+  background: #ffffff;
+  border: 1.5px solid #cbd5e1;
+  border-left: 5px solid #0284c7;
+  border-radius: 10px;
+  padding: 9px 40px 9px 12px;
+  box-shadow: 0 1px 4px rgba(15, 29, 45, 0.04);
+}
+.ipad-proto-card-inner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.ipad-proto-card-main {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  flex: 1 1 280px;
+}
+.ipad-proto-light-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 700;
+  background: #e0f2fe;
+  color: #0369a1;
+  border: 1px solid #bae6fd;
+  white-space: nowrap;
+}
+.ipad-proto-card-sub {
+  font-size: 12px;
+  color: #475569;
+  line-height: 1.35;
+}
+.ipad-proto-incline-ctrl {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  background: #fffbeb;
+  border: 1px solid #fcd34d;
+  border-radius: 8px;
+  padding: 4px 8px;
+}
+.ipad-proto-inc-lbl {
+  font-size: 12px;
+  font-weight: 700;
+  color: #78350f;
+  white-space: nowrap;
+}
+
+/* Machine Sync Button inside Stopwatch */
+.ipad-clock-sync-btn {
+  color: #7dd3fc !important;
+  border-color: rgba(125, 211, 252, 0.4) !important;
+  background: rgba(2, 132, 199, 0.18) !important;
+  font-weight: 700 !important;
+}
+.ipad-clock-sync-btn:hover {
+  background: rgba(2, 132, 199, 0.32) !important;
+  color: #ffffff !important;
+}
+
+/* Table Topbar with Yellow/Green Legend & ❤️ Puls Toggle right at the table */
+.ipad-table-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 8px 12px;
+  background: #f1f5f9;
+  border-bottom: 1px solid #cbd5e1;
+}
+.ipad-table-topbar-left {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+  font-size: 13px;
+  color: #0f1d2d;
+}
+.ipad-table-legend-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.ipad-table-legend-chip.is-cur-key {
+  background: #fef08a;
+  border: 1px solid #eab308;
+  color: #713f12;
+}
+.ipad-table-legend-chip.is-done-key {
+  background: #dcfce7;
+  border: 1px solid #4ade80;
+  color: #166534;
+}
+.ipad-table-incline-chip {
+  border: 1px solid #fcd34d;
+  background: #fffbeb;
+  color: #92400e;
+  border-radius: 999px;
+  padding: 2px 9px;
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.ipad-table-hr-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 11px;
+  border-radius: 7px;
+  border: 1.5px solid #cbd5e1;
+  background: #ffffff;
+  color: #475569;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: all 0.14s ease;
+}
+.ipad-table-hr-toggle.active {
+  background: #fff1f2;
+  border-color: #fb7185;
+  color: #be123c;
+}
+
+/* Yellow Current Active Row & Green Completed Lactate Row */
+.ipad-step-row.is-filled {
+  background: #ecfdf5 !important;
+  border-left: 5px solid #16a34a;
+}
+.ipad-step-row.is-current {
+  background: #fef9c3 !important;
+  border-left: 5px solid #eab308;
+  box-shadow: inset 0 0 0 1px rgba(234, 179, 8, 0.28);
+}
+.ipad-step-select-btn {
+  border: none;
+  background: transparent;
+  padding: 2px 4px;
+  margin-left: -4px;
+  border-radius: 6px;
+  cursor: pointer;
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  text-align: left;
+}
+.ipad-cur-step-tag {
+  display: inline-block;
+  font-size: 10px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  background: #eab308;
+  color: #0f1d2d;
+  padding: 1px 6px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+
+@media (max-width: 720px) {
+  .ipad-table-topbar {
+    border: 1px solid #cbd5e1;
+    border-radius: 10px;
+    margin-bottom: 8px;
+    background: #ffffff;
+  }
+  .ipad-consent-state-btn {
+    width: 100%;
+  }
+}
+
+
+/* v98: SRM Ergometer Import Strips (5-min All-Out & Peak Power) + 3-Column iPad Big-Number Bar */
+.srm-import-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 9px 13px;
+  border-radius: 9px;
+  border: 1.5px dashed #f59e0b;
+  background: #fffdf5;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+.srm-import-strip.is-loaded {
+  border-style: solid;
+  border-color: #fcd34d;
+  background: #fffbeb;
+}
+.srm-strip-left {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  flex-wrap: wrap;
+  flex: 1 1 320px;
+  min-width: 0;
+}
+.srm-strip-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: #0f1d2d;
+  margin-bottom: 2px;
+}
+.srm-metric-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  color: #334155;
+  white-space: nowrap;
+}
+.srm-metric-pill.is-watt {
+  background: #fef3c7;
+  border-color: #f59e0b;
+  color: #92400e;
+}
+.srm-metric-pill.is-rpm {
+  background: #e0f2fe;
+  border-color: #7dd3fc;
+  color: #075985;
+}
+.srm-metric-pill.is-hr {
+  background: #fff1f2;
+  border-color: #fda4af;
+  color: #9f1239;
+}
+.srm-peak-loaded-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 7px 12px;
+  margin-bottom: 10px;
+  border-radius: 8px;
+  background: #faf5ff;
+  border: 1px solid #e9d5ff;
+  font-size: 12px;
+  color: #581c87;
+}
+
+/* 3-Column iPad Big-Number Overview Bar (Hældning | Aktuelt interval | Næste interval — NO Start button!) */
+.ipad-guide-bar.ipad-guide-bar-3col {
+  grid-template-columns: 180px 1.3fr 1fr;
+}
+@media (max-width: 720px) {
+  .ipad-guide-bar.ipad-guide-bar-3col {
+    grid-template-columns: 1fr 1fr;
+  }
+}
+
+
+/* v99: Perfectly Baseline-Aligned Sprint Cards with Prominent Gns. Watt & Gns. W/kg */
+.sprint-attempt-card {
+  background: #fafbfd;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  padding: 10px 12px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.sprint-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 5px;
+  border-bottom: 1px solid #eef2f6;
+}
+.sprint-card-title {
+  font-size: 13px;
+  font-weight: 800;
+  color: #0f1d2d;
+}
+.sprint-time-chip {
+  font-size: 11px;
+  font-weight: 700;
+  color: #6b21a8;
+  background: #f3e8ff;
+  border: 1px solid #e9d5ff;
+  padding: 1px 7px;
+  border-radius: 999px;
+}
+.sprint-fields-grid {
+  display: grid;
+  grid-template-columns: 1.25fr 0.62fr 1.05fr 1fr 0.9fr 0.88fr 0.88fr;
+  gap: 8px;
+  align-items: end;
+}
+@media (max-width: 1220px) {
+  .sprint-fields-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+@media (max-width: 580px) {
+  .sprint-fields-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+.sprint-fields-grid .compact-field {
+  min-width: 0;
+}
+.sprint-fields-grid .compact-field label {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  line-height: 1.25;
+}
+.sprint-fields-grid .compact-input {
+  width: 100% !important;
+  height: 32px;
+  box-sizing: border-box;
+}
+.compact-field.is-primary-sprint-metric label {
+  color: #6b21a8;
+  font-weight: 800;
+}
+.pw-avg-hero {
+  border: 1.5px solid #9333ea !important;
+  background: #faf5ff !important;
+  color: #4c1d95 !important;
+  font-weight: 800 !important;
+  font-size: 13.5px !important;
+}
+.pw-avg-hero:focus {
+  outline: none;
+  box-shadow: 0 0 0 3px rgba(147, 51, 234, 0.18);
+}
+.sprint-stat-readout {
+  height: 32px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 6px;
+  border-radius: 5px;
+  background: #f1f5f9;
+  border: 1px solid #e2e8f0;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: #475569;
+  box-sizing: border-box;
+  white-space: nowrap;
+}
+.sprint-stat-readout.is-hero {
+  background: #f3e8ff;
+  border-color: #d8b4fe;
+  color: #6b21a8;
+  font-weight: 800;
+  font-size: 13px;
 }

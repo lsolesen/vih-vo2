@@ -43,10 +43,30 @@ let cloudTelemetry = {
 const recentlyDeletedAthleteIds = new Set();
 let persistentDeletedAthleteIds = new Set();
 
-// Debounced write queue
+// Debounced write queue + in-flight echo shield
 const pendingAthleteMap = new Map();
+const inFlightAthleteCounts = new Map(); // athId -> active network write count
+const recentLocalWriteUntil = new Map(); // athId -> timestamp ms
 let pendingMetaState = null;
 let flushTimer = null;
+
+function isAthleteProtectedFromEcho(idStr, incomingUpdatedAt = 0, getCurrentLocalState = null) {
+  if (!idStr) return false;
+  if (pendingAthleteMap.has(idStr)) return true;
+  if ((inFlightAthleteCounts.get(idStr) || 0) > 0) return true;
+  const shieldUntil = recentLocalWriteUntil.get(idStr) || 0;
+  if (shieldUntil > Date.now()) {
+    // Allow through ONLY if a genuinely newer edit came from another device
+    if (getCurrentLocalState && incomingUpdatedAt > 0) {
+      const locState = getCurrentLocalState();
+      const locAth = (locState?.athletes || []).find((a) => String(a.id) === idStr);
+      const locTime = Number(locAth?.updatedAt) || 0;
+      if (incomingUpdatedAt > locTime) return false;
+    }
+    return true;
+  }
+  return false;
+}
 
 function recordPingSample(ms) {
   if (typeof ms !== "number" || !Number.isFinite(ms) || ms < 0) return;
@@ -626,18 +646,34 @@ function startRealtimeListener(sdk, getCurrentLocalState, bootStartMs = performa
       if (useIncremental) {
         for (const ch of changes) {
           if (ch.type === "added" || ch.type === "modified") {
+            if (ch.doc.metadata?.hasPendingWrites) continue;
             const data = ch.doc.data();
             const idStr = String(data?.id || "");
-            if (data && idStr && !pendingAthleteMap.has(idStr) && !recentlyDeletedAthleteIds.has(idStr) && !persistentDeletedAthleteIds.has(idStr)) {
+            const incTime = Number(data?.updatedAt) || 0;
+            if (
+              data &&
+              idStr &&
+              !isAthleteProtectedFromEcho(idStr, incTime, getCurrentLocalState) &&
+              !recentlyDeletedAthleteIds.has(idStr) &&
+              !persistentDeletedAthleteIds.has(idStr)
+            ) {
               docsToMerge.push(data);
             }
           }
         }
       } else {
         snapshot.forEach((docSnap) => {
+          if (docSnap.metadata?.hasPendingWrites) return;
           const data = docSnap.data();
           const idStr = String(data?.id || "");
-          if (data && idStr && !pendingAthleteMap.has(idStr) && !recentlyDeletedAthleteIds.has(idStr) && !persistentDeletedAthleteIds.has(idStr)) {
+          const incTime = Number(data?.updatedAt) || 0;
+          if (
+            data &&
+            idStr &&
+            !isAthleteProtectedFromEcho(idStr, incTime, getCurrentLocalState) &&
+            !recentlyDeletedAthleteIds.has(idStr) &&
+            !persistentDeletedAthleteIds.has(idStr)
+          ) {
             docsToMerge.push(data);
           }
         });
@@ -692,7 +728,7 @@ function startRealtimeListener(sdk, getCurrentLocalState, bootStartMs = performa
   return firstSnapPromise;
 }
 
-export function queueCloudSync({ athletes = [], syncMeta = false, state = null } = {}) {
+export function queueCloudSync({ athletes = [], syncMeta = false, state = null, delayMs = 380 } = {}) {
   if (!cloudCfg.enabled || isApplyingRemote) return;
   if (state) syncDeletedIdsFromState(state);
 
@@ -705,11 +741,12 @@ export function queueCloudSync({ athletes = [], syncMeta = false, state = null }
     pendingMetaState = state;
   }
 
+  const waitMs = Math.max(80, Number(delayMs) || 380);
   if (flushTimer) clearTimeout(flushTimer);
   flushTimer = setTimeout(() => {
     flushTimer = null;
     flushCloudQueueNow();
-  }, 420);
+  }, waitMs);
 }
 
 export async function flushCloudQueueNow() {
@@ -720,6 +757,15 @@ export async function flushCloudQueueNow() {
   const metaStateToPush = pendingMetaState;
   pendingAthleteMap.clear();
   pendingMetaState = null;
+
+  const pushedIds = [];
+  for (const ath of athletesToPush) {
+    if (!ath?.id || persistentDeletedAthleteIds.has(String(ath.id))) continue;
+    const idStr = String(ath.id);
+    pushedIds.push(idStr);
+    inFlightAthleteCounts.set(idStr, (inFlightAthleteCounts.get(idStr) || 0) + 1);
+    recentLocalWriteUntil.set(idStr, Date.now() + 2200);
+  }
 
   try {
     emitStatus("syncing", "Synkroniserer ændringer til skyen...");
@@ -741,14 +787,32 @@ export async function flushCloudQueueNow() {
     }
 
     await Promise.all(writes);
+    const doneNow = Date.now();
+    for (const idStr of pushedIds) {
+      recentLocalWriteUntil.set(idStr, doneNow + 1800);
+    }
     recordPingSample(performance.now() - t0);
-    cloudTelemetry.lastSyncAt = Date.now();
+    cloudTelemetry.lastSyncAt = doneNow;
     emitStatus("online", "Online & synkroniseret med Firebase Cloud");
     return true;
   } catch (err) {
+    // Re-queue any athlete that wasn't already overwritten by a newer edit so transient Wi-Fi drops never lose data!
+    for (const ath of athletesToPush) {
+      const idStr = String(ath?.id || "");
+      if (idStr && !pendingAthleteMap.has(idStr) && !persistentDeletedAthleteIds.has(idStr)) {
+        pendingAthleteMap.set(idStr, ath);
+      }
+    }
+    if (metaStateToPush && !pendingMetaState) pendingMetaState = metaStateToPush;
     console.error("Fejl under målrettet Firestore-synk:", err);
     emitStatus("error", `Kunne ikke gemme til skyen: ${err.code || err.message}`);
     return false;
+  } finally {
+    for (const idStr of pushedIds) {
+      const rem = (inFlightAthleteCounts.get(idStr) || 1) - 1;
+      if (rem <= 0) inFlightAthleteCounts.delete(idStr);
+      else inFlightAthleteCounts.set(idStr, rem);
+    }
   }
 }
 

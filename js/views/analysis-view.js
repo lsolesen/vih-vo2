@@ -166,7 +166,7 @@ export function renderAnalysisPage({ athlete, test, onSave }) {
               <div class="lt-entry-row">
                 <div class="compact-field lt-int-field">
                   <label for="manLt1Int" class="unit-nowrap">Intensitet (${unit})</label>
-                  <input id="manLt1Int" type="number" step="${isCycling ? "1" : "0.1"}" class="compact-input" style="width:100%;font-size:14px;font-weight:700;" placeholder="${unit}" value="${test.manualLt1?.enabled && test.manualLt1?.intensity !== null && test.manualLt1?.intensity !== undefined ? test.manualLt1.intensity : ""}" />
+                  <input id="manLt1Int" type="text" inputmode="decimal" class="compact-input" style="width:100%;font-size:14px;font-weight:700;" placeholder="${unit}" value="${test.manualLt1?.enabled && test.manualLt1?.intensity !== null && test.manualLt1?.intensity !== undefined ? test.manualLt1.intensity : ""}" />
                 </div>
                 <div class="lt-derived-metrics">
                   <div><span class="help-text">Puls:</span><br/><strong>${analysis.lt1?.hr ? `${Math.round(analysis.lt1.hr)} bpm` : "–"}</strong></div>
@@ -184,7 +184,7 @@ export function renderAnalysisPage({ athlete, test, onSave }) {
               <div class="lt-entry-row">
                 <div class="compact-field lt-int-field">
                   <label for="manLt2Int" class="unit-nowrap">Intensitet (${unit})</label>
-                  <input id="manLt2Int" type="number" step="${isCycling ? "1" : "0.1"}" class="compact-input" style="width:100%;font-size:14px;font-weight:700;" placeholder="${unit}" value="${test.manualLt2?.enabled && test.manualLt2?.intensity !== null && test.manualLt2?.intensity !== undefined ? test.manualLt2.intensity : ""}" />
+                  <input id="manLt2Int" type="text" inputmode="decimal" class="compact-input" style="width:100%;font-size:14px;font-weight:700;" placeholder="${unit}" value="${test.manualLt2?.enabled && test.manualLt2?.intensity !== null && test.manualLt2?.intensity !== undefined ? test.manualLt2.intensity : ""}" />
                 </div>
                 <div class="lt-derived-metrics">
                   <div><span class="help-text">Puls:</span><br/><strong>${analysis.lt2?.hr ? `${Math.round(analysis.lt2.hr)} bpm` : "–"}</strong></div>
@@ -899,7 +899,7 @@ function renderCombinedMaxSubTab(container, test, analysis, insights, fatigueRep
         <div class="max-kpi-mini">
           <span class="mk-lbl">5 min All-Out (MAP)</span>
           <span class="mk-val" style="color:#b45309;">${ao?.avgWatt ? `${Math.round(ao.avgWatt)} W` : "–"}</span>
-          <span class="mk-sub">${ao?.wKg ? `${ao.wKg.toFixed(2)} W/kg` : "Indtast på Data-fanen"}</span>
+          <span class="mk-sub">${ao?.wKg ? `${ao.wKg.toFixed(2)} W/kg` : "Indtast på Data-fanen"}${ao?.avgCadence ? ` · ${Math.round(ao.avgCadence)} RPM` : ""}</span>
         </div>` : `
         <div class="max-kpi-mini">
           <span class="mk-lbl">Est. flad vVO2max</span>
@@ -1040,8 +1040,8 @@ function renderCombinedProfileSubTab(container, test, analysis, unit, subTabsBar
               <tr><td><strong>Del 1 · ${isCycling ? "Bruttoeffektivitet (GE%)" : "Gns. Løbeøkonomi"}</strong></td><td class="mono"><strong>${analysis.meanEconomy ? (isCycling ? `${analysis.meanEconomy.toFixed(1)} %` : `${Math.round(analysis.meanEconomy)} ml/kg/km`) : "–"}</strong></td><td class="mono">${(analysis.fatMaxStep && typeof (analysis.fatMaxStep.fatGMin ?? analysis.fatMaxStep.metrics?.fatGMin) === "number") ? `FatMax: ${(analysis.fatMaxStep.fatGMin ?? analysis.fatMaxStep.metrics.fatGMin).toFixed(2)} g/min @ ${analysis.fatMaxStep.intensity} ${unit}` : "–"}</td></tr>
               <tr><td><strong>Del 2 · Målt VO2max &amp; Kondital</strong></td><td class="mono"><strong>${analysis.vo2MaxLmin ? `${analysis.vo2MaxLmin.toFixed(2)} L/min` : "–"}</strong></td><td class="mono"><strong>${analysis.kondital ? `${analysis.kondital.toFixed(1)} ml/kg/min` : "–"}</strong></td></tr>
               ${isCycling ? `
-                <tr><td><strong>Del 2 · 5 min All-Out (MAP)</strong></td><td class="mono"><strong>${pp?.map5MinWatt ? `${Math.round(pp.map5MinWatt)} W` : "–"}</strong></td><td class="mono">${pp?.map5MinWkg ? `${pp.map5MinWkg.toFixed(2)} W/kg` : "–"}${pp?.mapToLt2Pct ? ` (${Math.round(pp.mapToLt2Pct)}% af LT2)` : ""}</td></tr>
-                <tr><td><strong>Del 3 · Bedste Peak Power (uden maske)</strong></td><td class="mono"><strong>${pp?.bestPeakWatt ? `${Math.round(pp.bestPeakWatt)} W` : "–"}</strong>${pp?.bestAvgSprintWatt ? ` (${pp.bestDurationSec || 6}s gns: ${Math.round(pp.bestAvgSprintWatt)} W)` : ""}</td><td class="mono">${pp?.bestPeakWkg ? `<strong>${pp.bestPeakWkg.toFixed(2)} W/kg</strong>` : "–"}</td></tr>
+                <tr><td><strong>Del 2 · 5 min All-Out (MAP)</strong></td><td class="mono"><strong>${pp?.map5MinWatt ? `${Math.round(pp.map5MinWatt)} W` : "–"}</strong>${ao?.avgCadence ? ` · ${Math.round(ao.avgCadence)} RPM` : ""}</td><td class="mono">${pp?.map5MinWkg ? `${pp.map5MinWkg.toFixed(2)} W/kg` : "–"}${pp?.mapToLt2Pct ? ` (${Math.round(pp.mapToLt2Pct)}% af LT2)` : ""}</td></tr>
+                <tr><td><strong>Del 3 · Eksplosiv Sprint (uden maske)</strong></td><td class="mono">${pp?.bestAvgSprintWatt ? `<strong>${pp.bestDurationSec || 6}s gns: ${Math.round(pp.bestAvgSprintWatt)} W</strong> · ` : ""}Peak: <strong>${pp?.bestPeakWatt ? `${Math.round(pp.bestPeakWatt)} W` : "–"}</strong>${pp?.bestMaxRpm ? ` · ${pp.bestAvgRpm ? `${pp.bestAvgRpm}/` : ""}${pp.bestMaxRpm} RPM` : ""}</td><td class="mono">${pp?.bestAvgSprintWkg ? `<strong>${pp.bestAvgSprintWkg.toFixed(2)} W/kg</strong> (${pp.bestDurationSec || 6}s)` : ""}${pp?.bestAvgSprintWkg && pp?.bestPeakWkg ? " · " : ""}${pp?.bestPeakWkg ? `${pp.bestPeakWkg.toFixed(2)} W/kg (peak)` : (!pp?.bestAvgSprintWkg ? "–" : "")}</td></tr>
                 ${pp?.aprWatt ? `<tr><td><strong>Anaerob Power Reserve (APR)</strong></td><td class="mono">+${Math.round(pp.aprWatt)} W over 5-min MAP</td><td class="mono">${pp.aprWkg ? `+${pp.aprWkg.toFixed(2)} W/kg` : "–"}</td></tr>` : ""}
               ` : `
                 <tr><td><strong>Del 2 · Top på Max-Rampe</strong></td><td class="mono">${analysis.deepPhysiology?.rampInclineSummary ? `${analysis.deepPhysiology.rampInclineSummary.peakSpeedKmh.toFixed(1)} km/t @ ${analysis.deepPhysiology.rampInclineSummary.peakInclinePct}%` : "–"}</td><td class="mono">${analysis.maxHr ? `Maxpuls: ${Math.round(analysis.maxHr)} bpm` : "–"}</td></tr>

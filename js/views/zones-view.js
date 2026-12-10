@@ -1,7 +1,7 @@
-// js/views/zones-view.js — Tab 3: Colorful 5-zone and 3-zone training tables with clear united range arrows (fra → til)
+// js/views/zones-view.js — Tab 3: Running (5-zone & 3-zone) and Cycling (Andrew Coggan 7-zone Indendørs & Udendørs with adjustable Watt offset)
 import { analyzeTest } from "../physiology.js";
 
-export function renderZonesPage({ athlete, test }) {
+export function renderZonesPage({ athlete, test, onSave }) {
   const container = document.getElementById("zonesContent");
   if (!container) return;
   if (!test) {
@@ -12,29 +12,72 @@ export function renderZonesPage({ athlete, test }) {
   const analysis = analyzeTest(test, athlete?.profile);
   const isRunning = test.modality === "running";
   const unit = isRunning ? "km/t" : "Watt";
+  const offsetW = analysis.outdoorWattOffset ?? 20;
 
-  const subDesc = analysis.isPureMaxTest
+  const subDesc = analysis.isPureMaxTest && isRunning
     ? `Maxpuls-baserede zoner ud fra målt/kendt maxpuls (${Math.round(analysis.maxHr)} bpm). Hastigheder og pace vises ikke på en ren max-rampetest, da flad vVO2max og laktattærskler ikke er målt.`
     : analysis.zoneMode === "lactate_thresholds"
-    ? `Fastsatte laktattærskler (LT1: ${analysis.lt1?.hr ? Math.round(analysis.lt1.hr) + " bpm" : "–"} · LT2: ${analysis.lt2?.hr ? Math.round(analysis.lt2.hr) + " bpm" : "–"})`
-    : `Maxpuls-fallback (${Math.round(analysis.maxHr)} bpm — sæt LT1/LT2 på forrige fane for tærskelzoner)`;
+    ? `Fastsatte laktattærskler (LT1: ${analysis.lt1?.hr ? Math.round(analysis.lt1.hr) + " bpm" : "–"}${analysis.lt1?.intensity ? ` · ${isRunning ? analysis.lt1.intensity.toFixed(1) : Math.round(analysis.lt1.intensity)} ${unit}` : ""} · LT2: ${analysis.lt2?.hr ? Math.round(analysis.lt2.hr) + " bpm" : "–"}${analysis.lt2?.intensity ? ` · ${isRunning ? analysis.lt2.intensity.toFixed(1) : Math.round(analysis.lt2.intensity)} ${unit}` : ""})`
+    : `Maxpuls-fallback (${Math.round(analysis.maxHr)} bpm — sæt LT1/LT2 på Analyse-fanen for tærskel- og wattzoner)`;
+
+  const cyclingStepperHtml = !isRunning
+    ? `
+      <div class="outdoor-watt-control-box" title="Indstil hvor mange watt højere udendørs zoner skal ligge ift. indendørs LT2/FTP (standard: +20 W)">
+        <span class="outdoor-watt-lbl">🚴 Udendørs korrektion:</span>
+        <div class="outdoor-watt-stepper">
+          <button type="button" id="outdoorWattMinusBtn" class="ow-step-btn" aria-label="Træk 5 watt fra">−</button>
+          <div class="ow-step-input-wrap">
+            <input id="outdoorWattOffsetInput" type="number" step="1" class="ow-step-input" value="${offsetW}" aria-label="Udendørs watt-korrektion" />
+            <span class="ow-step-unit">W</span>
+          </div>
+          <button type="button" id="outdoorWattPlusBtn" class="ow-step-btn" aria-label="Læg 5 watt til">+</button>
+        </div>
+      </div>`
+    : "";
 
   container.innerHTML = `
     <div class="card mb-16">
-      <div class="card-header">
+      <div class="card-header" style="flex-wrap:wrap;gap:12px;">
         <div>
-          <h2>Træningszoner — 5-zone &amp; 3-zone model (${isRunning ? "Løb" : "Cykling"})</h2>
+          <h2>${isRunning ? "Træningszoner — 5-zone &amp; 3-zone model (Løb)" : "Træningszoner — 7-zone model (Andrew Coggan · Indendørs &amp; Udendørs)"}</h2>
           <p class="card-sub">Beregnet ud fra: <strong>${subDesc}</strong></p>
         </div>
-        <span class="badge ${analysis.zoneMode === "lactate_thresholds" ? "badge-success" : "badge-warning"}">
-          ${analysis.zoneMode === "lactate_thresholds" ? "Tærskelbaseret (LT1/LT2)" : "Maxpuls-baseret"}
-        </span>
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+          ${cyclingStepperHtml}
+          <span class="badge ${analysis.zoneMode === "lactate_thresholds" ? "badge-success" : "badge-warning"}">
+            ${analysis.zoneMode === "lactate_thresholds" ? "Tærskelbaseret (LT2)" : "Maxpuls-baseret"}
+          </span>
+        </div>
       </div>
       <div class="card-body">
         ${buildZonesTablesHtml(analysis, isRunning, unit)}
       </div>
     </div>
   `;
+
+  if (!isRunning) {
+    const applyOffset = (nextVal, rerender = true) => {
+      const clamped = Math.max(-150, Math.min(200, Math.round(Number(nextVal) || 0)));
+      test.outdoorWattOffset = clamped;
+      if (onSave) onSave();
+      if (rerender) renderZonesPage({ athlete, test, onSave });
+    };
+
+    document.getElementById("outdoorWattMinusBtn")?.addEventListener("click", () => {
+      const cur = Number.isFinite(Number(test.outdoorWattOffset)) ? Number(test.outdoorWattOffset) : 20;
+      applyOffset(cur - 5, true);
+    });
+
+    document.getElementById("outdoorWattPlusBtn")?.addEventListener("click", () => {
+      const cur = Number.isFinite(Number(test.outdoorWattOffset)) ? Number(test.outdoorWattOffset) : 20;
+      applyOffset(cur + 5, true);
+    });
+
+    document.getElementById("outdoorWattOffsetInput")?.addEventListener("change", (e) => {
+      const raw = e.target.value.trim();
+      applyOffset(raw === "" ? 0 : Number(raw), true);
+    });
+  }
 }
 
 function fmtArrowPair(fromTxt, toTxt, { bold = false } = {}) {
@@ -49,6 +92,30 @@ function fmtArrowPair(fromTxt, toTxt, { bold = false } = {}) {
   return `<span class="zone-range-pair">${fHtml}<span class="zone-range-arrow" aria-hidden="true">→</span>${tHtml}</span>`;
 }
 
+function buildCyclingCogganRowsHtml(zoneRows = [], hideWatt = false) {
+  return zoneRows.map((z) => {
+    const hrPctCell = z.hrBased ? fmtArrowPair(z.fromPct, z.toPct) : "–";
+    const hrValCell = z.hrBased && z.hrFrom !== null
+      ? fmtArrowPair(z.hrFrom, z.hrTo, { bold: true })
+      : `<span class="zone-range-single"><strong>${esc(z.hrBased ? "–" : "Ikke pulsbaseret")}</strong></span>`;
+
+    const wPctCell = fmtArrowPair(z.wPctFrom, z.wPctTo);
+    const wValCell = !hideWatt && z.intFrom !== null
+      ? fmtArrowPair(z.intFrom, z.intTo, { bold: true })
+      : "–";
+
+    return `
+      <tr class="${z.cls}">
+        <td><strong>${esc(z.zone)}</strong></td>
+        <td class="mono">${hrPctCell}</td>
+        <td class="mono">${hrValCell}</td>
+        <td class="mono">${wPctCell}</td>
+        <td class="mono">${wValCell}</td>
+        <td><strong>${esc(z.rpe)}</strong></td>
+      </tr>`;
+  }).join("");
+}
+
 export function buildZonesTablesHtml(analysis, isRunning, unit) {
   const hideSpeed = Boolean(analysis.hideSpeedAndPaceInZones);
   const isHrMaxBased = analysis.zoneMode !== "lactate_thresholds";
@@ -56,6 +123,70 @@ export function buildZonesTablesHtml(analysis, isRunning, unit) {
     ? ` — Baseret på Maxpuls: ${Math.round(analysis.maxHr)} slag/min (${esc(analysis.maxHrSource || "Maxpuls")})`
     : "";
 
+  // ============================================================================
+  // CYCLING: 7-Zone Model (Andrew Coggan) — Indendørs & Udendørs (NO 3-zone!)
+  // ============================================================================
+  if (!isRunning) {
+    const offsetW = Number.isFinite(Number(analysis.outdoorWattOffset)) ? Math.round(Number(analysis.outdoorWattOffset)) : 20;
+    const signStr = offsetW > 0 ? `+${offsetW}` : `${offsetW}`;
+    const inFtp = analysis.cyclingIndoorFtpWatt ? Math.round(analysis.cyclingIndoorFtpWatt) : null;
+    const outFtp = analysis.cyclingOutdoorFtpWatt ? Math.round(analysis.cyclingOutdoorFtpWatt) : null;
+
+    const ltBasisNoteCyc = !isHrMaxBased
+      ? `<div style="background:#f8fafc;border:1px solid #cbd5e1;border-bottom:none;padding:5px 10px;font-size:11px;color:#334155;">
+           <strong>Zonernes grundlag:</strong> Beregnet ud fra <strong>LT2</strong> (${analysis.lt2?.hr ? `${Math.round(analysis.lt2.hr)} bpm` : "–"}${inFtp ? ` · Indendørs: <strong>${inFtp} W</strong>` : ""}${outFtp ? ` · Udendørs (${signStr} W): <strong>${outFtp} W</strong>` : ""}).
+         </div>`
+      : `<div style="background:#fffbeb;border:1px solid #fde68a;border-bottom:none;padding:5px 10px;font-size:11px;color:#92400e;">
+           <strong>Bemærk:</strong> LT2 er ikke fastsat endnu — pulszoner er estimeret ud fra maxpuls (${Math.round(analysis.maxHr)} bpm). Sæt LT2 på Analyse-fanen for præcise watt- og pulszoner.
+         </div>`;
+
+    const indoorRowsHtml = buildCyclingCogganRowsHtml(analysis.cyclingZonesIndoor || [], hideSpeed);
+    const outdoorRowsHtml = buildCyclingCogganRowsHtml(analysis.cyclingZonesOutdoor || [], hideSpeed);
+
+    return `
+      ${ltBasisNoteCyc}
+      <div class="rep-section-bar" style="margin-top:0;border-radius:0;">Vejledende træningszoner for 7-zone model (Andrew Coggan) – Indendørs</div>
+      <div class="table-responsive mb-12">
+        <table class="data-table zone-model-table">
+          <thead>
+            <tr>
+              <th>Zone</th>
+              <th>% Puls</th>
+              <th>Puls (slag/min) ♥</th>
+              <th>% Effekt</th>
+              <th>Intensitet (Watt)</th>
+              <th>RPE (1-10)</th>
+            </tr>
+          </thead>
+          <tbody>${indoorRowsHtml}</tbody>
+        </table>
+      </div>
+
+      <div class="rep-section-bar rep-section-bar-split">
+        <span>Vejledende træningszoner for 7-zone model (Andrew Coggan) – Udendørs</span>
+        <span class="rep-bar-corr-tag">Korrektion: ${esc(signStr)} watt</span>
+      </div>
+      <div class="table-responsive">
+        <table class="data-table zone-model-table">
+          <thead>
+            <tr>
+              <th>Zone</th>
+              <th>% Puls</th>
+              <th>Puls (slag/min) ♥</th>
+              <th>% Effekt</th>
+              <th>Intensitet (Watt)</th>
+              <th>RPE (1-10)</th>
+            </tr>
+          </thead>
+          <tbody>${outdoorRowsHtml}</tbody>
+        </table>
+      </div>
+    `;
+  }
+
+  // ============================================================================
+  // RUNNING: 5-Zone & 3-Zone Models
+  // ============================================================================
   const fmtIntVal = (v) => {
     if (typeof v !== "number" || !Number.isFinite(v)) return "";
     return isRunning ? v.toFixed(1) : String(Math.round(v));

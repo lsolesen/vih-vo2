@@ -358,6 +358,18 @@ export function ensureMaxPhaseOnTest(test, wizardConfig = null) {
       const def = buildDefaultMaxPhase(test.modality, weightKg, wizardConfig, test.steps || []);
       test.maxPhase.steps = def.steps;
     }
+    if (test.modality === "cycling") {
+      test.maxPhase.targetAllOutWatt = null;
+      for (const ms of test.maxPhase.steps || []) {
+        if (!ms.userEnteredIntensity) {
+          ms.intensity = null;
+          ms.inclineOrWkg = null;
+        }
+      }
+      if ((test.maxPhase.allOutWatt === null || test.maxPhase.allOutWatt === undefined || test.maxPhase.allOutWatt === "") && test.maxData && !test.maxData.userEnteredMaxInt) {
+        test.maxData.intensity = null;
+      }
+    }
   }
   if (!Array.isArray(test.peakPowerAttempts) || test.peakPowerAttempts.length < 2) {
     const ex0 = test.peakPowerAttempts?.[0] || {};

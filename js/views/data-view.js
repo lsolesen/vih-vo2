@@ -1,8 +1,9 @@
 import { openHostIpadQrModal, ensureHostLiveCaptureSync } from "../ipad-helper.js";
-import { installGlobalFocusGuard, restorePendingFocus } from "../focus-guard.js";
+import { installGlobalFocusGuard, restorePendingFocus, captureCurrentFocusBeforeRender } from "../focus-guard.js";
 // js/views/data-view.js — Tab 1: Compact session strip, Innocor upload (updates athlete profile & theoretical HRmax), interactive timeline + step & max table
-import { parseInnocorCsv, parseInnocorFile, parsePastedStepsFromOldSheet, autoDetectStepIntervals, autoSliceContinuousStepIntervals, autoSliceContinuousRampIntervals, detectPauseSplitInSingleInnocor, extractStepAveragesFromInnocor, findRowRangeByEndTime, findPeakVo2Window } from "../innocor-parser.js";
+import { parseInnocorCsv, parseInnocorFile, ensureMonotonicInnocorTimeline, parsePastedStepsFromOldSheet, autoDetectStepIntervals, autoSliceContinuousStepIntervals, autoSliceContinuousRampIntervals, detectPauseSplitInSingleInnocor, extractStepAveragesFromInnocor, findRowRangeByEndTime, findPeakVo2Window } from "../innocor-parser.js";
 import { ensureMaxPhaseOnTest } from "../storage.js";
+import { parseSrmText, parseSrmFile, analyzeSrmAllOut, analyzeSrmPeakSprints, computeBestRollingSprintWindow, svgSrmAllOutSparkline } from "../srm-parser.js";
 import { analyzeTest, calcTheoreticalMaxHr } from "../physiology.js";
 import { svgInnocorTimeline } from "../charts-svg.js";
 import { buildAnomalyAlertsHtml, bindAnomalyAlertEvents } from "../anomaly-banner.js";
@@ -65,6 +66,25 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
   const theoHr = calcTheoreticalMaxHr(prof.dob, test.date) || sm.estMaxHr || 193;
   const isCombined = Boolean(test.protocolType === "combined_submax_max" || test.templateKey === "run_combined" || test.templateKey === "cycle_combined");
   if (isCombined) ensureMaxPhaseOnTest(test);
+  if (test.innocor?.series?.length) {
+    ensureMonotonicInnocorTimeline(test.innocor);
+  }
+  // In 1-file Combined mode, always keep mapped Del 2 step start/end times locked to the exact timestamps on the main timeline!
+  if (
+    isCombined &&
+    test.maxPhase?.fileMode !== "separate_file" &&
+    test.innocor?.series?.length &&
+    Array.isArray(test.maxPhase?.steps)
+  ) {
+    for (const ms of test.maxPhase.steps) {
+      if (Number(ms?.fromRow) >= 1 && Number(ms?.toRow) >= Number(ms.fromRow)) {
+        const ptFrom = test.innocor.series.find((p) => p.seqRow === Number(ms.fromRow));
+        const ptTo = test.innocor.series.find((p) => p.seqRow === Number(ms.toRow));
+        if (ptFrom?.mmss) ms.startTime = ptFrom.mmss;
+        if (ptTo?.mmss) ms.endTime = ptTo.mmss;
+      }
+    }
+  }
   const analysis = analyzeTest(test, prof);
   const inn = test.innocor;
   const mx = test.maxData || {};
@@ -80,6 +100,7 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
   const showExtraCols = Boolean(showExtraStepTableCols);
   // Hide per-row Hæld % on running submax / fixed-incline step tests (only show on pure running max-ramp, or when extra cols are toggled on for cycling W/kg!)
   const showPerRowInclineCol = Boolean((!isCycling && isPureMax) || (isCycling && showExtraCols));
+  const showStandaloneCycCadCol = Boolean(isCycling && isPureMax && !isCombined);
   const showPerStepLactateCol = !isPureMax;
 
   // Top upload dropzone ONLY shown BEFORE importing Innocor! Once imported, import/change & raw-data buttons live neatly inside the graph header!
@@ -164,7 +185,7 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
         ${isPureMax ? `
         <div class="compact-field">
           <label for="mxLacTop">Slut-laktat (mM)</label>
-          <input id="mxLacTop" type="number" step="0.1" class="compact-input" style="width:84px;" placeholder="mmol/L" value="${mx.lactate ?? ""}" title="Afsluttende kapillær laktatprøve straks ved stop" />
+          <input id="mxLacTop" type="text" inputmode="decimal" class="compact-input" style="width:84px;" placeholder="mmol/L" value="${mx.lactate ?? ""}" title="Afsluttende kapillær laktatprøve straks ved stop" />
         </div>
         ` : ""}
         <div class="compact-field">
@@ -192,15 +213,16 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
           </div>
         </td>
         <td><input type="text" class="cell-input s-end" placeholder="03:00" title="${s.startTime ? `Starttid: ${esc(s.startTime)} · ` : ""}Skriv sluttid (mm:ss) — henter automatisk 60s fra Innocor!" value="${esc(s.endTime || "")}" /></td>
-        <td><input type="number" step="0.5" class="cell-input s-int" placeholder="${unit}" value="${s.intensity ?? ""}" /></td>
-        ${showPerStepLactateCol ? `<td><input type="number" step="0.1" class="cell-input s-lac" placeholder="mmol/L" value="${s.lactate ?? ""}" /></td>` : ""}
-        <td><input type="number" step="1" class="cell-input s-hr ${isHrBad ? "cell-input-anomaly" : ""}" title="${isHrBad ? "⚠️ Pulsen afviger fra protokollen/VO2 (muligt udfald)" : ""}" placeholder="bpm" value="${s.hr ?? ""}" /></td>
-        ${showPerRowInclineCol ? `<td><input type="number" step="0.1" class="cell-input cell-input-xs s-inc" value="${s.inclineOrWkg ?? 0}" /></td>` : ""}
+        <td><input type="text" inputmode="decimal" class="cell-input s-int" placeholder="${unit}" value="${s.intensity ?? ""}" /></td>
+        ${showStandaloneCycCadCol ? `<td><input type="text" inputmode="numeric" class="cell-input cell-input-xs s-cad" placeholder="rpm" value="${s.cadence ?? ""}" /></td>` : ""}
+        ${showPerStepLactateCol ? `<td><input type="text" inputmode="decimal" class="cell-input s-lac" placeholder="mmol/L" value="${s.lactate ?? ""}" /></td>` : ""}
+        <td><input type="text" inputmode="numeric" class="cell-input s-hr ${isHrBad ? "cell-input-anomaly" : ""}" title="${isHrBad ? "⚠️ Pulsen afviger fra protokollen/VO2 (muligt udfald)" : ""}" placeholder="bpm" value="${s.hr ?? ""}" /></td>
+        ${showPerRowInclineCol ? `<td><input type="text" inputmode="decimal" class="cell-input cell-input-xs s-inc" value="${s.inclineOrWkg ?? 0}" /></td>` : ""}
         ${showExtraCols ? `<td><input type="number" min="1" step="1" class="cell-input cell-input-xs s-r1" value="${s.fromRow ?? ""}" /></td>` : ""}
         ${showExtraCols ? `<td><input type="number" min="1" step="1" class="cell-input cell-input-xs s-r2" value="${s.toRow ?? ""}" /></td>` : ""}
-        <td><div style="display:inline-flex;align-items:center;gap:4px;"><input type="number" step="0.01" class="cell-input s-vo2 ${m.badVo2 ? "cell-input-incomplete" : ""}" title="${m.badVo2 ? esc(m.gasAnomalyReason || "⚠") : "VO2 (L/min)"}" value="${typeof s.vo2Lmin === "number" ? s.vo2Lmin.toFixed(2) : ""}" />${m.badVo2 ? `<span class="rq-cell-anomaly" title="${esc(m.gasAnomalyReason || "⚠")}">⚠</span>` : ""}</div></td>
-        <td class="mono s-vco2-cell ${m.badVco2 ? "cell-input-incomplete" : ""}" title="${m.badVco2 ? esc(m.gasAnomalyReason || "⚠") : ""}">${typeof m.vco2Lmin === "number" ? (m.badVco2 ? `<span class="rq-cell-anomaly" title="${esc(m.gasAnomalyReason || "⚠")}">⚠ ${m.vco2Lmin.toFixed(2)}</span>` : m.vco2Lmin.toFixed(2)) : "–"}</td>
-        ${showExtraCols ? `<td><input type="number" step="0.1" class="cell-input cell-input-xs s-ve" value="${typeof s.veLmin === "number" ? s.veLmin.toFixed(1) : ""}" /></td>` : ""}
+        <td><div style="display:inline-flex;align-items:center;gap:4px;"><input type="text" inputmode="decimal" class="cell-input s-vo2 ${m.badVo2 ? "cell-input-incomplete" : ""}" placeholder="L/min" title="${m.badVo2 ? esc(m.gasAnomalyReason || "⚠") : "VO2 (L/min)"}" value="${typeof s.vo2Lmin === "number" ? s.vo2Lmin.toFixed(2) : ""}" />${m.badVo2 ? `<span class="rq-cell-anomaly" title="${esc(m.gasAnomalyReason || "⚠")}">⚠</span>` : ""}</div></td>
+        <td><div style="display:inline-flex;align-items:center;gap:4px;"><input type="text" inputmode="decimal" class="cell-input s-vco2 ${m.badVco2 ? "cell-input-incomplete" : ""}" placeholder="L/min" title="${m.badVco2 ? esc(m.gasAnomalyReason || "⚠") : "VCO2 (L/min) — R-værdi beregnes automatisk"}" value="${typeof s.vco2Lmin === "number" ? s.vco2Lmin.toFixed(2) : ""}" />${m.badVco2 ? `<span class="rq-cell-anomaly" title="${esc(m.gasAnomalyReason || "⚠")}">⚠</span>` : ""}</div></td>
+        ${showExtraCols ? `<td><input type="text" inputmode="decimal" class="cell-input cell-input-xs s-ve" placeholder="L/min" value="${typeof s.veLmin === "number" ? s.veLmin.toFixed(1) : ""}" /></td>` : ""}
         <td class="mono s-rq-cell">${typeof m.rq === "number" ? (isRqBad ? `<span class="rq-cell-anomaly" title="⚠️ Uventet fald i RQ">${m.rq.toFixed(2)}</span>` : m.rq.toFixed(2)) : "–"}</td>
         ${showExtraCols ? `<td class="s-cv-cell">${cvBadge}</td>` : ""}
         ${showExtraCols ? `<td class="mono s-econ-cell" title="${m.hasGasAnomaly ? `Udeladt fra økonomi pga. dårlig gasmåling (${esc(m.gasAnomalyReason)})` : ""}">${typeof m.economyValue === "number" ? (isCycling ? m.economyValue.toFixed(1) : m.economyValue.toFixed(0)) : "–"}</td>` : ""}
@@ -219,16 +241,20 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
     ? (analysis.enrichedMaxSteps || []).map((ms, idx) => `
       <tr data-msid="${ms.id}">
         <td><input type="text" class="cell-input cell-input-wide ms-name" value="${esc(ms.name || `Min ${idx}–${idx + 1}`)}" /></td>
-        <td><input type="text" class="cell-input ms-end" placeholder="0${idx + 1}:00" value="${esc(ms.endTime || "")}" /></td>
-        <td><input type="number" step="0.5" class="cell-input ms-int" placeholder="${isCycling ? "Valgfri W" : unit}" value="${ms.intensity ?? ""}" /></td>
-        <td><input type="number" step="0.1" class="cell-input cell-input-xs ms-inc" value="${ms.inclineOrWkg ?? 0}" /></td>
-        <td><input type="number" step="1" class="cell-input ms-hr" placeholder="bpm" value="${ms.hr ?? ""}" /></td>
+        <td><input type="text" class="cell-input ms-end" placeholder="${isSeparateMaxFile ? `0${idx + 1}:00` : "mm:ss"}" value="${esc(ms.endTime || "")}" /></td>
+        <td><input type="text" inputmode="decimal" class="cell-input ms-int" placeholder="${isCycling ? "Valgfri W" : unit}" value="${(isCycling && !ms.userEnteredIntensity) ? "" : (ms.intensity ?? "")}" /></td>
+        ${isCycling
+          ? `<td class="mono ms-wkg-cell">${ms.userEnteredIntensity && typeof ms.intensity === "number" && ms.intensity > 0 && sm.weightKg ? (ms.intensity / sm.weightKg).toFixed(2) : "–"}</td>
+             <td><input type="text" inputmode="numeric" class="cell-input cell-input-xs ms-cad" placeholder="rpm" title="Gennemsnitlig kadence (RPM) i dette minut" value="${ms.cadence ?? ""}" /></td>`
+          : `<td><input type="text" inputmode="decimal" class="cell-input cell-input-xs ms-inc" value="${ms.inclineOrWkg ?? 0}" /></td>`
+        }
+        <td><input type="text" inputmode="numeric" class="cell-input ms-hr" placeholder="bpm" value="${ms.hr ?? ""}" /></td>
         ${showExtraCols ? `<td><input type="number" min="1" step="1" class="cell-input cell-input-xs ms-r1" value="${ms.fromRow ?? ""}" /></td>` : ""}
         ${showExtraCols ? `<td><input type="number" min="1" step="1" class="cell-input cell-input-xs ms-r2" value="${ms.toRow ?? ""}" /></td>` : ""}
-        <td><input type="number" step="0.01" class="cell-input ms-vo2" value="${typeof ms.vo2Lmin === "number" ? ms.vo2Lmin.toFixed(2) : ""}" /></td>
-        <td class="mono">${typeof ms.metrics?.vco2Lmin === "number" ? ms.metrics.vco2Lmin.toFixed(2) : "–"}</td>
-        ${showExtraCols ? `<td class="mono">${typeof ms.metrics?.veLmin === "number" ? ms.metrics.veLmin.toFixed(1) : "–"}</td>` : ""}
-        <td class="mono">${typeof ms.metrics?.rq === "number" ? ms.metrics.rq.toFixed(2) : "–"}</td>
+        <td><input type="text" inputmode="decimal" class="cell-input ms-vo2" placeholder="L/min" value="${typeof ms.vo2Lmin === "number" ? ms.vo2Lmin.toFixed(2) : ""}" /></td>
+        <td><input type="text" inputmode="decimal" class="cell-input ms-vco2" placeholder="L/min" title="VCO2 (L/min) — R-værdi beregnes automatisk" value="${typeof ms.vco2Lmin === "number" ? ms.vco2Lmin.toFixed(2) : ""}" /></td>
+        ${showExtraCols ? `<td class="mono ms-ve-cell">${typeof ms.metrics?.veLmin === "number" ? ms.metrics.veLmin.toFixed(1) : "–"}</td>` : ""}
+        <td class="mono ms-rq-cell">${typeof ms.metrics?.rq === "number" ? ms.metrics.rq.toFixed(2) : "–"}</td>
         <td>
           <div class="btn-group">
             <button type="button" class="btn btn-ghost btn-xs ms-fetch" title="Hent fra Innocor rækker">↻</button>
@@ -236,6 +262,49 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
           </div>
         </td>
       </tr>`).join("")
+    : "";
+
+  const activeSrmAllOut = isCycling ? (isCombined ? mp.srmAllOut : test.srmAllOut) : null;
+  const srmAllOutBarHtml = isCycling && (isCombined || isPureMax)
+    ? (activeSrmAllOut
+        ? `
+          <div id="srmAllOutDropZone" class="srm-import-strip is-loaded mb-12" title="Træk en ny SRM .txt-fil herind for at udskifte">
+            <div class="srm-strip-left">
+              ${svgSrmAllOutSparkline(activeSrmAllOut, { width: 148, height: 32 })}
+              <div>
+                <div class="srm-strip-title">
+                  <span>⚡ SRM All-Out: <code>${esc(activeSrmAllOut.fileName || "SRM-data")}</code></span>
+                  <span class="srm-metric-pill is-watt">Gns: <strong>${activeSrmAllOut.avgWatt} W</strong></span>
+                  <span class="srm-metric-pill">0,5s Peak: <strong>${activeSrmAllOut.peakWatt} W</strong></span>
+                  ${activeSrmAllOut.avgCadence ? `<span class="srm-metric-pill is-rpm">🔄 <strong>${activeSrmAllOut.avgCadence} RPM</strong>${activeSrmAllOut.maxCadence ? ` (max ${activeSrmAllOut.maxCadence})` : ""}</span>` : ""}
+                  ${activeSrmAllOut.maxHr ? `<span class="srm-metric-pill is-hr">❤️ Max: <strong>${activeSrmAllOut.maxHr} bpm</strong></span>` : ""}
+                </div>
+                <div class="help-text">Varighed: ${activeSrmAllOut.durationSec}s · 1-minuts pacing og RPM overført til tabellen (kun kompakt resumé ~1 KB gemt).</div>
+              </div>
+            </div>
+            <div class="btn-group">
+              <label class="btn btn-secondary btn-xs" style="cursor:pointer;">
+                📂 Skift SRM
+                <input id="srmAllOutFileInput" type="file" accept=".txt,.csv,.tsv,*/*" hidden />
+              </label>
+              <button type="button" id="openPasteSrmAllOutBtn" class="btn btn-ghost btn-xs">📋 Indsæt tekst</button>
+              <button type="button" id="clearSrmAllOutBtn" class="btn btn-ghost btn-xs" style="color:#b91c1c;" title="Fjern indlæst SRM-resumé">✕</button>
+            </div>
+          </div>`
+        : `
+          <div id="srmAllOutDropZone" class="srm-import-strip mb-12" title="Træk SRM .txt-filen fra 5-min All-Out herind, eller brug knapperne">
+            <div>
+              <strong style="font-size:12.5px;color:#78350f;">⚡ SRM Cykeldata (5 min All-Out):</strong>
+              <span class="help-text" style="color:#92400e;">Upload SRM <code>.txt</code>-fil (træk-og-slip virker også) eller indsæt fritekst — udfylder Gns. Watt, 1-minuts pacing, RPM og Maxpuls.</span>
+            </div>
+            <div class="btn-group">
+              <label class="btn btn-secondary btn-xs" style="cursor:pointer;border-color:#f59e0b;background:#fff;">
+                📂 Upload SRM (.txt)
+                <input id="srmAllOutFileInput" type="file" accept=".txt,.csv,.tsv,*/*" hidden />
+              </label>
+              <button type="button" id="openPasteSrmAllOutBtn" class="btn btn-ghost btn-xs" style="border:1px solid #fcd34d;background:#fff;">📋 Indsæt SRM-tekst</button>
+            </div>
+          </div>`)
     : "";
 
   const combinedMaxModuleHtml = isCombined
@@ -323,34 +392,39 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
           ` : ""}
 
           ${isCycling ? `
+            ${srmAllOutBarHtml}
             <div class="compact-meta-strip mb-12" style="background:#fffbeb;border-color:#fde68a;box-shadow:none;">
               <div class="compact-field">
                 <label for="mpAllOutWatt"><strong>5 min All-Out Gns. Effekt (Watt)</strong></label>
-                <input id="mpAllOutWatt" type="number" step="1" class="compact-input" style="width:128px;font-weight:800;border-color:#d97706;" placeholder="Skriv 5-min gns. W" value="${mp.allOutWatt ?? ""}" title="Skriv rytterens samlede gennemsnitswatt for de 5 min her — minut-watt i tabellen herunder er valgfri og kan bare stå tomme" />
+                <input id="mpAllOutWatt" type="text" inputmode="decimal" class="compact-input" style="width:128px;font-weight:800;border-color:#d97706;" placeholder="Skriv 5-min gns. W" value="${mp.allOutWatt ?? ""}" title="Skriv rytterens samlede gennemsnitswatt for de 5 min her — minut-watt i tabellen herunder er valgfri og kan bare stå tomme" />
               </div>
               <div class="compact-field">
                 <label>W/kg (5 min MAP)</label>
-                <span class="mono" style="padding:5px 0;font-weight:800;color:#b45309;font-size:14px;">${analysis.allOut5MinWatt && sm.weightKg ? `${(analysis.allOut5MinWatt / sm.weightKg).toFixed(2)} W/kg` : "–"}</span>
+                <span id="mpAllOutWkgReadout" class="mono" style="padding:5px 0;font-weight:800;color:#b45309;font-size:14px;">${analysis.allOut5MinWatt && sm.weightKg ? `${(analysis.allOut5MinWatt / sm.weightKg).toFixed(2)} W/kg` : "–"}</span>
               </div>
               <div class="compact-field">
                 <label for="mxLacCombined">Slut-laktat efter 5 min (mM)</label>
-                <input id="mxLacCombined" type="number" step="0.1" class="compact-input" style="width:105px;" placeholder="mmol/L" value="${mx.lactate ?? ""}" />
+                <input id="mxLacCombined" type="text" inputmode="decimal" class="compact-input" style="width:105px;" placeholder="mmol/L" value="${mx.lactate ?? ""}" />
               </div>
               <div class="compact-field">
-                <label>5-min Gns. VO2</label>
-                <span class="mono" style="padding:5px 0;font-weight:700;">${analysis.allOut5MinSummary?.avgVo2Lmin ? `${analysis.allOut5MinSummary.avgVo2Lmin.toFixed(2)} L/min (${Math.round(analysis.allOut5MinSummary.pctOfVo2Max || 0)}% af max)` : "–"}</span>
+                <label for="mxMeasHrCombined">Målt Maxpuls (bpm)</label>
+                <input id="mxMeasHrCombined" type="text" inputmode="numeric" class="compact-input" style="width:98px;" placeholder="f.eks. 198" value="${sm.measuredMaxHr ?? ""}" title="Indtast målt maxpuls på maxtesten (synkroniseret med Målt Maxpuls øverst)" />
               </div>
             </div>
           ` : `
             <div class="flex-between mb-8" style="flex-wrap:wrap;gap:8px;">
-              <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+              <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
                 <div class="compact-field" style="flex-direction:row;align-items:center;gap:6px;">
                   <label for="mpRampSpeed" style="margin:0;">Fast rampefart (km/t):</label>
-                  <input id="mpRampSpeed" type="number" step="0.5" class="compact-input" style="width:76px;font-weight:700;" value="${mp.rampStartSpeed ?? mp.steps?.[0]?.intensity ?? ""}" />
+                  <input id="mpRampSpeed" type="text" inputmode="decimal" class="compact-input" style="width:76px;font-weight:700;" value="${mp.rampStartSpeed ?? mp.steps?.[0]?.intensity ?? ""}" />
                 </div>
                 <div class="compact-field" style="flex-direction:row;align-items:center;gap:6px;">
                   <label for="mxLacCombined" style="margin:0;">Slut-laktat efter rampe (mM):</label>
-                  <input id="mxLacCombined" type="number" step="0.1" class="compact-input" style="width:76px;" placeholder="mM" value="${mx.lactate ?? ""}" />
+                  <input id="mxLacCombined" type="text" inputmode="decimal" class="compact-input" style="width:76px;" placeholder="mmol/L" value="${mx.lactate ?? ""}" />
+                </div>
+                <div class="compact-field" style="flex-direction:row;align-items:center;gap:6px;">
+                  <label for="mxMeasHrCombined" style="margin:0;">Målt Maxpuls (bpm):</label>
+                  <input id="mxMeasHrCombined" type="text" inputmode="numeric" class="compact-input" style="width:76px;" placeholder="bpm" value="${sm.measuredMaxHr ?? ""}" />
                 </div>
               </div>
               <button type="button" id="addMaxPhaseStepBtn" class="btn btn-secondary btn-xs">+ Tilføj minut-trin</button>
@@ -365,6 +439,7 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
                   <th>Sluttid</th>
                   <th>${isCycling ? "Effekt (Watt)" : "Fart (km/t)"}</th>
                   <th>${isCycling ? "W/kg" : "Hæld %"}</th>
+                  ${isCycling ? `<th>RPM</th>` : ""}
                   <th>Puls (bpm)</th>
                   ${showExtraCols ? `<th>Fra #</th><th>Til #</th>` : ""}
                   <th>VO2 (L)</th>
@@ -379,13 +454,14 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
                 <tr style="background:#fff1f2;border-top:2px solid #991b1b;">
                   <td><strong style="color:#991b1b;">🔥 30s Peak VO2max</strong></td>
                   <td class="help-text">Højeste 3 målinger</td>
-                  <td><input id="mxInt" type="number" step="0.5" class="cell-input" placeholder="${unit}" value="${mx.intensity ?? (isCycling ? (mp.allOutWatt ?? "") : "")}" /></td>
-                  <td class="mono">${isCycling && (mx.intensity || mp.allOutWatt) && sm.weightKg ? (((mx.intensity || mp.allOutWatt) / sm.weightKg).toFixed(2)) : "Peak"}</td>
-                  <td><input id="mxHr" type="number" step="1" class="cell-input" placeholder="bpm" value="${mx.hr ?? ""}" /></td>
+                  <td><input id="mxInt" type="text" inputmode="decimal" class="cell-input" placeholder="${isCycling ? (mp.allOutWatt ? `${mp.allOutWatt} W` : "Valgfri W") : unit}" value="${isCycling ? (mx.userEnteredMaxInt && mx.intensity !== null && mx.intensity !== undefined ? mx.intensity : "") : (mx.intensity ?? "")}" /></td>
+                  <td id="mxPeakWkgCell" class="mono">${isCycling && ((mx.userEnteredMaxInt ? mx.intensity : null) || mp.allOutWatt) && sm.weightKg ? ((((mx.userEnteredMaxInt ? mx.intensity : null) || mp.allOutWatt) / sm.weightKg).toFixed(2)) : "Peak"}</td>
+                  ${isCycling ? `<td class="mono" title="Gns. / max kadence på 5 min All-Out">${mp.srmAllOut?.avgCadence ? `${mp.srmAllOut.avgCadence}` : "–"}</td>` : ""}
+                  <td><input id="mxHr" type="text" inputmode="numeric" class="cell-input" placeholder="bpm" value="${mx.hr ?? ""}" /></td>
                   ${showExtraCols ? `<td><input id="mxR1" type="number" step="1" class="cell-input cell-input-xs" value="${mx.fromRow ?? ""}" /></td><td><input id="mxR2" type="number" step="1" class="cell-input cell-input-xs" value="${mx.toRow ?? ""}" /></td>` : ""}
-                  <td><input id="mxVo2" type="number" step="0.01" class="cell-input" style="font-weight:800;" value="${typeof mx.vo2Lmin === "number" ? mx.vo2Lmin.toFixed(2) : ""}" /></td>
-                  <td id="mxVco2Cell" class="mono">${typeof mx.vco2Lmin === "number" ? mx.vco2Lmin.toFixed(2) : "–"}</td>
-                  ${showExtraCols ? `<td><input id="mxVe" type="number" step="0.1" class="cell-input cell-input-xs" value="${typeof mx.veLmin === "number" ? mx.veLmin.toFixed(1) : ""}" /></td>` : ""}
+                  <td><input id="mxVo2" type="text" inputmode="decimal" class="cell-input" style="font-weight:800;" placeholder="L/min" value="${typeof mx.vo2Lmin === "number" ? mx.vo2Lmin.toFixed(2) : ""}" /></td>
+                  <td><input id="mxVco2" type="text" inputmode="decimal" class="cell-input" placeholder="L/min" title="VCO2 (L/min) — R-værdi beregnes automatisk" value="${typeof mx.vco2Lmin === "number" ? mx.vco2Lmin.toFixed(2) : ""}" /></td>
+                  ${showExtraCols ? `<td><input id="mxVe" type="text" inputmode="decimal" class="cell-input cell-input-xs" placeholder="L/min" value="${typeof mx.veLmin === "number" ? mx.veLmin.toFixed(1) : ""}" /></td>` : ""}
                   <td id="mxRqCell" class="mono">${typeof mx.rq === "number" ? mx.rq.toFixed(2) : "–"}</td>
                   <td>${showExtraCols ? `<button type="button" id="fetchMaxRowBtn" class="btn btn-ghost btn-xs">Hent #</button>` : ""}</td>
                 </tr>
@@ -398,45 +474,85 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
 
   const peakWattHtml = isCycling
     ? `
-      <div class="${isCombined ? "combined-module-card mod-peak" : "card"} mt-12">
-        <div class="card-header" style="${isCombined ? "background:#faf5ff;" : ""}">
+      <div id="peakWattDropZone" class="${isCombined ? "combined-module-card mod-peak" : "card"} mt-12" title="Du kan også trække SRM Peak .txt-filen direkte ind på dette kort">
+        <div class="card-header" style="${isCombined ? "background:#faf5ff;" : ""}flex-wrap:wrap;gap:10px;">
           <div>
             ${isCombined ? `<span class="phase-step-pill p3" style="margin-bottom:3px;">Del 3 · Neuromuskulær Effekt</span>` : ""}
             <h2 style="margin:0;">Peak Power / Sprint uden maske 🚴</h2>
-            <p class="card-sub">Registrér 1–2 eksplosive sprints uden maske (inkl. Peak Watt, Gns. Watt og varighed).</p>
+            <p class="card-sub">Registrér 1–2 eksplosive sprints uden maske — eller importér SRM Peak-fil / tekst (højeste sammenhængende Gns. Watt + 0,5s Peak Watt &amp; RPM).</p>
           </div>
-          ${analysis.powerProfile?.bestPeakWatt ? `
-            <div style="text-align:right;">
-              <span class="badge badge-neutral" style="background:#f3e8ff;color:#6b21a8;border-color:#d8b4fe;font-size:12px;">
-                Bedste Peak: <strong>${Math.round(analysis.powerProfile.bestPeakWatt)} W</strong> (${analysis.powerProfile.bestPeakWkg ? analysis.powerProfile.bestPeakWkg.toFixed(2) + " W/kg" : "–"})
-                ${analysis.powerProfile.aprWatt ? ` · APR: +${Math.round(analysis.powerProfile.aprWatt)} W` : ""}
-              </span>
-            </div>` : ""}
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            ${(analysis.powerProfile?.bestAvgSprintWatt || analysis.powerProfile?.bestPeakWatt) ? `
+              <span class="badge badge-neutral" style="background:#f3e8ff;color:#581c87;border-color:#d8b4fe;font-size:12px;">
+                ${analysis.powerProfile.bestAvgSprintWatt ? `Bedste ${analysis.powerProfile.bestDurationSec || 6}s Gns: <strong>${Math.round(analysis.powerProfile.bestAvgSprintWatt)} W</strong> (${analysis.powerProfile.bestAvgSprintWkg ? analysis.powerProfile.bestAvgSprintWkg.toFixed(2) + " W/kg" : "–"}) · ` : ""}Peak (0,5s): <strong>${analysis.powerProfile.bestPeakWatt ? Math.round(analysis.powerProfile.bestPeakWatt) + " W" : "–"}</strong>${analysis.powerProfile.bestPeakWkg ? ` (${analysis.powerProfile.bestPeakWkg.toFixed(2)} W/kg)` : ""}${analysis.powerProfile.bestMaxRpm ? ` · ${analysis.powerProfile.bestMaxRpm} RPM` : ""}${analysis.powerProfile.aprWatt ? ` · <span title="Anaerob Effektreserve (APR) = Peak Sprint Watt minus 5-min All-Out MAP Watt." style="text-decoration:underline dotted;cursor:help;">APR: +${Math.round(analysis.powerProfile.aprWatt)} W</span>` : ""}
+              </span>` : ""}
+            <div class="btn-group">
+              <label class="btn btn-secondary btn-xs" style="cursor:pointer;border-color:#d8b4fe;background:#fff;color:#6b21a8;">
+                📂 Upload SRM Peak (.txt)
+                <input id="srmPeakFileInput" type="file" accept=".txt,.csv,.tsv,*/*" multiple hidden />
+              </label>
+              <button type="button" id="openPasteSrmPeakBtn" class="btn btn-ghost btn-xs" style="border:1px solid #e9d5ff;background:#fff;color:#6b21a8;">📋 Indsæt SRM-tekst</button>
+              ${test.srmPeakSummary ? `<button type="button" id="clearSrmPeakBtn" class="btn btn-ghost btn-xs" style="color:#b91c1c;" title="Fjern SRM-data fra Peak Power">✕</button>` : ""}
+            </div>
+          </div>
         </div>
-        <div class="card-body grid-2col">
-          ${[0, 1].map((i) => {
-            const att = test.peakPowerAttempts?.[i] || { label: `Sprint #${i + 1}`, maxWatt: null, avgWatt: null, durationSec: 6 };
-            return `
-              <div class="compact-meta-strip" style="box-shadow:none;background:#fafbfd;flex-wrap:wrap;">
-                <strong style="min-width:84px;">Sprint #${i + 1}</strong>
-                <div class="compact-field">
-                  <label>Peak Watt (W)</label>
-                  <input type="number" step="1" class="compact-input pw-max" style="width:88px;font-weight:700;" data-pwi="${i}" placeholder="f.eks. 1150" value="${att.maxWatt ?? ""}" />
-                </div>
-                <div class="compact-field">
-                  <label>Gns. Watt (W)</label>
-                  <input type="number" step="1" class="compact-input pw-avg" style="width:84px;" data-pwi="${i}" placeholder="Valgfri" value="${att.avgWatt ?? ""}" />
-                </div>
-                <div class="compact-field">
-                  <label>Sek</label>
-                  <input type="number" step="1" min="1" max="60" class="compact-input pw-dur" style="width:54px;" data-pwi="${i}" value="${att.durationSec ?? 6}" />
-                </div>
-                <div class="compact-field">
-                  <label>Peak W/kg</label>
-                  <span class="mono" style="padding:5px 0;font-weight:800;color:#6b21a8;">${att.maxWatt && sm.weightKg ? (att.maxWatt / sm.weightKg).toFixed(2) : "–"}</span>
-                </div>
-              </div>`;
-          }).join("")}
+        <div class="card-body">
+          ${test.srmPeakSummary ? `
+            <div class="srm-peak-loaded-bar mb-10">
+              <span>⚡ <strong>SRM Peak:</strong> <code>${esc(test.srmPeakSummary.fileName || "SRM Peak")}</code> · ${test.srmPeakSummary.detectedSprintsCount || 1} spurt(er) fundet (${test.srmPeakSummary.sampleIntervalSec || 0.5}s opløsning)${test.srmPeakSummary.maxHr ? ` · SRM Maxpuls: <strong>${test.srmPeakSummary.maxHr} bpm</strong>` : ""}</span>
+              <span class="help-text">Ændrer du <strong>Sek</strong> herunder, genberegnes <strong>Gns. Watt</strong>, <strong>Gns. W/kg</strong> og <strong>Gns. RPM</strong> automatisk!</span>
+            </div>
+          ` : ""}
+          <div class="grid-2col">
+            ${[0, 1].map((i) => {
+              const att = test.peakPowerAttempts?.[i] || { label: `Sprint #${i + 1}`, maxWatt: null, avgWatt: null, durationSec: 6, maxRpm: null, avgRpm: null };
+              const durVal = att.durationSec ?? 6;
+              return `
+                <div class="sprint-attempt-card">
+                  <div class="sprint-card-head">
+                    <span class="sprint-card-title">Sprint #${i + 1}</span>
+                    ${att.srmBurst?.startTime ? `<span class="sprint-time-chip mono">@${esc(att.srmBurst.startTime)}</span>` : ""}
+                  </div>
+
+                  <div class="sprint-fields-grid">
+                    <div class="compact-field is-primary-sprint-metric">
+                      <label title="Højeste sammenhængende gennemsnitseffekt over antal sekunder i Sek-feltet">Gns. Watt (${durVal}s)</label>
+                      <input type="text" inputmode="numeric" class="compact-input pw-avg pw-avg-hero" data-pwi="${i}" placeholder="f.eks. 770" value="${att.avgWatt ?? ""}" />
+                    </div>
+
+                    <div class="compact-field">
+                      <label>Sek</label>
+                      <input type="number" step="1" min="1" max="60" class="compact-input pw-dur" data-pwi="${i}" value="${durVal}" />
+                    </div>
+
+                    <div class="compact-field">
+                      <label title="Højeste 0,5s målepunkt i spurten">Peak (0,5s)</label>
+                      <input type="text" inputmode="numeric" class="compact-input pw-max" style="font-weight:700;" data-pwi="${i}" placeholder="f.eks. 810" value="${att.maxWatt ?? ""}" />
+                    </div>
+
+                    <div class="compact-field">
+                      <label title="Gennemsnitlig kadence i det bedste ${durVal}s vindue">Gns. RPM (${durVal}s)</label>
+                      <input type="text" inputmode="numeric" class="compact-input pw-avg-rpm" data-pwi="${i}" placeholder="RPM" value="${att.avgRpm ?? ""}" />
+                    </div>
+
+                    <div class="compact-field">
+                      <label title="Højeste kadence (RPM) under spurten">Max RPM</label>
+                      <input type="text" inputmode="numeric" class="compact-input pw-rpm" data-pwi="${i}" placeholder="RPM" value="${att.maxRpm ?? ""}" />
+                    </div>
+
+                    <div class="compact-field">
+                      <label>Gns. W/kg</label>
+                      <div class="sprint-stat-readout is-hero mono pw-avg-wkg-readout" data-pwi="${i}">${att.avgWatt && sm.weightKg ? (att.avgWatt / sm.weightKg).toFixed(2) : "–"}</div>
+                    </div>
+
+                    <div class="compact-field">
+                      <label>Peak W/kg</label>
+                      <div class="sprint-stat-readout mono pw-wkg-readout" data-pwi="${i}">${att.maxWatt && sm.weightKg ? (att.maxWatt / sm.weightKg).toFixed(2) : "–"}</div>
+                    </div>
+                  </div>
+                </div>`;
+            }).join("")}
+          </div>
         </div>
       </div>`
     : "";
@@ -477,13 +593,13 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
           ${!isCycling && test.protocolType !== "vo2_max" ? `
             <div class="compact-field">
               <label for="cmpFixedIncline">Hældning (%)</label>
-              <input id="cmpFixedIncline" type="number" step="0.5" class="compact-input" style="width:64px;" value="${test.fixedInclinePct ?? 0}" title="Fast båndhældning på submax-trin (%)" />
+              <input id="cmpFixedIncline" type="text" inputmode="decimal" class="compact-input" style="width:64px;" value="${test.fixedInclinePct ?? 0}" title="Fast båndhældning på submax-trin (%)" />
             </div>
           ` : ""}
           ${isCycling && test.protocolType !== "vo2_max" ? `
             <div class="compact-field">
               <label for="cmpStepDurMin">Trintid (min)</label>
-              <input id="cmpStepDurMin" type="number" step="0.5" min="1" max="15" class="compact-input" style="width:68px;" value="${test.stepDurationMin ?? 4}" title="Varighed pr. watt-trin uden laktatpause (bruges til auto-opdeling)" />
+              <input id="cmpStepDurMin" type="text" inputmode="decimal" class="compact-input" style="width:68px;" value="${test.stepDurationMin ?? 4}" title="Varighed pr. watt-trin uden laktatpause (bruges til auto-opdeling)" />
             </div>
           ` : ""}
         </div>
@@ -497,11 +613,11 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
         <div class="field-group-row mb-8">
           <div class="compact-field" style="flex:1;min-width:78px;">
             <label for="cmpWeight">Vægt (kg)</label>
-            <input id="cmpWeight" type="number" step="0.1" class="compact-input" style="width:100%;" placeholder="kg" value="${sm.weightKg ?? ""}" />
+            <input id="cmpWeight" type="text" inputmode="decimal" class="compact-input" style="width:100%;" placeholder="kg" value="${sm.weightKg ?? ""}" />
           </div>
           <div class="compact-field" style="flex:1;min-width:78px;">
             <label for="cmpHeight">Højde (cm)</label>
-            <input id="cmpHeight" type="number" step="0.5" class="compact-input" style="width:100%;" placeholder="cm" value="${sm.heightCm ?? ""}" />
+            <input id="cmpHeight" type="text" inputmode="decimal" class="compact-input" style="width:100%;" placeholder="cm" value="${sm.heightCm ?? ""}" />
           </div>
           ${!analysis.isMaxTest ? `
             <div class="compact-field" style="flex:1;min-width:86px;">
@@ -620,12 +736,14 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
         </div>
       </div>
       <div class="card-body table-responsive">
+        ${!isCombined && isCycling && isPureMax ? srmAllOutBarHtml : ""}
         <table class="data-table data-table-dark">
           <thead>
             <tr>
               <th>Trin</th>
               <th>Sluttid (mm:ss)</th>
               <th>Intensitet (${unit})</th>
+              ${showStandaloneCycCadCol ? `<th>RPM</th>` : ""}
               ${showPerStepLactateCol ? `<th>Laktat (mM)</th>` : ""}
               <th>Puls (bpm)</th>
               ${showPerRowInclineCol ? `<th>${isCycling ? "W/kg" : "Hæld %"}</th>` : ""}
@@ -644,14 +762,15 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
             <tr style="background:#f8fafc;border-top:2px solid #0f1d2d;">
               <td><strong>${isPureMax ? "Maksimal / Slutnotering" : "Maksimal (30s peak)"}</strong></td>
               <td class="help-text">${isPureMax ? "Ved afbrydelse" : "Højeste 3 målinger"}</td>
-              <td><input id="mxInt" type="number" step="0.5" class="cell-input" placeholder="${unit}" value="${mx.intensity ?? ""}" /></td>
-              ${showPerStepLactateCol ? `<td><input id="mxLac" type="number" step="0.1" class="cell-input" placeholder="mM" value="${mx.lactate ?? ""}" /></td>` : ""}
-              <td><input id="mxHr" type="number" step="1" class="cell-input ${analysis.dataDiagnostics?.hrAnomaly?.flagMaxHr ? "cell-input-anomaly" : ""}" placeholder="bpm" value="${mx.hr ?? ""}" /></td>
+              <td><input id="mxInt" type="text" inputmode="decimal" class="cell-input" placeholder="${unit}" value="${mx.intensity ?? ""}" /></td>
+              ${showStandaloneCycCadCol ? `<td class="mono">${test.srmAllOut?.avgCadence ? `${test.srmAllOut.avgCadence}` : "–"}</td>` : ""}
+              ${showPerStepLactateCol ? `<td><input id="mxLac" type="text" inputmode="decimal" class="cell-input" placeholder="mmol/L" value="${mx.lactate ?? ""}" /></td>` : ""}
+              <td><input id="mxHr" type="text" inputmode="numeric" class="cell-input ${analysis.dataDiagnostics?.hrAnomaly?.flagMaxHr ? "cell-input-anomaly" : ""}" placeholder="bpm" value="${mx.hr ?? ""}" /></td>
               ${showPerRowInclineCol ? `<td>${isPureMax ? `<span class="help-text">Slut</span>` : "–"}</td>` : ""}
               ${showExtraCols ? `<td><input id="mxR1" type="number" step="1" class="cell-input cell-input-xs" value="${mx.fromRow ?? ""}" /></td><td><input id="mxR2" type="number" step="1" class="cell-input cell-input-xs" value="${mx.toRow ?? ""}" /></td>` : ""}
-              <td><input id="mxVo2" type="number" step="0.01" class="cell-input" value="${typeof mx.vo2Lmin === "number" ? mx.vo2Lmin.toFixed(2) : ""}" /></td>
-              <td id="mxVco2Cell" class="mono">${typeof mx.vco2Lmin === "number" ? mx.vco2Lmin.toFixed(2) : "–"}</td>
-              ${showExtraCols ? `<td><input id="mxVe" type="number" step="0.1" class="cell-input cell-input-xs" value="${typeof mx.veLmin === "number" ? mx.veLmin.toFixed(1) : ""}" /></td>` : ""}
+              <td><input id="mxVo2" type="text" inputmode="decimal" class="cell-input" placeholder="L/min" value="${typeof mx.vo2Lmin === "number" ? mx.vo2Lmin.toFixed(2) : ""}" /></td>
+              <td><input id="mxVco2" type="text" inputmode="decimal" class="cell-input" placeholder="L/min" title="VCO2 (L/min) — R-værdi beregnes automatisk" value="${typeof mx.vco2Lmin === "number" ? mx.vco2Lmin.toFixed(2) : ""}" /></td>
+              ${showExtraCols ? `<td><input id="mxVe" type="text" inputmode="decimal" class="cell-input cell-input-xs" placeholder="L/min" value="${typeof mx.veLmin === "number" ? mx.veLmin.toFixed(1) : ""}" /></td>` : ""}
               <td id="mxRqCell" class="mono">${typeof mx.rq === "number" ? mx.rq.toFixed(2) : "–"}</td>
               <td colspan="${showExtraCols ? "3" : "1"}">
                 ${showExtraCols ? `<button type="button" id="fetchMaxRowBtn" class="btn btn-ghost btn-xs">Hent max fra #</button>` : ""}
@@ -681,19 +800,47 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
   `;
 
   let liveKeystrokeSaveTimer = null;
+  let deferredRenderTimer = null;
+
+  // True when user is mid-typing a decimal separator (e.g. "4," or "15." or "-"): wait for next digit or blur!
+  const isMidDecimalTyping = (rawStr) => {
+    const s = String(rawStr ?? "").trim();
+    return s === "-" || s === "+" || /[.,]$/.test(s);
+  };
+
+  // Quiet save while actively typing inside an input: saves immediately to localStorage (with fresh timestamp),
+  // NEVER touches the DOM, and waits 1.8s of typing silence before syncing to Cloud!
   const queueQuietLiveSave = () => {
     if (liveKeystrokeSaveTimer) clearTimeout(liveKeystrokeSaveTimer);
     liveKeystrokeSaveTimer = setTimeout(() => {
       liveKeystrokeSaveTimer = null;
-      onSave();
-    }, 180);
+      onSave({ typing: true });
+    }, 220);
   };
 
+  // Immediate save + synchronous render (for button clicks, file uploads, protocol switches)
   const saveAndRender = () => {
     if (liveKeystrokeSaveTimer) { clearTimeout(liveKeystrokeSaveTimer); liveKeystrokeSaveTimer = null; }
+    if (deferredRenderTimer) { clearTimeout(deferredRenderTimer); deferredRenderTimer = null; }
     onSave();
     onRefreshHeader();
     renderDataPage({ athlete, test, labSettings, onUpdateLabEquipment, onSave, onRefreshHeader, onOpenRawInnocor, onOpenNewTestModal, onOpenCloudSettings, resolveLiveTarget, onLiveTargetUpdated });
+  };
+
+  // Field commit save + next-tick render (for input "change" / blur events):
+  // Saves data synchronously right away, then lets the browser finish moving focus to whichever next input/button the user clicked BEFORE rebuilding the DOM!
+  const commitFieldAndRender = () => {
+    if (liveKeystrokeSaveTimer) { clearTimeout(liveKeystrokeSaveTimer); liveKeystrokeSaveTimer = null; }
+    onSave();
+    onRefreshHeader();
+    if (deferredRenderTimer) clearTimeout(deferredRenderTimer);
+    deferredRenderTimer = setTimeout(() => {
+      deferredRenderTimer = null;
+      const subDataPanel = document.getElementById("subtab-data");
+      if (subDataPanel && subDataPanel.classList.contains("hidden")) return;
+      captureCurrentFocusBeforeRender(container);
+      renderDataPage({ athlete, test, labSettings, onUpdateLabEquipment, onSave, onRefreshHeader, onOpenRawInnocor, onOpenNewTestModal, onOpenCloudSettings, resolveLiveTarget, onLiveTargetUpdated });
+    }, 0);
   };
 
   const notifyOwnerUpdated = () => {
@@ -723,12 +870,47 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
 
   bindAnomalyAlertEvents(container, { test, analysis, onSaveAndRerender: saveAndRender });
 
-  document.getElementById("cmpLabel")?.addEventListener("change", (e) => { test.label = e.target.value; saveAndRender(); });
-  document.getElementById("cmpDate")?.addEventListener("change", (e) => {
-    test.date = e.target.value;
-    if (prof.dob) test.sessionMetrics.estMaxHr = calcTheoreticalMaxHr(prof.dob, test.date);
-    saveAndRender();
-  });
+  document.getElementById("cmpLabel")?.addEventListener("input", (e) => { test.label = e.target.value; queueQuietLiveSave(); });
+  document.getElementById("cmpLabel")?.addEventListener("change", (e) => { test.label = e.target.value; commitFieldAndRender(); });
+  // Smooth Date Editing: HTML5 <input type="date"> fires "change" after typing the very first segment (day/year digit)!
+  // Save quietly in memory while typing, and only re-render DOM once the user blurs or presses Enter!
+  (() => {
+    const dateInp = document.getElementById("cmpDate");
+    if (!dateInp) return;
+    let initialDate = test.date || "";
+    const quietUpdateDate = () => {
+      const val = dateInp.value;
+      if (!val) return;
+      const yr = Number(val.slice(0, 4));
+      if (yr >= 1900 && yr <= 2100) {
+        test.date = val;
+        if (prof.dob) {
+          const th = calcTheoreticalMaxHr(prof.dob, test.date);
+          if (th) test.sessionMetrics.estMaxHr = th;
+        }
+        queueQuietLiveSave();
+      }
+    };
+    dateInp.addEventListener("input", quietUpdateDate);
+    dateInp.addEventListener("change", quietUpdateDate);
+    dateInp.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        dateInp.blur();
+      }
+    });
+    dateInp.addEventListener("blur", () => {
+      const val = dateInp.value;
+      if (val) test.date = val;
+      if (prof.dob && test.date) {
+        const th = calcTheoreticalMaxHr(prof.dob, test.date);
+        if (th) test.sessionMetrics.estMaxHr = th;
+      }
+      if ((test.date || "") !== initialDate) {
+        saveAndRender();
+      }
+    });
+  })();
   document.getElementById("cmpModality")?.addEventListener("change", (e) => { test.modality = e.target.value; saveAndRender(); });
   document.getElementById("cmpIsMax")?.addEventListener("change", (e) => {
     const v = e.target.value;
@@ -756,17 +938,17 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
     saveAndRender();
   });
   document.getElementById("cmpStepDurMin")?.addEventListener("change", (e) => {
-    test.stepDurationMin = Math.max(1, Number(e.target.value) || 4);
-    saveAndRender();
+    test.stepDurationMin = Math.max(1, numOrNull(e.target.value) || 4);
+    commitFieldAndRender();
   });
   document.getElementById("cmpFixedIncline")?.addEventListener("change", (e) => {
     const incVal = numOrNull(e.target.value) ?? 0;
     test.fixedInclinePct = incVal;
     for (const st of test.steps || []) st.inclineOrWkg = incVal;
-    saveAndRender();
+    commitFieldAndRender();
   });
-  document.getElementById("cmpWeight")?.addEventListener("change", (e) => { test.sessionMetrics.weightKg = numOrNull(e.target.value); saveAndRender(); });
-  document.getElementById("cmpHeight")?.addEventListener("change", (e) => { test.sessionMetrics.heightCm = numOrNull(e.target.value); saveAndRender(); });
+  document.getElementById("cmpWeight")?.addEventListener("change", (e) => { test.sessionMetrics.weightKg = numOrNull(e.target.value); commitFieldAndRender(); });
+  document.getElementById("cmpHeight")?.addEventListener("change", (e) => { test.sessionMetrics.heightCm = numOrNull(e.target.value); commitFieldAndRender(); });
   document.getElementById("cmpSexInline")?.addEventListener("change", (e) => {
     if (athlete) {
       if (!athlete.profile) athlete.profile = {};
@@ -781,26 +963,56 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
     setTimeout(() => document.getElementById("cmpDob")?.focus(), 20);
   });
 
-  document.getElementById("cmpDob")?.addEventListener("change", (e) => {
-    delete test._editingDobInline;
-    if (athlete) {
-      if (!athlete.profile) athlete.profile = {};
-      athlete.profile.dob = e.target.value;
-      const th = calcTheoreticalMaxHr(e.target.value, test.date);
-      if (th) test.sessionMetrics.estMaxHr = th;
-    }
-    saveAndRender();
-  });
-  document.getElementById("cmpDob")?.addEventListener("blur", () => {
-    if (test._editingDobInline) {
+  (() => {
+    const dobInp = document.getElementById("cmpDob");
+    if (!dobInp) return;
+    let initialDob = athlete?.profile?.dob || "";
+    const quietUpdateDob = () => {
+      const val = dobInp.value;
+      if (!val || !athlete) return;
+      const yr = Number(val.slice(0, 4));
+      if (yr >= 1900 && yr <= 2100) {
+        if (!athlete.profile) athlete.profile = {};
+        athlete.profile.dob = val;
+        const th = calcTheoreticalMaxHr(val, test.date);
+        if (th) test.sessionMetrics.estMaxHr = th;
+        queueQuietLiveSave();
+      }
+    };
+    dobInp.addEventListener("input", quietUpdateDob);
+    dobInp.addEventListener("change", quietUpdateDob);
+    dobInp.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        dobInp.blur();
+      }
+    });
+    dobInp.addEventListener("blur", () => {
+      const val = dobInp.value;
+      const wasInlineEdit = Boolean(test._editingDobInline);
       delete test._editingDobInline;
-      renderDataPage({ athlete, test, labSettings, onUpdateLabEquipment, onSave, onRefreshHeader, onOpenRawInnocor, onOpenNewTestModal, onOpenCloudSettings, resolveLiveTarget, onLiveTargetUpdated });
-    }
-  });
+      if (athlete && val) {
+        const yr = Number(val.slice(0, 4));
+        if (yr >= 1900 && yr <= 2100) {
+          if (!athlete.profile) athlete.profile = {};
+          athlete.profile.dob = val;
+          const th = calcTheoreticalMaxHr(val, test.date);
+          if (th) test.sessionMetrics.estMaxHr = th;
+        }
+      } else if (athlete && val === "" && initialDob) {
+        athlete.profile.dob = "";
+      }
+      if ((athlete?.profile?.dob || "") !== initialDob) {
+        saveAndRender();
+      } else if (wasInlineEdit) {
+        renderDataPage({ athlete, test, labSettings, onUpdateLabEquipment, onSave, onRefreshHeader, onOpenRawInnocor, onOpenNewTestModal, onOpenCloudSettings, resolveLiveTarget, onLiveTargetUpdated });
+      }
+    });
+  })();
 
-  document.getElementById("cmpEstHr")?.addEventListener("change", (e) => { test.sessionMetrics.estMaxHr = numOrNull(e.target.value); saveAndRender(); });
-  document.getElementById("cmpMeasHr")?.addEventListener("change", (e) => { test.sessionMetrics.measuredMaxHr = numOrNull(e.target.value); saveAndRender(); });
-  document.getElementById("cmpBorg")?.addEventListener("change", (e) => { test.sessionMetrics.borgPeak = numOrNull(e.target.value); saveAndRender(); });
+  document.getElementById("cmpEstHr")?.addEventListener("change", (e) => { test.sessionMetrics.estMaxHr = numOrNull(e.target.value); commitFieldAndRender(); });
+  document.getElementById("cmpMeasHr")?.addEventListener("change", (e) => { test.sessionMetrics.measuredMaxHr = numOrNull(e.target.value); commitFieldAndRender(); });
+  document.getElementById("cmpBorg")?.addEventListener("change", (e) => { test.sessionMetrics.borgPeak = numOrNull(e.target.value); commitFieldAndRender(); });
   document.getElementById("cmpNotes")?.addEventListener("change", (e) => { test.notes = e.target.value; onSave(); });
   if (!test.equipment) {
     test.equipment = {
@@ -1197,15 +1409,32 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
       }
 
       if (test.maxPhase.fileMode !== "separate_file") {
-        const preserveMaxPhaseTimings = hasUserEnteredStepTimings(test.maxPhase.steps, false);
         const lastSubRow = (test.steps || []).reduce((mxR, s) => Math.max(mxR, Number(s.toRow) || 0), 0);
         const maxStart = sp.splitFound
           ? Math.max(sp.maxStartRow, lastSubRow > 1 ? lastSubRow + 2 : 1)
           : (lastSubRow > 1 ? lastSubRow + 3 : 1);
         const maxEnd = innObj.series[innObj.series.length - 1].seqRow;
+        const maxStartPt = innObj.series.find((p) => p.seqRow >= maxStart);
+        const minValidTimelineSec = (maxStartPt?.sec ?? 0) - 35;
+
+        // Only keep existing Del 2 endTimes in 1-file mode if they actually lie on the post-pause timeline (not relative 01:00..05:00 stopwatch times!)
+        const preserveMaxPhaseTimings = hasUserEnteredStepTimings(test.maxPhase.steps, false) &&
+          (test.maxPhase.steps || []).some((ms) => {
+            const m = String(ms?.endTime || "").trim().match(/^(\d{1,3})[:.](\d{2})$/);
+            if (!m) return false;
+            const sec = Number(m[1]) * 60 + Number(m[2]);
+            return sec >= Math.max(60, minValidTimelineSec);
+          });
 
         if (preserveMaxPhaseTimings) {
           mapExistingTimedStepsToInnocor(test.maxPhase.steps, innObj, 1, maxStart > 1 ? { minSeqRow: maxStart } : {});
+          for (const ms of test.maxPhase.steps || []) {
+            if (ms.fromRow && ms.toRow) {
+              const exM = extractStepAveragesFromInnocor(innObj, ms.fromRow, ms.toRow);
+              if (exM?.fromMmSs) ms.startTime = exM.fromMmSs;
+              if (exM?.toMmSs) ms.endTime = exM.toMmSs;
+            }
+          }
         } else if (sp.splitFound || (lastSubRow > 1 && maxEnd - maxStart >= 10)) {
           const isCyc = test.modality === "cycling";
           const maxRange = {
@@ -1231,6 +1460,7 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
                 endTime: rs.toMmSs,
                 intensity: inten,
                 userEnteredIntensity: Boolean(isCyc && prevM?.userEnteredIntensity && inten !== null),
+                cadence: prevM?.cadence ?? null,
                 lactate: null,
                 hr: rs.hrAvg ?? prevM?.hr ?? null,
                 inclineOrWkg: isCyc
@@ -1478,8 +1708,99 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
     saveAndRender();
   };
 
+  // Capture & preserve any typed Watt, Slut-laktat, and Maxpuls from the DOM before running any Auto-find on Max-delen!
+  const flushVisibleMaxInputsToState = () => {
+    const mpWEl = document.getElementById("mpAllOutWatt");
+    if (mpWEl && test.maxPhase) {
+      const w = numOrNull(mpWEl.value);
+      if (w !== null && w > 0) {
+        test.maxPhase.allOutWatt = w;
+        test.maxPhase.allOutWattCleared = false;
+      }
+    }
+    if (!test.maxData) test.maxData = {};
+    const lacEl = document.getElementById("mxLacCombined") || document.getElementById("mxLac") || document.getElementById("mxLacTop");
+    if (lacEl) {
+      const lv = numOrNull(lacEl.value);
+      if (lv !== null) {
+        test.maxData.lactate = lv;
+        test.maxData.lactateCleared = false;
+      }
+    }
+    const mxVo2El = document.getElementById("mxVo2");
+    if (mxVo2El) {
+      const vv = numOrNull(mxVo2El.value);
+      if (vv !== null) {
+        test.maxData.vo2Lmin = vv;
+        test.maxData.vo2Cleared = false;
+      }
+    }
+    const mxVco2El = document.getElementById("mxVco2");
+    if (mxVco2El) {
+      const cv = numOrNull(mxVco2El.value);
+      if (cv !== null) {
+        test.maxData.vco2Lmin = cv;
+        test.maxData.vco2Cleared = false;
+      }
+    }
+    if (test.maxData.vo2Lmin > 0 && test.maxData.vco2Lmin > 0) {
+      test.maxData.rq = +(test.maxData.vco2Lmin / test.maxData.vo2Lmin).toFixed(3);
+    }
+    const mxHrEl = document.getElementById("mxHr");
+    if (mxHrEl) {
+      const hv = numOrNull(mxHrEl.value);
+      if (hv !== null) {
+        test.maxData.hr = hv;
+        test.maxData.hrCleared = false;
+      }
+    }
+    const mHrCombEl = document.getElementById("mxMeasHrCombined");
+    const mHrTopEl = document.getElementById("cmpMeasHr");
+    const hrTyped = numOrNull(mHrCombEl?.value) ?? numOrNull(mHrTopEl?.value);
+    if (hrTyped !== null && hrTyped > 0) {
+      test.sessionMetrics.measuredMaxHr = Math.round(hrTyped);
+    }
+    document.getElementById("maxPhaseStepsBody")?.querySelectorAll("tr").forEach((tr) => {
+      const ms = test.maxPhase?.steps?.find((x) => x.id === tr.dataset.msid);
+      if (!ms) return;
+      const intEl = tr.querySelector(".ms-int");
+      if (intEl) {
+        const iv = numOrNull(intEl.value);
+        if (iv !== null && iv > 0) {
+          ms.intensity = iv;
+          ms.userEnteredIntensity = true;
+          ms.intensityCleared = false;
+        }
+      }
+      const mVo2El = tr.querySelector(".ms-vo2");
+      if (mVo2El) {
+        const mv = numOrNull(mVo2El.value);
+        if (mv !== null) { ms.vo2Lmin = mv; ms.vo2Cleared = false; }
+      }
+      const mVco2El = tr.querySelector(".ms-vco2");
+      if (mVco2El) {
+        const mc = numOrNull(mVco2El.value);
+        if (mc !== null) ms.vco2Lmin = mc;
+      }
+      if (ms.vo2Lmin > 0 && ms.vco2Lmin > 0) ms.rq = +(ms.vco2Lmin / ms.vo2Lmin).toFixed(3);
+      const mHrEl = tr.querySelector(".ms-hr");
+      if (mHrEl) {
+        const mh = numOrNull(mHrEl.value);
+        if (mh !== null) { ms.hr = mh; ms.hrCleared = false; }
+      }
+      const mCadEl = tr.querySelector(".ms-cad");
+      if (mCadEl) {
+        const mcVal = intOrNull(mCadEl.value);
+        if (mcVal !== null) { ms.cadence = mcVal; ms.cadenceCleared = false; }
+      }
+    });
+  };
+
   // Isolated Del 2 Max-only finder after pause: NEVER touches or modifies Del 1 Submax (`test.steps`)!
   const detectAndApplyMaxPhaseAfterPauseOnly = (shouldSaveAndRender = true) => {
+    flushVisibleMaxInputsToState();
+    const savedAllOutWatt = test.maxPhase?.allOutWatt ?? null;
+    const savedMaxLac = test.maxData?.lactate ?? null;
     if (!test.innocor?.series?.length) {
       if (shouldSaveAndRender) alert("Upload først en Innocor-fil.");
       return false;
@@ -1533,6 +1854,7 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
           endTime: rs.toMmSs,
           intensity: inten,
           userEnteredIntensity: Boolean(isCycling && prevM?.userEnteredIntensity && inten !== null),
+          cadence: prevM?.cadence ?? null,
           lactate: null,
           hr: rs.hrAvg ?? prevM?.hr ?? null,
           inclineOrWkg: isCycling
@@ -1567,6 +1889,15 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
       }
     }
 
+    if (savedAllOutWatt !== null && test.maxPhase) {
+      test.maxPhase.allOutWatt = savedAllOutWatt;
+      test.maxPhase.allOutWattCleared = false;
+    }
+    if (savedMaxLac !== null) {
+      if (!test.maxData) test.maxData = {};
+      test.maxData.lactate = savedMaxLac;
+      test.maxData.lactateCleared = false;
+    }
     if (shouldSaveAndRender) saveAndRender();
     return true;
   };
@@ -1609,7 +1940,7 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
     saveAndRender();
   };
 
-  document.getElementById("autoDetectStepsBtn")?.addEventListener("click", () => {
+  const runFullAutoDetectFromInnocor = () => {
     if (!test.innocor) return;
     if (isCombined && !isSeparateMaxFile) {
       runCombinedSingleFileSplit();
@@ -1629,6 +1960,7 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
           endTime: rs.toMmSs,
           intensity: inten,
           userEnteredIntensity: Boolean(isCycling && prev?.userEnteredIntensity && inten !== null),
+          cadence: prev?.cadence ?? null,
           lactate: null,
           hr: rs.hrAvg ?? prev?.hr ?? null,
           inclineOrWkg: isCycling ? (sm.weightKg && inten ? +(inten / sm.weightKg).toFixed(2) : null) : rs.defaultIncline,
@@ -1678,16 +2010,27 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
       };
     }), _oldStepsAuto);
     saveAndRender();
-  });
+  };
+
+  document.getElementById("autoDetectStepsBtn")?.addEventListener("click", runFullAutoDetectFromInnocor);
 
   document.getElementById("autoPeakVo2Btn")?.addEventListener("click", () => {
+    flushVisibleMaxInputsToState();
     if (!test.innocor) return;
-    const pk = findPeakVo2Window(test.innocor, 3);
+    const lastSubRow = isCombined && !isSeparateMaxFile
+      ? (test.steps || []).reduce((m, s) => Math.max(m, Number(s.toRow) || 0), 0)
+      : 0;
+    const pk = findPeakVo2Window(test.innocor, 3, lastSubRow > 1 ? { minSeqRow: lastSubRow + 2 } : {});
     if (!pk) return;
-    const lastStep = test.steps?.[test.steps.length - 1];
+    const lastStep = !isCombined ? test.steps?.[test.steps.length - 1] : null;
     test.maxData = {
-      intensity: test.maxData?.intensity || lastStep?.intensity || null,
-      lactate: test.maxData?.lactate || lastStep?.lactate || null,
+      ...test.maxData,
+      intensity: isCombined
+        ? (isCycling ? (test.maxData?.userEnteredMaxInt ? test.maxData.intensity : null) : (test.maxData?.intensity ?? null))
+        : (test.maxData?.intensity || (isCycling ? null : lastStep?.intensity) || null),
+      lactate: isCombined
+        ? (test.maxData?.lactate ?? null)
+        : (test.maxData?.lactate || lastStep?.lactate || null),
       hr: pk.peakSeriesHr || pk.hrAvg || test.maxData?.hr || lastStep?.hr || null,
       fromRow: pk.fromRow,
       toRow: pk.toRow,
@@ -1721,7 +2064,28 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
       return { seq: Math.max(1, Math.min(totalRows, seq)), relX, inPlot: relX >= padL && relX <= vbWidth - padR };
     };
 
-    const syncStepDomRowLive = (step) => {
+    const syncStepDomRowLive = (step, isMaxPhaseStep = false) => {
+      if (isMaxPhaseStep) {
+        const mTr = document.querySelector(`#maxPhaseStepsBody tr[data-msid="${step.id}"]`);
+        if (!mTr) return;
+        const mEnd = mTr.querySelector(".ms-end");
+        const mHr = mTr.querySelector(".ms-hr");
+        const mR1 = mTr.querySelector(".ms-r1");
+        const mR2 = mTr.querySelector(".ms-r2");
+        const mVo2 = mTr.querySelector(".ms-vo2");
+        const mVco2Inp = mTr.querySelector(".ms-vco2");
+        const mVe = mTr.querySelector(".ms-ve-cell");
+        const mRq = mTr.querySelector(".ms-rq-cell");
+        if (mEnd) mEnd.value = step.endTime || "";
+        if (mR1) mR1.value = step.fromRow ?? "";
+        if (mR2) mR2.value = step.toRow ?? "";
+        if (mHr && step.hr) mHr.value = step.hr;
+        if (mVo2 && typeof step.vo2Lmin === "number") mVo2.value = step.vo2Lmin.toFixed(2);
+        if (mVco2Inp && typeof step.vco2Lmin === "number") mVco2Inp.value = step.vco2Lmin.toFixed(2);
+        if (mVe) mVe.textContent = typeof step.veLmin === "number" ? step.veLmin.toFixed(1) : "–";
+        if (mRq) mRq.textContent = typeof step.rq === "number" ? step.rq.toFixed(2) : "–";
+        return;
+      }
       const tr = document.querySelector(`#dataStepsBody tr[data-sid="${step.id}"]`);
       if (!tr) return;
       const endInp = tr.querySelector(".s-end");
@@ -1730,7 +2094,7 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
       const r2Inp = tr.querySelector(".s-r2");
       const vo2Inp = tr.querySelector(".s-vo2");
       const veInp = tr.querySelector(".s-ve");
-      const vco2Cell = tr.querySelector(".s-vco2-cell");
+      const vco2Inp = tr.querySelector(".s-vco2");
       const rqCell = tr.querySelector(".s-rq-cell");
       const cvCell = tr.querySelector(".s-cv-cell");
       const econCell = tr.querySelector(".s-econ-cell");
@@ -1741,7 +2105,7 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
       if (hrInp && step.hr) hrInp.value = step.hr;
       if (vo2Inp && typeof step.vo2Lmin === "number") vo2Inp.value = step.vo2Lmin.toFixed(2);
       if (veInp && typeof step.veLmin === "number") veInp.value = step.veLmin.toFixed(1);
-      if (vco2Cell) vco2Cell.textContent = typeof step.vco2Lmin === "number" ? step.vco2Lmin.toFixed(2) : "–";
+      if (vco2Inp && typeof step.vco2Lmin === "number") vco2Inp.value = step.vco2Lmin.toFixed(2);
       if (rqCell) rqCell.textContent = typeof step.rq === "number" ? step.rq.toFixed(2) : "–";
       if (cvCell) {
         const cnt = (Number(step.toRow) || 0) - (Number(step.fromRow) || 0) + 1;
@@ -1766,14 +2130,14 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
       const vo2Inp = document.getElementById("mxVo2");
       const veInp = document.getElementById("mxVe");
       const hrInp = document.getElementById("mxHr");
-      const vco2Cell = document.getElementById("mxVco2Cell");
+      const vco2Inp = document.getElementById("mxVco2");
       const rqCell = document.getElementById("mxRqCell");
       if (r1Inp) r1Inp.value = mxObj.fromRow ?? "";
       if (r2Inp) r2Inp.value = mxObj.toRow ?? "";
       if (vo2Inp && typeof mxObj.vo2Lmin === "number") vo2Inp.value = mxObj.vo2Lmin.toFixed(2);
       if (veInp && typeof mxObj.veLmin === "number") veInp.value = mxObj.veLmin.toFixed(1);
       if (hrInp && mxObj.hr) hrInp.value = mxObj.hr;
-      if (vco2Cell) vco2Cell.textContent = typeof mxObj.vco2Lmin === "number" ? mxObj.vco2Lmin.toFixed(2) : "–";
+      if (vco2Inp && typeof mxObj.vco2Lmin === "number") vco2Inp.value = mxObj.vco2Lmin.toFixed(2);
       if (rqCell) rqCell.textContent = typeof mxObj.rq === "number" ? mxObj.rq.toFixed(2) : "–";
     };
 
@@ -1893,7 +2257,7 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
 
           // Re-render SVG + update table row live!
           tlContainer.innerHTML = svgInnocorTimeline(test.innocor, test.steps, isCombined && isSeparateMaxFile ? null : test.maxData, { isPureMaxTest: isPureMax, modality: test.modality, maxPhaseSteps: isCombined && !isSeparateMaxFile ? (test.maxPhase?.steps || []) : [] });
-          syncStepDomRowLive(st);
+          syncStepDomRowLive(st, Boolean(dragState.isMaxPhaseStep));
 
           if (guideText && guideReadout) {
             const cvOk = typeof ex.cvVo2Pct === "number" && ex.cvVo2Pct <= 5.0;
@@ -2310,17 +2674,18 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
     saveAndRender();
   });
 
-  document.getElementById("recalcInnocorStepsBtn")?.addEventListener("click", () => {
-    if (!test.innocor?.series?.length) return alert("Upload først en Innocor CSV-fil med tidsserie.");
+  const executeRecalcUsingExistingTimings = () => {
+    if (!test.innocor?.series?.length) return;
     for (const s of test.steps || []) {
-      if ((!s.fromRow || !s.toRow) && s.endTime) {
+      if (s.isIncomplete) continue;
+      if (s.endTime && (s.timeEnteredByUser || !s.fromRow || !s.toRow)) {
         const rr = findRowRangeByEndTime(test.innocor, s.endTime, 6);
         if (rr) { s.fromRow = rr.fromRow; s.toRow = rr.toRow; }
       }
       const ex = extractStepAveragesFromInnocor(test.innocor, s.fromRow, s.toRow);
       if (ex) {
         s.startTime = ex.fromMmSs;
-        s.endTime = ex.toMmSs;
+        if (!s.timeEnteredByUser || !s.endTime) s.endTime = ex.toMmSs;
         s.vo2Lmin = ex.vo2Lmin;
         s.vco2Lmin = ex.vco2Lmin;
         s.veLmin = ex.veLmin;
@@ -2336,10 +2701,17 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
     if (isCombined && Array.isArray(test.maxPhase?.steps)) {
       const targetMaxInn = isSeparateMaxFile ? test.maxPhase.innocor : test.innocor;
       if (targetMaxInn?.series?.length) {
+        const lastSub = !isSeparateMaxFile ? (test.steps || []).reduce((m, s) => Math.max(m, Number(s.toRow) || 0), 0) : 0;
         for (const ms of test.maxPhase.steps) {
+          if ((!ms.fromRow || !ms.toRow) && ms.endTime) {
+            const rrM = findRowRangeByEndTime(targetMaxInn, ms.endTime, 6, lastSub > 1 ? { minSeqRow: lastSub + 1 } : {});
+            if (rrM) { ms.fromRow = rrM.fromRow; ms.toRow = rrM.toRow; }
+          }
           if (ms.fromRow && ms.toRow) {
             const exM = extractStepAveragesFromInnocor(targetMaxInn, ms.fromRow, ms.toRow);
             if (exM) {
+              ms.startTime = exM.fromMmSs;
+              ms.endTime = exM.toMmSs;
               ms.vo2Lmin = exM.vo2Lmin;
               ms.vco2Lmin = exM.vco2Lmin;
               ms.veLmin = exM.veLmin;
@@ -2353,6 +2725,48 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
       }
     }
     saveAndRender();
+  };
+
+  document.getElementById("recalcInnocorStepsBtn")?.addEventListener("click", () => {
+    if (!test.innocor?.series?.length) return alert("Upload først en Innocor-fil med tidsserie.");
+
+    const hasExistingStepTimes = (test.steps || []).some(
+      (s) => !s.isIncomplete && (Boolean(String(s?.endTime || "").trim()) || (Number(s?.fromRow) > 0 && Number(s?.toRow) > 0))
+    );
+
+    if (!hasExistingStepTimes) {
+      runFullAutoDetectFromInnocor();
+      return;
+    }
+
+    const choiceModal = document.getElementById("recalcInnocorChoiceModal");
+    if (!choiceModal) {
+      executeRecalcUsingExistingTimings();
+      return;
+    }
+
+    choiceModal.classList.remove("hidden");
+    const closeChoice = () => choiceModal.classList.add("hidden");
+
+    const closeX = document.getElementById("closeRecalcChoiceModalX");
+    const cancelB = document.getElementById("cancelRecalcChoiceBtn");
+    const useExistB = document.getElementById("recalcUseExistingTimesBtn");
+    const autoAgainB = document.getElementById("recalcAutoDetectAgainBtn");
+
+    if (closeX) closeX.onclick = closeChoice;
+    if (cancelB) cancelB.onclick = closeChoice;
+    if (useExistB) {
+      useExistB.onclick = () => {
+        closeChoice();
+        executeRecalcUsingExistingTimings();
+      };
+    }
+    if (autoAgainB) {
+      autoAgainB.onclick = () => {
+        closeChoice();
+        runFullAutoDetectFromInnocor();
+      };
+    }
   });
 
   // Bind step table inputs
@@ -2374,6 +2788,12 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
       const nextHr = numOrNull(tr.querySelector(".s-hr").value);
       step.hrCleared = (nextHr === null && step.hr !== null);
       step.hr = nextHr;
+      const sCadEl = tr.querySelector(".s-cad");
+      if (sCadEl) {
+        const nextCad = intOrNull(sCadEl.value);
+        step.cadenceCleared = (nextCad === null);
+        step.cadence = nextCad;
+      }
       const incEl = tr.querySelector(".s-inc");
       if (incEl) step.inclineOrWkg = numOrNull(incEl.value);
       else if (!isCycling && !isPureMax) step.inclineOrWkg = test.fixedInclinePct ?? 0;
@@ -2382,6 +2802,15 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
       const r2El = tr.querySelector(".s-r2");
       if (r2El) step.toRow = intOrNull(r2El.value);
       step.vo2Lmin = numOrNull(tr.querySelector(".s-vo2")?.value);
+      const vco2El = tr.querySelector(".s-vco2");
+      if (vco2El) step.vco2Lmin = numOrNull(vco2El.value);
+      if (typeof step.vo2Lmin === "number" && step.vo2Lmin > 0 && typeof step.vco2Lmin === "number" && step.vco2Lmin > 0) {
+        step.rq = +(step.vco2Lmin / step.vo2Lmin).toFixed(3);
+        step.rqManual = false;
+      } else if (vco2El && step.vco2Lmin === null) {
+        step.rq = null;
+        step.rqManual = false;
+      }
       const veEl = tr.querySelector(".s-ve");
       if (veEl) step.veLmin = numOrNull(veEl.value);
 
@@ -2412,7 +2841,7 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
           }
         }
       }
-      saveAndRender();
+      commitFieldAndRender();
     };
 
     tr.querySelector(".s-end")?.addEventListener("change", () => { step.timeEnteredByUser = Boolean(String(tr.querySelector(".s-end").value || "").trim()); syncRow(true); });
@@ -2454,23 +2883,53 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
     }));
 
     tr.querySelector(".s-lac")?.addEventListener("input", (e) => {
+      if (isMidDecimalTyping(e.target.value)) return;
       const v = numOrNull(e.target.value);
       step.lactateCleared = (v === null && step.lactate !== null);
       step.lactate = v;
       queueQuietLiveSave();
     });
     tr.querySelector(".s-int")?.addEventListener("input", (e) => {
+      if (isMidDecimalTyping(e.target.value)) return;
       const v = numOrNull(e.target.value);
       step.intensity = v;
       if (isCycling && v && sm.weightKg) step.inclineOrWkg = +(v / sm.weightKg).toFixed(2);
       queueQuietLiveSave();
     });
     tr.querySelector(".s-hr")?.addEventListener("input", (e) => {
+      if (isMidDecimalTyping(e.target.value)) return;
       const v = numOrNull(e.target.value);
       step.hrCleared = (v === null && step.hr !== null);
       step.hr = v;
       queueQuietLiveSave();
     });
+    const liveUpdateStepGasAndRq = (e) => {
+      if (e && isMidDecimalTyping(e.target?.value)) return;
+      const vo2Raw = tr.querySelector(".s-vo2")?.value;
+      const vco2Raw = tr.querySelector(".s-vco2")?.value;
+      if (!isMidDecimalTyping(vo2Raw)) {
+        const vo2V = numOrNull(vo2Raw);
+        step.vo2Lmin = vo2V;
+        step.vo2Cleared = (vo2V === null);
+      }
+      if (!isMidDecimalTyping(vco2Raw)) {
+        const vco2V = numOrNull(vco2Raw);
+        step.vco2Lmin = vco2V;
+        step.vco2Cleared = (vco2V === null);
+      }
+      if (step.vo2Lmin && step.vo2Lmin > 0 && step.vco2Lmin && step.vco2Lmin > 0) {
+        step.rq = +(step.vco2Lmin / step.vo2Lmin).toFixed(3);
+        step.rqManual = false;
+      } else if (step.vco2Lmin === null) {
+        step.rq = null;
+        step.rqManual = false;
+      }
+      const rqCell = tr.querySelector(".s-rq-cell");
+      if (rqCell) rqCell.textContent = typeof step.rq === "number" ? step.rq.toFixed(2) : "–";
+      queueQuietLiveSave();
+    };
+    tr.querySelector(".s-vo2")?.addEventListener("input", liveUpdateStepGasAndRq);
+    tr.querySelector(".s-vco2")?.addEventListener("input", liveUpdateStepGasAndRq);
 
     tr.querySelector(".s-fetch")?.addEventListener("click", () => {
       syncRow(false);
@@ -2536,30 +2995,105 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
   // Max row bindings (supports both standard max row and combined Del 2 max row)
   const syncMax = () => {
     const lacInp = document.getElementById("mxLacCombined") || document.getElementById("mxLac") || document.getElementById("mxLacTop");
+    const mxIntEl = document.getElementById("mxInt");
+    const mxHrEl = document.getElementById("mxHr");
+    const mxVo2El = document.getElementById("mxVo2");
+    const mxVco2El = document.getElementById("mxVco2");
     const r1El = document.getElementById("mxR1");
     const r2El = document.getElementById("mxR2");
     const veEl = document.getElementById("mxVe");
+
+    const nextInt = mxIntEl ? numOrNull(mxIntEl.value) : (test.maxData?.intensity ?? null);
+    const nextLac = lacInp ? numOrNull(lacInp.value) : (test.maxData?.lactate ?? null);
+    const nextHr = mxHrEl ? numOrNull(mxHrEl.value) : (test.maxData?.hr ?? null);
+    const nextVo2 = mxVo2El ? numOrNull(mxVo2El.value) : (test.maxData?.vo2Lmin ?? null);
+    const nextVco2 = mxVco2El ? numOrNull(mxVco2El.value) : (test.maxData?.vco2Lmin ?? null);
+    const autoRq = (nextVo2 && nextVo2 > 0 && nextVco2 && nextVco2 > 0)
+      ? +(nextVco2 / nextVo2).toFixed(3)
+      : (mxVco2El && nextVco2 === null ? null : (test.maxData?.rq ?? null));
+
     test.maxData = {
       ...test.maxData,
-      intensity: numOrNull(document.getElementById("mxInt")?.value),
-      lactate: lacInp ? numOrNull(lacInp.value) : test.maxData?.lactate ?? null,
-      hr: numOrNull(document.getElementById("mxHr")?.value),
+      intensity: nextInt,
+      userEnteredMaxInt: mxIntEl ? (nextInt !== null) : Boolean(test.maxData?.userEnteredMaxInt),
+      intensityCleared: mxIntEl ? (nextInt === null) : Boolean(test.maxData?.intensityCleared),
+      lactate: nextLac,
+      lactateCleared: lacInp ? (nextLac === null) : Boolean(test.maxData?.lactateCleared),
+      hr: nextHr,
+      hrCleared: mxHrEl ? (nextHr === null) : Boolean(test.maxData?.hrCleared),
       fromRow: r1El ? intOrNull(r1El.value) : (test.maxData?.fromRow ?? null),
       toRow: r2El ? intOrNull(r2El.value) : (test.maxData?.toRow ?? null),
-      vo2Lmin: numOrNull(document.getElementById("mxVo2")?.value),
+      vo2Lmin: nextVo2,
+      vo2Cleared: mxVo2El ? (nextVo2 === null) : Boolean(test.maxData?.vo2Cleared),
+      vco2Lmin: nextVco2,
+      vco2Cleared: mxVco2El ? (nextVco2 === null) : Boolean(test.maxData?.vco2Cleared),
+      rq: autoRq,
       veLmin: veEl ? numOrNull(veEl.value) : (test.maxData?.veLmin ?? null)
     };
-    saveAndRender();
+    commitFieldAndRender();
   };
   ["mxLac", "mxLacTop", "mxLacCombined"].forEach((id) => {
     document.getElementById(id)?.addEventListener("input", (e) => {
+      if (isMidDecimalTyping(e.target.value)) return;
       if (!test.maxData) test.maxData = {};
-      test.maxData.lactate = numOrNull(e.target.value);
+      const v = numOrNull(e.target.value);
+      test.maxData.lactate = v;
+      test.maxData.lactateCleared = (v === null);
       queueQuietLiveSave();
     });
   });
+  ["mxInt", "mxHr", "mxVo2", "mxVco2", "mxVe"].forEach((id) => {
+    document.getElementById(id)?.addEventListener("input", (e) => {
+      if (isMidDecimalTyping(e.target.value)) return;
+      if (!test.maxData) test.maxData = {};
+      const v = numOrNull(e.target.value);
+      if (id === "mxInt") {
+        test.maxData.intensity = v;
+        test.maxData.userEnteredMaxInt = (v !== null);
+        test.maxData.intensityCleared = (v === null);
+      } else if (id === "mxHr") {
+        test.maxData.hr = v;
+        test.maxData.hrCleared = (v === null);
+      } else if (id === "mxVe") {
+        test.maxData.veLmin = v;
+      } else if (id === "mxVo2" || id === "mxVco2") {
+        if (id === "mxVo2") {
+          test.maxData.vo2Lmin = v;
+          test.maxData.vo2Cleared = (v === null);
+        } else {
+          test.maxData.vco2Lmin = v;
+          test.maxData.vco2Cleared = (v === null);
+        }
+        const curVo2 = test.maxData.vo2Lmin;
+        const curVco2 = test.maxData.vco2Lmin;
+        if (curVo2 && curVo2 > 0 && curVco2 && curVco2 > 0) {
+          test.maxData.rq = +(curVco2 / curVo2).toFixed(3);
+        } else if (curVco2 === null) {
+          test.maxData.rq = null;
+        }
+        const mxRqEl = document.getElementById("mxRqCell");
+        if (mxRqEl) mxRqEl.textContent = typeof test.maxData.rq === "number" ? test.maxData.rq.toFixed(2) : "–";
+      }
+      queueQuietLiveSave();
+    });
+  });
+
+  // Bind Målt Maxpuls field inside Combined Del 2 header strip (synced 1-to-1 with top Målt Maxpuls!)
+  document.getElementById("mxMeasHrCombined")?.addEventListener("input", (e) => {
+    if (isMidDecimalTyping(e.target.value)) return;
+    const v = intOrNull(e.target.value);
+    test.sessionMetrics.measuredMaxHr = v;
+    const topHr = document.getElementById("cmpMeasHr");
+    if (topHr) topHr.value = v ?? "";
+    queueQuietLiveSave();
+  });
+  document.getElementById("mxMeasHrCombined")?.addEventListener("change", (e) => {
+    test.sessionMetrics.measuredMaxHr = intOrNull(e.target.value);
+    commitFieldAndRender();
+  });
   ["cmpWeight", "cmpHeight", "cmpMeasHr", "cmpBorg", "cmpNotes"].forEach((id) => {
     document.getElementById(id)?.addEventListener("input", (e) => {
+      if (id !== "cmpNotes" && isMidDecimalTyping(e.target.value)) return;
       if (id === "cmpWeight") test.sessionMetrics.weightKg = numOrNull(e.target.value);
       else if (id === "cmpHeight") test.sessionMetrics.heightCm = numOrNull(e.target.value);
       else if (id === "cmpMeasHr") test.sessionMetrics.measuredMaxHr = numOrNull(e.target.value);
@@ -2568,7 +3102,7 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
       queueQuietLiveSave();
     });
   });
-  ["mxInt", "mxLac", "mxLacTop", "mxLacCombined", "mxHr", "mxR1", "mxR2", "mxVo2", "mxVe"].forEach((id) => {
+  ["mxInt", "mxLac", "mxLacTop", "mxLacCombined", "mxHr", "mxR1", "mxR2", "mxVo2", "mxVco2", "mxVe"].forEach((id) => {
     document.getElementById(id)?.addEventListener("change", syncMax);
   });
 
@@ -2604,6 +3138,9 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
     document.getElementById("autoSplitSingleFileBtn")?.addEventListener("click", () => detectAndApplyMaxPhaseAfterPauseOnly(true));
 
     const sliceMaxFromTargetInnocor = (targetInn, rangeOpts = {}) => {
+      flushVisibleMaxInputsToState();
+      const savedAllOutWatt = test.maxPhase?.allOutWatt ?? null;
+      const savedMaxLac = test.maxData?.lactate ?? null;
       if (!targetInn?.series?.length) return;
       ensureMaxPhaseOnTest(test);
       const slices = autoSliceContinuousRampIntervals(targetInn, {
@@ -2627,6 +3164,7 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
             endTime: rs.toMmSs,
             intensity: inten,
             userEnteredIntensity: Boolean(isCycling && prevM?.userEnteredIntensity && inten !== null),
+            cadence: prevM?.cadence ?? null,
             lactate: null,
             hr: rs.hrAvg ?? prevM?.hr ?? null,
             inclineOrWkg: isCycling ? (sm.weightKg && inten ? +(inten / sm.weightKg).toFixed(2) : null) : (prevM?.inclineOrWkg ?? rs.defaultIncline),
@@ -2656,6 +3194,15 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
         if (pk.peakSeriesHr && (!test.sessionMetrics.measuredMaxHr || pk.peakSeriesHr > test.sessionMetrics.measuredMaxHr)) {
           test.sessionMetrics.measuredMaxHr = pk.peakSeriesHr;
         }
+      }
+      if (savedAllOutWatt !== null && test.maxPhase) {
+        test.maxPhase.allOutWatt = savedAllOutWatt;
+        test.maxPhase.allOutWattCleared = false;
+      }
+      if (savedMaxLac !== null) {
+        if (!test.maxData) test.maxData = {};
+        test.maxData.lactate = savedMaxLac;
+        test.maxData.lactateCleared = false;
       }
     };
 
@@ -2798,6 +3345,7 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
     });
 
     document.getElementById("autoPeakMaxPhaseBtn")?.addEventListener("click", () => {
+      flushVisibleMaxInputsToState();
       if (isSeparateMaxFile) {
         if (!test.maxPhase?.innocor) return;
         const pk = findPeakVo2Window(test.maxPhase.innocor, 3);
@@ -2815,17 +3363,42 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
       }
     });
 
+    const applyAllOutWattVal = (rawVal) => {
+      const w = numOrNull(rawVal);
+      const validW = w !== null && w > 0 ? w : null;
+      test.maxPhase.allOutWatt = validW;
+      test.maxPhase.allOutWattCleared = (validW === null);
+      test.maxPhase.targetAllOutWatt = null;
+      if (!test.maxData) test.maxData = {};
+      if (!test.maxData.userEnteredMaxInt) {
+        test.maxData.intensity = null;
+        test.maxData.intensityCleared = true;
+      }
+      return validW;
+    };
+
     document.getElementById("mpAllOutWatt")?.addEventListener("input", (e) => {
-      const w = numOrNull(e.target.value);
-      test.maxPhase.allOutWatt = w;
-      if (w) test.maxData.intensity = w;
+      if (isMidDecimalTyping(e.target.value)) return;
+      const validW = applyAllOutWattVal(e.target.value);
+      const wkgEl = document.getElementById("mpAllOutWkgReadout");
+      const curW = numOrNull(document.getElementById("cmpWeight")?.value) ?? sm.weightKg;
+      if (wkgEl) {
+        wkgEl.textContent = (validW !== null && curW > 0) ? `${(validW / curW).toFixed(2)} W/kg` : "–";
+      }
+      const mxIntEl = document.getElementById("mxInt");
+      if (mxIntEl && !test.maxData?.userEnteredMaxInt) {
+        mxIntEl.placeholder = validW ? `${validW} W` : "Valgfri W";
+      }
+      const mxPeakWkg = document.getElementById("mxPeakWkgCell");
+      if (mxPeakWkg) {
+        const effPeakW = (test.maxData?.userEnteredMaxInt ? test.maxData.intensity : null) || validW;
+        mxPeakWkg.textContent = (effPeakW && curW > 0) ? (effPeakW / curW).toFixed(2) : "Peak";
+      }
       queueQuietLiveSave();
     });
     document.getElementById("mpAllOutWatt")?.addEventListener("change", (e) => {
-      const w = numOrNull(e.target.value);
-      test.maxPhase.allOutWatt = w;
-      if (w) test.maxData.intensity = w;
-      saveAndRender();
+      applyAllOutWattVal(e.target.value);
+      commitFieldAndRender();
     });
 
     document.getElementById("mpRampSpeed")?.addEventListener("change", (e) => {
@@ -2834,7 +3407,7 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
       if (spd) {
         for (const ms of test.maxPhase.steps || []) ms.intensity = spd;
       }
-      saveAndRender();
+      commitFieldAndRender();
     });
 
     document.getElementById("addMaxPhaseStepBtn")?.addEventListener("click", () => {
@@ -2868,19 +3441,50 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
       if (!ms) return;
       const syncMaxPhaseRow = (autoLookup = false) => {
         ms.name = tr.querySelector(".ms-name").value;
-        ms.endTime = tr.querySelector(".ms-end").value;
-        ms.intensity = numOrNull(tr.querySelector(".ms-int").value);
-        ms.userEnteredIntensity = Boolean(ms.intensity !== null);
+        const nextEnd = tr.querySelector(".ms-end").value;
+        ms.endCleared = (!String(nextEnd || "").trim());
+        ms.endTime = nextEnd;
+
+        const nextInt = numOrNull(tr.querySelector(".ms-int").value);
+        const validInt = nextInt !== null && nextInt > 0 ? nextInt : null;
+        ms.intensity = validInt;
+        ms.userEnteredIntensity = Boolean(validInt !== null);
+        ms.intensityCleared = (validInt === null);
+
+        const incEl = tr.querySelector(".ms-inc");
         ms.inclineOrWkg = isCycling
-          ? (ms.intensity && sm.weightKg ? +(ms.intensity / sm.weightKg).toFixed(2) : null)
-          : (numOrNull(tr.querySelector(".ms-inc").value) ?? 0);
-        ms.hr = numOrNull(tr.querySelector(".ms-hr").value);
+          ? (validInt && sm.weightKg ? +(validInt / sm.weightKg).toFixed(2) : null)
+          : (incEl ? (numOrNull(incEl.value) ?? 0) : (ms.inclineOrWkg ?? 0));
+
+        const nextHr = numOrNull(tr.querySelector(".ms-hr").value);
+        ms.hrCleared = (nextHr === null);
+        ms.hr = nextHr;
+        const msCadEl = tr.querySelector(".ms-cad");
+        if (msCadEl) {
+          const nextCad = intOrNull(msCadEl.value);
+          ms.cadenceCleared = (nextCad === null);
+          ms.cadence = nextCad;
+        }
+
         const mr1El = tr.querySelector(".ms-r1");
         if (mr1El) ms.fromRow = intOrNull(mr1El.value);
         const mr2El = tr.querySelector(".ms-r2");
         if (mr2El) ms.toRow = intOrNull(mr2El.value);
-        ms.vo2Lmin = numOrNull(tr.querySelector(".ms-vo2")?.value);
-        if (isCycling && ms.intensity && sm.weightKg) ms.inclineOrWkg = +(ms.intensity / sm.weightKg).toFixed(2);
+
+        const nextVo2 = numOrNull(tr.querySelector(".ms-vo2")?.value);
+        ms.vo2Cleared = (nextVo2 === null);
+        ms.vo2Lmin = nextVo2;
+        const msVco2El = tr.querySelector(".ms-vco2");
+        if (msVco2El) {
+          ms.vco2Lmin = numOrNull(msVco2El.value);
+          ms.vco2Cleared = (ms.vco2Lmin === null);
+          if (ms.vo2Lmin && ms.vo2Lmin > 0 && ms.vco2Lmin && ms.vco2Lmin > 0) {
+            ms.rq = +(ms.vco2Lmin / ms.vo2Lmin).toFixed(3);
+          } else if (ms.vco2Lmin === null) {
+            ms.rq = null;
+          }
+        }
+
         if (autoLookup && maxInn?.series?.length && ms.endTime) {
           const lastSub = !isSeparateMaxFile ? (test.steps || []).reduce((m, s) => Math.max(m, Number(s.toRow) || 0), 0) : 0;
           const rr = findRowRangeByEndTime(maxInn, ms.endTime, 6, lastSub > 1 ? { minSeqRow: lastSub + 1 } : {});
@@ -2890,20 +3494,79 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
             const ex = extractStepAveragesFromInnocor(maxInn, rr.fromRow, rr.toRow);
             if (ex) {
               ms.startTime = ex.fromMmSs;
+              ms.endTime = ex.toMmSs;
               ms.vo2Lmin = ex.vo2Lmin;
+              ms.vo2Cleared = false;
               ms.vco2Lmin = ex.vco2Lmin;
               ms.veLmin = ex.veLmin;
               ms.rf = ex.rf;
               ms.rq = ex.rq;
               ms.cvVo2Pct = ex.cvVo2Pct;
-              if (ex.hrAvg) ms.hr = ex.hrAvg;
+              if (ex.hrAvg) {
+                ms.hr = ex.hrAvg;
+                ms.hrCleared = false;
+              }
             }
           }
         }
-        saveAndRender();
+        commitFieldAndRender();
       };
       tr.querySelector(".ms-end")?.addEventListener("change", () => { ms.timeEnteredByUser = Boolean(String(tr.querySelector(".ms-end").value || "").trim()); syncMaxPhaseRow(true); });
       tr.querySelectorAll("input:not(.ms-end)").forEach((inp) => inp.addEventListener("change", () => syncMaxPhaseRow(false)));
+
+      tr.querySelector(".ms-int")?.addEventListener("input", (e) => {
+        if (isMidDecimalTyping(e.target.value)) return;
+        const rawV = numOrNull(e.target.value);
+        const validV = rawV !== null && rawV > 0 ? rawV : null;
+        ms.intensity = validV;
+        ms.userEnteredIntensity = Boolean(validV !== null);
+        ms.intensityCleared = (validV === null);
+        ms.inclineOrWkg = isCycling ? (validV && sm.weightKg ? +(validV / sm.weightKg).toFixed(2) : null) : ms.inclineOrWkg;
+        const wkgCell = tr.querySelector(".ms-wkg-cell");
+        if (wkgCell) {
+          wkgCell.textContent = (validV && sm.weightKg) ? (validV / sm.weightKg).toFixed(2) : "–";
+        }
+        queueQuietLiveSave();
+      });
+      tr.querySelector(".ms-hr")?.addEventListener("input", (e) => {
+        if (isMidDecimalTyping(e.target.value)) return;
+        const v = numOrNull(e.target.value);
+        ms.hrCleared = (v === null);
+        ms.hr = v;
+        queueQuietLiveSave();
+      });
+      tr.querySelector(".ms-cad")?.addEventListener("input", (e) => {
+        if (isMidDecimalTyping(e.target.value)) return;
+        const v = intOrNull(e.target.value);
+        ms.cadenceCleared = (v === null);
+        ms.cadence = v;
+        queueQuietLiveSave();
+      });
+      const liveUpdateMaxStepGasAndRq = (e) => {
+        if (e && isMidDecimalTyping(e.target?.value)) return;
+        const vo2Raw = tr.querySelector(".ms-vo2")?.value;
+        const vco2Raw = tr.querySelector(".ms-vco2")?.value;
+        if (!isMidDecimalTyping(vo2Raw)) {
+          const vo2V = numOrNull(vo2Raw);
+          ms.vo2Cleared = (vo2V === null);
+          ms.vo2Lmin = vo2V;
+        }
+        if (!isMidDecimalTyping(vco2Raw)) {
+          const vco2V = numOrNull(vco2Raw);
+          ms.vco2Cleared = (vco2V === null);
+          ms.vco2Lmin = vco2V;
+        }
+        if (ms.vo2Lmin && ms.vo2Lmin > 0 && ms.vco2Lmin && ms.vco2Lmin > 0) {
+          ms.rq = +(ms.vco2Lmin / ms.vo2Lmin).toFixed(3);
+        } else if (ms.vco2Lmin === null) {
+          ms.rq = null;
+        }
+        const rqCell = tr.querySelector(".ms-rq-cell");
+        if (rqCell) rqCell.textContent = typeof ms.rq === "number" ? ms.rq.toFixed(2) : "–";
+        queueQuietLiveSave();
+      };
+      tr.querySelector(".ms-vo2")?.addEventListener("input", liveUpdateMaxStepGasAndRq);
+      tr.querySelector(".ms-vco2")?.addEventListener("input", liveUpdateMaxStepGasAndRq);
       tr.querySelector(".ms-fetch")?.addEventListener("click", () => {
         syncMaxPhaseRow(false);
         const ex = extractStepAveragesFromInnocor(maxInn, ms.fromRow, ms.toRow);
@@ -2995,20 +3658,429 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
     }
   }
 
-  container.querySelectorAll(".pw-max, .pw-avg, .pw-dur").forEach((inp) => {
-    inp.addEventListener("change", () => {
+  container.querySelectorAll(".pw-max, .pw-avg, .pw-dur, .pw-rpm, .pw-avg-rpm").forEach((inp) => {
+    const isDurField = inp.classList.contains("pw-dur");
+    const syncPwRow = (commit = false) => {
+      if (!commit && isMidDecimalTyping(inp.value)) return;
       const i = Number(inp.dataset.pwi);
       if (!Array.isArray(test.peakPowerAttempts)) test.peakPowerAttempts = [{}, {}];
       if (!test.peakPowerAttempts[i]) test.peakPowerAttempts[i] = { label: `Sprint #${i + 1}`, durationSec: 6 };
+      const att = test.peakPowerAttempts[i];
       const maxEl = container.querySelector(`.pw-max[data-pwi="${i}"]`);
       const avgEl = container.querySelector(`.pw-avg[data-pwi="${i}"]`);
       const durEl = container.querySelector(`.pw-dur[data-pwi="${i}"]`);
-      test.peakPowerAttempts[i].maxWatt = numOrNull(maxEl?.value);
-      test.peakPowerAttempts[i].avgWatt = numOrNull(avgEl?.value);
-      test.peakPowerAttempts[i].durationSec = numOrNull(durEl?.value) ?? 6;
+      const rpmEl = container.querySelector(`.pw-rpm[data-pwi="${i}"]`);
+      const avgRpmEl = container.querySelector(`.pw-avg-rpm[data-pwi="${i}"]`);
+
+      const nextDur = Math.max(1, numOrNull(durEl?.value) ?? 6);
+      att.durationSec = nextDur;
+      att.maxWatt = numOrNull(maxEl?.value);
+      att.maxRpm = intOrNull(rpmEl?.value);
+
+      if (isDurField && Array.isArray(att.srmBurst?.watts) && att.srmBurst.watts.length >= 2) {
+        const winStats = computeBestRollingSprintWindow(att.srmBurst.watts, att.srmBurst.cads, att.srmBurst.dt || 0.5, nextDur);
+        if (winStats) {
+          att.avgWatt = winStats.avgWatt;
+          att.avgRpm = winStats.avgRpm;
+          if (avgEl) avgEl.value = winStats.avgWatt ?? "";
+          if (avgRpmEl) avgRpmEl.value = winStats.avgRpm ?? "";
+        }
+      } else {
+        att.avgWatt = numOrNull(avgEl?.value);
+        att.avgRpm = intOrNull(avgRpmEl?.value);
+      }
+
+      const curW = numOrNull(document.getElementById("cmpWeight")?.value) ?? sm.weightKg;
+      const avgWkgEl = container.querySelector(`.pw-avg-wkg-readout[data-pwi="${i}"]`);
+      if (avgWkgEl) {
+        avgWkgEl.textContent = (att.avgWatt && curW > 0) ? (att.avgWatt / curW).toFixed(2) : "–";
+      }
+      const wkgEl = container.querySelector(`.pw-wkg-readout[data-pwi="${i}"]`);
+      if (wkgEl) {
+        wkgEl.textContent = (att.maxWatt && curW > 0) ? (att.maxWatt / curW).toFixed(2) : "–";
+      }
+
+      if (commit) commitFieldAndRender();
+      else queueQuietLiveSave();
+    };
+    inp.addEventListener("input", () => syncPwRow(false));
+    inp.addEventListener("change", () => syncPwRow(true));
+  });
+
+  if (isCycling) {
+    const applySrmAllOutParsed = (parsed) => {
+      if (!parsed?.ok) return alert(parsed?.error || "Kunne ikke læse SRM-filen.");
+      flushVisibleMaxInputsToState();
+
+      if (parsed.detectedKind === "peak" && parsed.rows.length > 10) {
+        const proceed = confirm(
+          `Denne SRM-fil ligner en Peak/Sprint-optagelse (peak ${parsed.peakWatt} W med hvilerul imellem).\n\n` +
+          `Klik OK hvis du alligevel vil indlæse den på 5-min All-Out — eller klik Annullér for i stedet at overføre den til Del 3 (Peak Power)!`
+        );
+        if (!proceed) {
+          applySrmPeakParsedList([parsed]);
+          return;
+        }
+      }
+
+      const aoRes = analyzeSrmAllOut(parsed);
+      if (!aoRes) return alert("Kunne ikke beregne 5-min All-Out fra SRM-data.");
+
+      const curMeasHr = numOrNull(test.sessionMetrics?.measuredMaxHr) || 0;
+      if (aoRes.maxHr && aoRes.maxHr > curMeasHr) {
+        test.sessionMetrics.measuredMaxHr = aoRes.maxHr;
+      }
+
+      const curWeight = numOrNull(test.sessionMetrics?.weightKg);
+
+      if (isCombined) {
+        ensureMaxPhaseOnTest(test);
+        test.maxPhase.srmAllOut = aoRes;
+        test.maxPhase.allOutWatt = aoRes.avgWatt;
+        test.maxPhase.allOutWattCleared = false;
+        test.maxPhase.allOutDurationSec = Math.round(aoRes.durationSec) || 300;
+
+        const existingSteps = Array.isArray(test.maxPhase.steps) ? test.maxPhase.steps : [];
+        const splitCount = Math.max(aoRes.minuteSplits.length, existingSteps.length);
+        const mergedMinSteps = [];
+
+        for (let idx = 0; idx < splitCount; idx++) {
+          const sp = aoRes.minuteSplits[idx];
+          const prev = existingSteps[idx];
+          if (!sp && !prev) continue;
+          if (!sp && prev && !prev.vo2Lmin && !prev.userEnteredIntensity) continue;
+
+          const minW = sp ? sp.avgWatt : (prev?.userEnteredIntensity ? prev.intensity : null);
+          const hasInnocorRow = Boolean(Number(prev?.fromRow) > 0 && Number(prev?.toRow) > 0);
+          const nextHr = (hasInnocorRow && prev?.hr) ? prev.hr : (prev?.hr || sp?.avgHr || null);
+
+          mergedMinSteps.push({
+            id: prev?.id || `ms_${Date.now()}_${idx + 1}`,
+            name: prev?.name || sp?.label || `Min ${idx}–${idx + 1}`,
+            startTime: prev?.startTime || (isSeparateMaxFile || !hasInnocorSeries ? `${String(idx).padStart(2, "0")}:00` : ""),
+            endTime: prev?.endTime || (isSeparateMaxFile || !hasInnocorSeries ? `${String(idx + 1).padStart(2, "0")}:00` : ""),
+            intensity: minW,
+            userEnteredIntensity: Boolean(minW !== null),
+            intensityCleared: false,
+            cadence: sp?.avgCadence ?? prev?.cadence ?? null,
+            lactate: prev?.lactate ?? null,
+            hr: nextHr,
+            inclineOrWkg: curWeight && minW ? +(minW / curWeight).toFixed(2) : null,
+            fromRow: prev?.fromRow ?? null,
+            toRow: prev?.toRow ?? null,
+            vo2Lmin: prev?.vo2Lmin ?? null,
+            vco2Lmin: prev?.vco2Lmin ?? null,
+            veLmin: prev?.veLmin ?? null,
+            rf: prev?.rf ?? null,
+            rq: prev?.rq ?? null,
+            cvVo2Pct: prev?.cvVo2Pct ?? null
+          });
+        }
+        if (mergedMinSteps.length) {
+          test.maxPhase.steps = mergedMinSteps;
+        }
+      } else {
+        test.srmAllOut = aoRes;
+        if (!test.maxData) test.maxData = {};
+        test.maxData.intensity = aoRes.avgWatt;
+        test.maxData.userEnteredMaxInt = true;
+        test.maxData.intensityCleared = false;
+
+        const existingSteps = Array.isArray(test.steps) ? test.steps : [];
+        const splitCount = Math.max(aoRes.minuteSplits.length, existingSteps.length);
+        const mergedSteps = [];
+        for (let idx = 0; idx < splitCount; idx++) {
+          const sp = aoRes.minuteSplits[idx];
+          const prev = existingSteps[idx];
+          if (!sp && !prev) continue;
+          if (!sp && prev && !prev.vo2Lmin && !prev.userEnteredIntensity) continue;
+
+          const minW = sp ? sp.avgWatt : (prev?.userEnteredIntensity ? prev.intensity : null);
+          const hasInnocorRow = Boolean(Number(prev?.fromRow) > 0 && Number(prev?.toRow) > 0);
+          const nextHr = (hasInnocorRow && prev?.hr) ? prev.hr : (prev?.hr || sp?.avgHr || null);
+
+          mergedSteps.push({
+            id: prev?.id || `s_${Date.now()}_${idx + 1}`,
+            name: prev?.name || sp?.label || `Min ${idx}–${idx + 1}`,
+            startTime: prev?.startTime || (!hasInnocorSeries ? `${String(idx).padStart(2, "0")}:00` : ""),
+            endTime: prev?.endTime || (!hasInnocorSeries ? `${String(idx + 1).padStart(2, "0")}:00` : ""),
+            intensity: minW,
+            userEnteredIntensity: Boolean(minW !== null),
+            cadence: sp?.avgCadence ?? prev?.cadence ?? null,
+            lactate: prev?.lactate ?? null,
+            hr: nextHr,
+            inclineOrWkg: curWeight && minW ? +(minW / curWeight).toFixed(2) : null,
+            fromRow: prev?.fromRow ?? null,
+            toRow: prev?.toRow ?? null,
+            vo2Lmin: prev?.vo2Lmin ?? null,
+            vco2Lmin: prev?.vco2Lmin ?? null,
+            veLmin: prev?.veLmin ?? null,
+            rf: prev?.rf ?? null,
+            rq: prev?.rq ?? null,
+            cvVo2Pct: prev?.cvVo2Pct ?? null
+          });
+        }
+        if (mergedSteps.length) {
+          test.steps = mergedSteps;
+        }
+      }
+
+      saveAndRender();
+    };
+
+    const applySrmPeakParsedList = (parsedList) => {
+      const validParsed = (parsedList || []).filter((p) => p?.ok);
+      if (!validParsed.length) {
+        const firstErr = parsedList?.[0]?.error;
+        return alert(firstErr || "Kunne ikke læse SRM Peak-data.");
+      }
+
+      flushVisibleMaxInputsToState();
+
+      if (validParsed.length === 1 && validParsed[0].detectedKind === "allout" && (isCombined || isPureMax)) {
+        const move = confirm(
+          `Denne SRM-fil ligner en kontinuerlig 5-min All-Out optagelse (${validParsed[0].totalDurationSec}s).\n\n` +
+          `Klik OK for at indlæse den på 5-min All-Out i stedet — eller Annullér for at beholde den på Peak Power.`
+        );
+        if (move) {
+          applySrmAllOutParsed(validParsed[0]);
+          return;
+        }
+      }
+
+      if (!Array.isArray(test.peakPowerAttempts) || test.peakPowerAttempts.length < 2) {
+        test.peakPowerAttempts = [
+          { label: "Sprint #1 (uden maske)", maxWatt: null, avgWatt: null, durationSec: 6, maxRpm: null, avgRpm: null },
+          { label: "Sprint #2 (uden maske)", maxWatt: null, avgWatt: null, durationSec: 6, maxRpm: null, avgRpm: null }
+        ];
+      }
+
+      const durs = [
+        Number(test.peakPowerAttempts[0]?.durationSec) || 6,
+        Number(test.peakPowerAttempts[1]?.durationSec) || 6
+      ];
+
+      let highestSrmHr = 0;
+
+      if (validParsed.length >= 2) {
+        validParsed.slice(0, 2).forEach((p, idx) => {
+          const res = analyzeSrmPeakSprints(p, [durs[idx], durs[idx]]);
+          if (res?.summary?.maxHr > highestSrmHr) highestSrmHr = res.summary.maxHr;
+          const bestSp = res?.sprints?.sort((a, b) => b.maxWatt - a.maxWatt)?.[0];
+          if (bestSp) {
+            test.peakPowerAttempts[idx] = {
+              ...test.peakPowerAttempts[idx],
+              maxWatt: bestSp.maxWatt,
+              avgWatt: bestSp.avgWatt,
+              durationSec: durs[idx],
+              maxRpm: bestSp.maxRpm,
+              avgRpm: bestSp.avgRpm,
+              srmBurst: bestSp.srmBurst
+            };
+          }
+        });
+        test.srmPeakSummary = {
+          fileName: validParsed.slice(0, 2).map((p) => p.fileName).join(" + "),
+          importedAt: new Date().toISOString(),
+          sampleIntervalSec: validParsed[0].sampleIntervalSec || 0.5,
+          detectedSprintsCount: 2,
+          maxHr: highestSrmHr || null
+        };
+      } else {
+        const res = analyzeSrmPeakSprints(validParsed[0], durs);
+        if (!res || !res.sprints.length) return alert("Ingen spurter fundet i SRM-filen.");
+        if (res.summary?.maxHr > highestSrmHr) highestSrmHr = res.summary.maxHr;
+
+        if (res.sprints.length >= 2) {
+          res.sprints.slice(0, 2).forEach((sp, idx) => {
+            test.peakPowerAttempts[idx] = {
+              ...test.peakPowerAttempts[idx],
+              maxWatt: sp.maxWatt,
+              avgWatt: sp.avgWatt,
+              durationSec: durs[idx],
+              maxRpm: sp.maxRpm,
+              avgRpm: sp.avgRpm,
+              srmBurst: sp.srmBurst
+            };
+          });
+        } else {
+          const sp = res.sprints[0];
+          const targetIdx = (test.peakPowerAttempts[0]?.maxWatt && !test.peakPowerAttempts[1]?.maxWatt) ? 1 : 0;
+          const recalc = computeBestRollingSprintWindow(sp.srmBurst.watts, sp.srmBurst.cads, sp.srmBurst.dt, durs[targetIdx]);
+          test.peakPowerAttempts[targetIdx] = {
+            ...test.peakPowerAttempts[targetIdx],
+            maxWatt: recalc.peakWatt,
+            avgWatt: recalc.avgWatt,
+            durationSec: durs[targetIdx],
+            maxRpm: recalc.maxRpm,
+            avgRpm: recalc.avgRpm,
+            srmBurst: sp.srmBurst
+          };
+        }
+        test.srmPeakSummary = res.summary;
+      }
+
+      const curMeasHr = numOrNull(test.sessionMetrics?.measuredMaxHr) || 0;
+      if (highestSrmHr > curMeasHr) {
+        test.sessionMetrics.measuredMaxHr = highestSrmHr;
+      }
+
+      saveAndRender();
+    };
+
+    const openPasteSrmModal = (targetMode = "allout") => {
+      const modal = document.getElementById("pasteSrmModal");
+      const titleEl = document.getElementById("pasteSrmModalTitle");
+      const ta = document.getElementById("pasteSrmTextarea");
+      const prevBox = document.getElementById("pasteSrmPreviewBox");
+      const confirmBtn = document.getElementById("confirmPasteSrmBtn");
+      const cancelBtn = document.getElementById("cancelPasteSrmBtn");
+      const closeBtn = document.getElementById("closePasteSrmModalBtn");
+      if (!modal || !ta) return;
+
+      if (titleEl) {
+        titleEl.textContent = targetMode === "peak"
+          ? "⚡ Indsæt SRM-tekst til Peak Power / Sprint"
+          : "⚡ Indsæt SRM-tekst til 5 min All-Out";
+      }
+      ta.value = "";
+      if (prevBox) {
+        prevBox.innerHTML = `<span class="help-text">Sæt SRM-data ind ovenfor (<code>Ctrl+V</code>) for straks at se beregnet Watt, Kadence (RPM) og Maxpuls.</span>`;
+      }
+      modal.classList.remove("hidden");
+      setTimeout(() => ta.focus(), 35);
+
+      const closeModal = () => modal.classList.add("hidden");
+      if (closeBtn) closeBtn.onclick = closeModal;
+      if (cancelBtn) cancelBtn.onclick = closeModal;
+
+      const updatePreview = () => {
+        const raw = ta.value || "";
+        if (!raw.trim()) {
+          if (prevBox) prevBox.innerHTML = `<span class="help-text">Sæt SRM-data ind ovenfor (<code>Ctrl+V</code>)...</span>`;
+          return null;
+        }
+        const parsed = parseSrmText(raw, targetMode === "peak" ? "SRM Peak (udklipsholder)" : "SRM All-Out (udklipsholder)");
+        if (!parsed.ok) {
+          if (prevBox) prevBox.innerHTML = `<span style="color:#b91c1c;font-weight:700;">⚠️ ${esc(parsed.error)}</span>`;
+          return null;
+        }
+        if (targetMode === "peak") {
+          const d0 = Number(test.peakPowerAttempts?.[0]?.durationSec) || 6;
+          const d1 = Number(test.peakPowerAttempts?.[1]?.durationSec) || 6;
+          const res = analyzeSrmPeakSprints(parsed, [d0, d1]);
+          if (prevBox && res) {
+            prevBox.innerHTML = `
+              <div style="color:#0f1d2d;">
+                <strong>✅ Fandt ${res.sprints.length} spurt(er) (${parsed.sampleIntervalSec}s opløsning):</strong>
+                <div class="mt-4 mono" style="font-size:12px;">
+                  ${res.sprints.map((sp, idx) => `<div>• <strong>Sprint #${idx + 1}</strong> (@${esc(sp.startTimeStr)}): Peak 0,5s = <strong>${sp.maxWatt} W</strong> · Bedste ${sp.durationSec}s gns = <strong>${sp.avgWatt} W</strong>${sp.maxRpm ? ` · Max <strong>${sp.maxRpm} RPM</strong> (${sp.durationSec}s: ${sp.avgRpm || "–"} RPM)` : ""}</div>`).join("")}
+                  ${res.summary.maxHr ? `<div class="mt-4">❤️ Højeste puls i filen: <strong>${res.summary.maxHr} bpm</strong></div>` : ""}
+                </div>
+              </div>`;
+          }
+        } else {
+          const ao = analyzeSrmAllOut(parsed);
+          if (prevBox && ao) {
+            prevBox.innerHTML = `
+              <div style="color:#0f1d2d;">
+                <strong>✅ SRM All-Out klar (${ao.durationSec}s aktivt arbejde):</strong>
+                <div class="mt-4 mono" style="font-size:12px;">
+                  <div>• 5-min Gns. Effekt: <strong>${ao.avgWatt} W</strong> (0,5s Peak: ${ao.peakWatt} W)${ao.avgCadence ? ` · Kadence: <strong>${ao.avgCadence} RPM</strong> (max ${ao.maxCadence} RPM)` : ""}${ao.maxHr ? ` · Maxpuls: <strong>${ao.maxHr} bpm</strong>` : ""}</div>
+                  <div class="mt-4">• Minut-pacing: ${ao.minuteSplits.map((m) => `${m.label}: <strong>${m.avgWatt}W</strong>${m.avgCadence ? ` (${m.avgCadence}rpm)` : ""}`).join(" · ")}</div>
+                </div>
+              </div>`;
+          }
+        }
+        return parsed;
+      };
+
+      ta.oninput = updatePreview;
+      if (confirmBtn) {
+        confirmBtn.onclick = () => {
+          const parsed = updatePreview();
+          if (!parsed) return alert("Indsæt gyldige SRM-data i tekstfeltet først.");
+          closeModal();
+          if (targetMode === "peak") applySrmPeakParsedList([parsed]);
+          else applySrmAllOutParsed(parsed);
+        };
+      }
+    };
+
+    document.getElementById("srmAllOutFileInput")?.addEventListener("change", async (e) => {
+      const f = e.target.files?.[0];
+      e.target.value = "";
+      if (!f) return;
+      try {
+        const parsed = await parseSrmFile(f);
+        applySrmAllOutParsed(parsed);
+      } catch (err) {
+        alert(err.message || "Kunne ikke læse SRM-filen.");
+      }
+    });
+
+    const srmAoDrop = document.getElementById("srmAllOutDropZone");
+    srmAoDrop?.addEventListener("dragover", (e) => { e.preventDefault(); srmAoDrop.style.borderColor = "#d97706"; });
+    srmAoDrop?.addEventListener("dragleave", () => { srmAoDrop.style.borderColor = ""; });
+    srmAoDrop?.addEventListener("drop", async (e) => {
+      e.preventDefault();
+      srmAoDrop.style.borderColor = "";
+      const f = e.dataTransfer?.files?.[0];
+      if (!f) return;
+      try {
+        const parsed = await parseSrmFile(f);
+        applySrmAllOutParsed(parsed);
+      } catch (err) {
+        alert(err.message || "Kunne ikke læse SRM-filen.");
+      }
+    });
+
+    document.getElementById("openPasteSrmAllOutBtn")?.addEventListener("click", () => openPasteSrmModal("allout"));
+    document.getElementById("clearSrmAllOutBtn")?.addEventListener("click", () => {
+      if (isCombined && test.maxPhase) delete test.maxPhase.srmAllOut;
+      else delete test.srmAllOut;
       saveAndRender();
     });
-  });
+
+    document.getElementById("srmPeakFileInput")?.addEventListener("change", async (e) => {
+      const files = Array.from(e.target.files || []);
+      e.target.value = "";
+      if (!files.length) return;
+      try {
+        const parsedList = await Promise.all(files.map((f) => parseSrmFile(f)));
+        applySrmPeakParsedList(parsedList);
+      } catch (err) {
+        alert(err.message || "Kunne ikke læse SRM Peak-filen.");
+      }
+    });
+
+    const peakDrop = document.getElementById("peakWattDropZone");
+    peakDrop?.addEventListener("dragover", (e) => { e.preventDefault(); peakDrop.style.borderColor = "#9333ea"; });
+    peakDrop?.addEventListener("dragleave", () => { peakDrop.style.borderColor = ""; });
+    peakDrop?.addEventListener("drop", async (e) => {
+      e.preventDefault();
+      peakDrop.style.borderColor = "";
+      const files = Array.from(e.dataTransfer?.files || []);
+      if (!files.length) return;
+      try {
+        const parsedList = await Promise.all(files.map((f) => parseSrmFile(f)));
+        applySrmPeakParsedList(parsedList);
+      } catch (err) {
+        alert(err.message || "Kunne ikke læse SRM Peak-filen.");
+      }
+    });
+
+    document.getElementById("openPasteSrmPeakBtn")?.addEventListener("click", () => openPasteSrmModal("peak"));
+    document.getElementById("clearSrmPeakBtn")?.addEventListener("click", () => {
+      delete test.srmPeakSummary;
+      if (Array.isArray(test.peakPowerAttempts)) {
+        for (const att of test.peakPowerAttempts) {
+          if (att) delete att.srmBurst;
+        }
+      }
+      saveAndRender();
+    });
+  }
 
   restorePendingFocus(container);
 }

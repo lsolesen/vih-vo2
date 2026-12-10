@@ -1,12 +1,12 @@
-// js/focus-guard.js — Seamless Tab / Shift+Tab & Single-Click Focus Preservation across DOM re-renders
-let pendingNav = null; // { type: 'tab' | 'pointer', targetDesc, sourceDesc, tabDelta, timestamp, shouldClickButton }
+// js/focus-guard.js — Seamless Tab / Shift+Tab & Single-Click Focus + Caret Preservation across DOM re-renders
+let pendingNav = null; // { type: 'tab' | 'pointer' | 'preserve', targetDesc, sourceDesc, tabDelta, timestamp, shouldClickButton, selStart, selEnd }
 let listenersInstalled = false;
 
 function isFocusableField(el) {
   if (!el || el.disabled || el.type === "hidden") return false;
   const tag = (el.tagName || "").toUpperCase();
   if (tag !== "INPUT" && tag !== "SELECT" && tag !== "TEXTAREA") return false;
-  if (el.offsetParent === null) return false; // hidden via display:none
+  if (el.offsetParent === null) return false;
   return true;
 }
 
@@ -21,33 +21,28 @@ export function describeElement(el, root) {
     return { kind: "id", id: el.id };
   }
 
-  // Row inside Data Step table (`tr[data-sid]`)
   const stepTr = el.closest("tr[data-sid]");
   if (stepTr) {
     const cls = Array.from(el.classList).find((c) => c.startsWith("s-"));
     if (cls) return { kind: "step-cell", sid: stepTr.dataset.sid, cls };
   }
 
-  // Row inside Combined Max-Phase Step table (`tr[data-msid]`)
   const maxStepTr = el.closest("tr[data-msid]");
   if (maxStepTr) {
     const cls = Array.from(el.classList).find((c) => c.startsWith("ms-"));
     if (cls) return { kind: "maxstep-cell", msid: maxStepTr.dataset.msid, cls };
   }
 
-  // Peak Watt inputs (`data-pwi`)
   if (el.dataset?.pwi !== undefined) {
     const cls = Array.from(el.classList).find((c) => c.startsWith("pw-"));
     if (cls) return { kind: "pwi", pwi: el.dataset.pwi, cls };
   }
 
-  // Users view inline row controls (`data-uid`)
   if (el.dataset?.uid) {
     const cls = Array.from(el.classList).find((c) => c.startsWith("row-") || c.endsWith("-btn"));
     if (cls) return { kind: "uid-ctrl", uid: el.dataset.uid, cls };
   }
 
-  // Action buttons (e.g. tester chips, file-mode buttons, pick-lt1/lt2, etc.)
   if (el.tagName === "BUTTON") {
     if (el.dataset?.tester) return { kind: "btn-data", attr: "data-tester", val: el.dataset.tester };
     if (el.dataset?.fmode) return { kind: "btn-data", attr: "data-fmode", val: el.dataset.fmode };
@@ -66,7 +61,6 @@ export function describeElement(el, root) {
     }
   }
 
-  // Fallback by index among focusable fields in root
   const list = getAllFocusableFields(root);
   const idx = list.indexOf(el);
   if (idx >= 0) return { kind: "index", idx };
@@ -96,11 +90,36 @@ function findManagedContainer(el) {
   return el.closest("#dataContent, #analysisContent, #usersPageContent");
 }
 
+// Captures whichever element currently holds focus right before a deferred DOM rebuild
+export function captureCurrentFocusBeforeRender(container) {
+  if (!container) return;
+  if (pendingNav && Date.now() - pendingNav.timestamp <= 600 && pendingNav.shouldClickButton) {
+    return; // Don't overwrite a pending button click!
+  }
+  const active = document.activeElement;
+  if (active && container.contains(active) && isFocusableField(active)) {
+    let selStart = null, selEnd = null;
+    try {
+      if (typeof active.selectionStart === "number") {
+        selStart = active.selectionStart;
+        selEnd = active.selectionEnd;
+      }
+    } catch {}
+    pendingNav = {
+      type: pendingNav?.type === "tab" && Date.now() - pendingNav.timestamp <= 400 ? "tab" : "preserve",
+      rootId: container.id,
+      targetDesc: describeElement(active, container),
+      selStart,
+      selEnd,
+      timestamp: Date.now()
+    };
+  }
+}
+
 export function installGlobalFocusGuard() {
   if (listenersInstalled || typeof document === "undefined") return;
   listenersInstalled = true;
 
-  // 1) Capture Tab / Shift+Tab BEFORE blur/change fires!
   document.addEventListener(
     "keydown",
     (e) => {
@@ -127,7 +146,6 @@ export function installGlobalFocusGuard() {
     true
   );
 
-  // 2) Capture pointerdown (mousedown / touch) on target field or button BEFORE active input blurs and re-renders DOM!
   document.addEventListener(
     "pointerdown",
     (e) => {
@@ -161,13 +179,11 @@ export function restorePendingFocus(container) {
   const nav = pendingNav;
   pendingNav = null;
 
-  // Expire stale nav events older than 800ms
-  if (Date.now() - nav.timestamp > 800) return;
+  if (Date.now() - nav.timestamp > 900) return;
   if (nav.rootId && container.id && nav.rootId !== container.id) return;
 
   let targetEl = resolveDescriptor(nav.targetDesc, container);
 
-  // If Tab target shifted slightly (e.g. a dynamic field appeared/disappeared), compute relative to sourceDesc
   if (!targetEl && nav.type === "tab" && nav.sourceDesc) {
     const srcEl = resolveDescriptor(nav.sourceDesc, container);
     if (srcEl) {
@@ -180,24 +196,38 @@ export function restorePendingFocus(container) {
   if (!targetEl) return;
 
   if (nav.type === "pointer" && nav.shouldClickButton && targetEl.tagName === "BUTTON") {
-    // Re-render swallowed mouseup->click on the button; fire it cleanly once after render settles!
     setTimeout(() => {
       try { targetEl.click(); } catch {}
     }, 0);
     return;
   }
 
-  try {
-    targetEl.focus({ preventScroll: true });
-    if (nav.type === "tab" && typeof targetEl.select === "function" && targetEl.tagName === "INPUT") {
-      targetEl.select();
-    } else if (nav.type === "pointer" && targetEl.tagName === "INPUT") {
-      // Place caret at end for text inputs so user can immediately type without a second click
-      const t = (targetEl.type || "").toLowerCase();
-      if (t === "text" || t === "search") {
-        const len = targetEl.value?.length || 0;
-        try { targetEl.setSelectionRange(len, len); } catch {}
+  const applyFocusToTarget = () => {
+    const liveTarget = container.contains(targetEl) ? targetEl : resolveDescriptor(nav.targetDesc, container);
+    if (!liveTarget) return;
+    try {
+      liveTarget.focus({ preventScroll: true });
+      if (nav.type === "tab" && typeof liveTarget.select === "function" && liveTarget.tagName === "INPUT") {
+        liveTarget.select();
+      } else if (liveTarget.tagName === "INPUT" || liveTarget.tagName === "TEXTAREA") {
+        const t = (liveTarget.type || "").toLowerCase();
+        if (t === "text" || t === "search") {
+          const len = liveTarget.value?.length || 0;
+          const s1 = typeof nav.selStart === "number" ? Math.min(len, nav.selStart) : len;
+          const s2 = typeof nav.selEnd === "number" ? Math.min(len, nav.selEnd) : len;
+          try { liveTarget.setSelectionRange(s1, s2); } catch {}
+        }
       }
-    }
-  } catch {}
+    } catch {}
+  };
+
+  applyFocusToTarget();
+  // Reinforce after browser completes native mousedown/mouseup cycle so focus never drops to document.body!
+  if (nav.type === "pointer" || nav.type === "preserve") {
+    requestAnimationFrame(() => {
+      if (document.activeElement === document.body || !document.activeElement) {
+        applyFocusToTarget();
+      }
+    });
+  }
 }

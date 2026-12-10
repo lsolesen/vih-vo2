@@ -392,22 +392,28 @@ const getActiveTest = () => {
 };
 
 function persist(options = false) {
-  // Backward-compatible signature: persist(true) === skipCloudPush, or persist({ skipCloud, athleteIds, testId, syncMeta, pushAll })
+  // Backward-compatible signature: persist(true) === skipCloudPush, or persist({ skipCloud, typing, athleteIds, testId, syncMeta, pushAll })
   const opts = typeof options === "boolean" ? { skipCloud: options } : (options || {});
   ensureLabSettings(state);
   syncDeletedIdsFromState(state);
 
   const now = Date.now();
+  const activeAth = getActiveAthlete();
+  const activeT = getActiveTest();
+  if (activeAth && activeT && state.activeTestId !== activeT.id) {
+    state.activeTestId = activeT.id;
+  }
+
   const targetAthIds = Array.isArray(opts.athleteIds)
     ? opts.athleteIds
-    : (opts.skipCloud || opts.pushAll || opts.noTouchActive ? [] : [getActiveAthlete()?.id].filter(Boolean));
+    : (opts.skipCloud || opts.pushAll || opts.noTouchActive ? [] : [activeAth?.id].filter(Boolean));
 
   const touchedAthletes = [];
   for (const aid of targetAthIds) {
     const ath = (state.athletes || []).find((a) => a.id === aid);
     if (ath) {
       ath.updatedAt = now;
-      const tidToTouch = opts.testId !== undefined ? opts.testId : (aid === getActiveAthlete()?.id ? state.activeTestId : null);
+      const tidToTouch = opts.testId !== undefined ? opts.testId : (aid === activeAth?.id ? (activeT?.id || state.activeTestId) : null);
       if (tidToTouch) {
         const tObj = (ath.tests || []).find((t) => t.id === tidToTouch);
         if (tObj) tObj.updatedAt = now;
@@ -417,8 +423,10 @@ function persist(options = false) {
   }
 
   saveState(state);
-  refreshAutocompleteDatalists();
-  updateTrashCountBadge();
+  if (!opts.typing) {
+    refreshAutocompleteDatalists();
+    updateTrashCountBadge();
+  }
 
   if (opts.pushAll) {
     for (const a of state.athletes || []) {
@@ -437,7 +445,9 @@ function persist(options = false) {
       queueCloudSync({
         athletes: touchedAthletes,
         syncMeta: Boolean(opts.syncMeta),
-        state
+        state,
+        // While typing inside an input, wait 1800ms after the LAST keystroke before sending to Cloud; when field is committed (blur/change), sync in 380ms!
+        delayMs: opts.typing ? 1800 : 380
       });
     }
   }
@@ -1281,7 +1291,7 @@ function renderActivePanel() {
   } else if (activeSubTab === "analysis") {
     renderAnalysisPage({ athlete: ath, test, onSave: () => { persist(); renderHeaderAndTabs(); } });
   } else if (activeSubTab === "zones") {
-    renderZonesPage({ athlete: ath, test });
+    renderZonesPage({ athlete: ath, test, onSave: persist });
   } else if (activeSubTab === "overview") {
     const effLogo = getEffectiveReportLogo();
     const showLogo = state.labSettings?.branding?.showLogoOnReport !== false;
@@ -2098,9 +2108,9 @@ function stripTimestampsForComparison(ath) {
   return JSON.stringify(copy);
 }
 
-function mergeStepsPreservingMeasurements(primarySteps = [], secondarySteps = []) {
+function mergeStepsPreservingMeasurements(primarySteps = [], secondarySteps = [], { primaryIsNewer = false, isMaxPhase = false, isCycling = false } = {}) {
   if (!Array.isArray(primarySteps) || !primarySteps.length) {
-    return Array.isArray(secondarySteps) ? secondarySteps : [];
+    return primaryIsNewer ? [] : (Array.isArray(secondarySteps) ? secondarySteps : []);
   }
   if (!Array.isArray(secondarySteps) || !secondarySteps.length) {
     return primarySteps;
@@ -2120,28 +2130,47 @@ function mergeStepsPreservingMeasurements(primarySteps = [], secondarySteps = []
     if (sec.id) usedSecIds.add(sec.id);
 
     const out = { ...ps };
-    if ((out.lactate === null || out.lactate === undefined) && sec.lactate !== null && sec.lactate !== undefined && !out.lactateCleared) {
+    if (isMaxPhase && isCycling && !out.userEnteredIntensity) {
+      out.intensity = null;
+      out.inclineOrWkg = null;
+    }
+
+    if ((out.lactate === null || out.lactate === undefined) && sec.lactate !== null && sec.lactate !== undefined && !out.lactateCleared && !primaryIsNewer) {
       out.lactate = sec.lactate;
     }
-    if ((out.hr === null || out.hr === undefined) && sec.hr !== null && sec.hr !== undefined && !out.hrCleared) {
+    if ((out.hr === null || out.hr === undefined) && sec.hr !== null && sec.hr !== undefined && !out.hrCleared && !primaryIsNewer) {
       out.hr = sec.hr;
     }
-    if (!out.endTime && sec.endTime && !out.endCleared) out.endTime = sec.endTime;
-    if (!out.startTime && sec.startTime && !out.startCleared) out.startTime = sec.startTime;
-    if (out.vo2Lmin === null && typeof sec.vo2Lmin === "number") {
+    if ((out.cadence === null || out.cadence === undefined) && sec.cadence !== null && sec.cadence !== undefined && !out.cadenceCleared && !primaryIsNewer) {
+      out.cadence = sec.cadence;
+    }
+    if (isMaxPhase && isCycling && !primaryIsNewer && !out.userEnteredIntensity && sec.userEnteredIntensity && sec.intensity) {
+      out.intensity = sec.intensity;
+      out.userEnteredIntensity = true;
+      out.inclineOrWkg = sec.inclineOrWkg ?? out.inclineOrWkg;
+    }
+    if (!out.endTime && sec.endTime && !out.endCleared && !primaryIsNewer) out.endTime = sec.endTime;
+    if (!out.startTime && sec.startTime && !out.startCleared && !primaryIsNewer) out.startTime = sec.startTime;
+    if ((out.vo2Lmin === null || out.vo2Lmin === undefined) && typeof sec.vo2Lmin === "number" && !out.vo2Cleared && !primaryIsNewer) {
       out.fromRow = out.fromRow ?? sec.fromRow;
       out.toRow = out.toRow ?? sec.toRow;
       out.vo2Lmin = sec.vo2Lmin;
-      out.vco2Lmin = out.vco2Lmin ?? sec.vco2Lmin;
       out.veLmin = out.veLmin ?? sec.veLmin;
       out.rf = out.rf ?? sec.rf;
-      out.rq = out.rq ?? sec.rq;
       out.cvVo2Pct = out.cvVo2Pct ?? sec.cvVo2Pct;
+    }
+    if ((out.vco2Lmin === null || out.vco2Lmin === undefined) && typeof sec.vco2Lmin === "number" && !out.vco2Cleared && !primaryIsNewer) {
+      out.vco2Lmin = sec.vco2Lmin;
+    }
+    if ((out.rq === null || out.rq === undefined) && typeof out.vo2Lmin === "number" && out.vo2Lmin > 0 && typeof out.vco2Lmin === "number" && out.vco2Lmin > 0) {
+      out.rq = +(out.vco2Lmin / out.vo2Lmin).toFixed(3);
+    } else if ((out.rq === null || out.rq === undefined) && typeof sec.rq === "number" && !primaryIsNewer) {
+      out.rq = sec.rq;
     }
     return out;
   });
 
-  if (secondarySteps.length > primarySteps.length) {
+  if (!primaryIsNewer && secondarySteps.length > primarySteps.length) {
     for (let k = primarySteps.length; k < secondarySteps.length; k++) {
       const extra = secondarySteps[k];
       if (extra && (!extra.id || !usedSecIds.has(extra.id)) && extra.lactate !== null && extra.lactate !== undefined) {
@@ -2190,36 +2219,74 @@ function mergeTestListsSmart(localTests = [], remoteTests = [], deletedTestIdsSe
 
       const primary = remoteWins ? rt : existing;
       const secondary = remoteWins ? existing : rt;
+      const primaryIsStrictlyNewer = (remoteWins ? rTime > lTime : lTime > rTime);
+      const isCyc = (primary.modality || secondary.modality) === "cycling";
+
+      const pMx = primary.maxData || {};
+      const sMx = secondary.maxData || {};
+      const resolvedMaxLac = (pMx.lactateCleared || primaryIsStrictlyNewer)
+        ? (pMx.lactate ?? null)
+        : (pMx.lactate ?? (sMx.lactateCleared ? null : sMx.lactate) ?? null);
+      const resolvedMaxInt = (pMx.intensityCleared || primaryIsStrictlyNewer)
+        ? (pMx.intensity ?? null)
+        : (pMx.intensity ?? (sMx.intensityCleared ? null : sMx.intensity) ?? null);
+      const resolvedMaxHr = (pMx.hrCleared || primaryIsStrictlyNewer)
+        ? (pMx.hr ?? null)
+        : (pMx.hr ?? (sMx.hrCleared ? null : sMx.hr) ?? null);
+      const resolvedMaxVo2 = (pMx.vo2Cleared || primaryIsStrictlyNewer)
+        ? (pMx.vo2Lmin ?? null)
+        : (pMx.vo2Lmin ?? (sMx.vo2Cleared ? null : sMx.vo2Lmin) ?? null);
+      const resolvedMaxVco2 = (pMx.vco2Cleared || primaryIsStrictlyNewer)
+        ? (pMx.vco2Lmin ?? null)
+        : (pMx.vco2Lmin ?? (sMx.vco2Cleared ? null : sMx.vco2Lmin) ?? null);
+      const resolvedMaxVe = primaryIsStrictlyNewer
+        ? (pMx.veLmin ?? null)
+        : (pMx.veLmin ?? sMx.veLmin ?? null);
+      const resolvedMaxRq = (typeof resolvedMaxVo2 === "number" && resolvedMaxVo2 > 0 && typeof resolvedMaxVco2 === "number" && resolvedMaxVco2 > 0)
+        ? +(resolvedMaxVco2 / resolvedMaxVo2).toFixed(3)
+        : (primaryIsStrictlyNewer ? (pMx.rq ?? null) : (pMx.rq ?? sMx.rq ?? null));
 
       const winner = {
         ...secondary,
         ...primary,
-        steps: mergeStepsPreservingMeasurements(primary.steps, secondary.steps),
+        steps: mergeStepsPreservingMeasurements(primary.steps, secondary.steps, { primaryIsNewer: primaryIsStrictlyNewer, isMaxPhase: false, isCycling: isCyc }),
         sessionMetrics: {
           ...(secondary.sessionMetrics || {}),
           ...(primary.sessionMetrics || {}),
-          weightKg: primary.sessionMetrics?.weightKg ?? secondary.sessionMetrics?.weightKg ?? null,
-          heightCm: primary.sessionMetrics?.heightCm ?? secondary.sessionMetrics?.heightCm ?? null,
-          measuredMaxHr: primary.sessionMetrics?.measuredMaxHr ?? secondary.sessionMetrics?.measuredMaxHr ?? null,
-          borgPeak: primary.sessionMetrics?.borgPeak ?? secondary.sessionMetrics?.borgPeak ?? null
+          weightKg: primaryIsStrictlyNewer ? (primary.sessionMetrics?.weightKg ?? null) : (primary.sessionMetrics?.weightKg ?? secondary.sessionMetrics?.weightKg ?? null),
+          heightCm: primaryIsStrictlyNewer ? (primary.sessionMetrics?.heightCm ?? null) : (primary.sessionMetrics?.heightCm ?? secondary.sessionMetrics?.heightCm ?? null),
+          measuredMaxHr: primaryIsStrictlyNewer ? (primary.sessionMetrics?.measuredMaxHr ?? null) : (primary.sessionMetrics?.measuredMaxHr ?? secondary.sessionMetrics?.measuredMaxHr ?? null),
+          borgPeak: primaryIsStrictlyNewer ? (primary.sessionMetrics?.borgPeak ?? null) : (primary.sessionMetrics?.borgPeak ?? secondary.sessionMetrics?.borgPeak ?? null)
         },
         maxData: {
-          ...(secondary.maxData || {}),
-          ...(primary.maxData || {}),
-          lactate: primary.maxData?.lactate ?? secondary.maxData?.lactate ?? null
+          ...sMx,
+          ...pMx,
+          lactate: resolvedMaxLac,
+          intensity: resolvedMaxInt,
+          hr: resolvedMaxHr,
+          vo2Lmin: resolvedMaxVo2,
+          vco2Lmin: resolvedMaxVco2,
+          veLmin: resolvedMaxVe,
+          rq: resolvedMaxRq
         },
-        manualLt1: primary.manualLt1?.enabled ? primary.manualLt1 : (secondary.manualLt1?.enabled ? secondary.manualLt1 : (primary.manualLt1 || secondary.manualLt1)),
-        manualLt2: primary.manualLt2?.enabled ? primary.manualLt2 : (secondary.manualLt2?.enabled ? secondary.manualLt2 : (primary.manualLt2 || secondary.manualLt2)),
-        coachFeedback: String(primary.coachFeedback || "").trim() ? primary.coachFeedback : (secondary.coachFeedback || "")
+        manualLt1: primaryIsStrictlyNewer ? (primary.manualLt1 || { enabled: false }) : (primary.manualLt1?.enabled ? primary.manualLt1 : (secondary.manualLt1?.enabled ? secondary.manualLt1 : (primary.manualLt1 || secondary.manualLt1))),
+        manualLt2: primaryIsStrictlyNewer ? (primary.manualLt2 || { enabled: false }) : (primary.manualLt2?.enabled ? primary.manualLt2 : (secondary.manualLt2?.enabled ? secondary.manualLt2 : (primary.manualLt2 || secondary.manualLt2))),
+        coachFeedback: primaryIsStrictlyNewer ? (primary.coachFeedback ?? "") : (String(primary.coachFeedback || "").trim() ? primary.coachFeedback : (secondary.coachFeedback || ""))
       };
 
       if (winner.maxPhase || bestMpInnocor) {
         const pMp = primary.maxPhase || {};
         const sMp = secondary.maxPhase || {};
+        const resolvedAllOutWatt = (pMp.allOutWattCleared || primaryIsStrictlyNewer)
+          ? (pMp.allOutWatt ?? null)
+          : (pMp.allOutWatt ?? (sMp.allOutWattCleared ? null : sMp.allOutWatt) ?? null);
         winner.maxPhase = {
           ...sMp,
           ...pMp,
-          steps: mergeStepsPreservingMeasurements(pMp.steps, sMp.steps),
+          allOutWatt: resolvedAllOutWatt,
+          srmAllOut: primaryIsStrictlyNewer ? (pMp.srmAllOut ?? null) : (pMp.srmAllOut || sMp.srmAllOut || null),
+          targetAllOutWatt: isCyc ? null : (pMp.targetAllOutWatt ?? null),
+          steps: mergeStepsPreservingMeasurements(pMp.steps, sMp.steps, { primaryIsNewer: primaryIsStrictlyNewer, isMaxPhase: true, isCycling: isCyc }),
           innocor: bestMpInnocor
         };
       }

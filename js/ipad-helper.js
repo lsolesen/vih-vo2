@@ -327,7 +327,7 @@ function buildSkeletonFromTest(test, athlete, labSettings = null) {
       endLactate: numOrNull(test.maxData?.lactate),
       measuredMaxHr: numOrNull(test.sessionMetrics?.measuredMaxHr),
       borgPeak: numOrNull(test.sessionMetrics?.borgPeak),
-      allOutWatt: isCycling ? numOrNull(test.maxPhase?.allOutWatt ?? test.maxData?.intensity) : null
+      allOutWatt: isCycling ? numOrNull(test.maxPhase?.allOutWatt) : null
     },
     peakPowerAttempts: isCycling
       ? [0, 1].map((i) => ({
@@ -565,12 +565,13 @@ function applyRemoteCaptureToHostTest(test, capData, targetAthlete = null) {
     changed = true;
   }
   const aoW = numOrNull(ms.allOutWatt);
+  const ipadIsNewer = (Number(capData.updatedAt) || 0) > (Number(test.updatedAt) || 0);
   if (isCycling && aoW !== null) {
-    if (test.maxPhase && test.maxPhase.allOutWatt !== aoW) {
+    if (test.maxPhase && (!test.maxPhase.allOutWattCleared || ipadIsNewer) && test.maxPhase.allOutWatt !== aoW) {
       test.maxPhase.allOutWatt = aoW;
-      test.maxData.intensity = aoW;
+      test.maxPhase.allOutWattCleared = false;
       changed = true;
-    } else if (!test.maxPhase && test.maxData.intensity !== aoW) {
+    } else if (!test.maxPhase && (!test.maxData?.intensityCleared || ipadIsNewer) && test.maxData.intensity !== aoW) {
       test.maxData.intensity = aoW;
       changed = true;
     }
@@ -1250,10 +1251,12 @@ export async function initIpadHelperMode() {
   let pushTimer = null;
   let isApplyingSnap = false;
 
-  // UI toggles on iPad:
-  // 1) Standalone Clock widget visible (`showClockWidget` — default true, can be toggled away)
-  // 2) Puls column visible (`showHrCol` — default FALSE / closed!)
-  // 3) On Combined Running tests: active phase tab (`activePhaseTab`: "submax" | "max_ramp")
+  // UI toggles & active interval selection on iPad:
+  // - `showUserPanel`: Consent & athlete profile box (closable via ✕, reopened via 👤 Bruger)
+  // - `showProtocolCard`: Protocol info & submax incline box (closable via ✕, reopened via 📋 Protokol)
+  // - `showClockWidget`: Stopwatch widget with Machine Sync (closable via ✕, reopened via ⏱ Ur)
+  // - `showHrCol`: Puls column toggle right on the Interval Table header (default false)
+  // - `activeStepIdxSubmax` / `activeStepIdxRamp`: Currently active interval row (highlighted yellow; selected automatically when tapping Starttid!)
   const uiPrefsKey = `vo2_ipad_uiprefs_${params.sessionId}`;
   let uiPrefs = (() => {
     try {
@@ -1261,33 +1264,28 @@ export async function initIpadHelperMode() {
       return {
         showUserPanel: saved?.showUserPanel !== undefined ? Boolean(saved.showUserPanel) : true,
         unlockEmailEdit: Boolean(saved?.unlockEmailEdit),
+        showProtocolCard: saved?.showProtocolCard !== undefined ? Boolean(saved.showProtocolCard) : true,
         showClockWidget: saved?.showClockWidget !== undefined ? Boolean(saved.showClockWidget) : true,
         showHrCol: saved?.showHrCol !== undefined ? Boolean(saved.showHrCol) : false,
-        activePhaseTab: saved?.activePhaseTab === "max_ramp" ? "max_ramp" : "submax"
+        activePhaseTab: saved?.activePhaseTab === "max_ramp" ? "max_ramp" : "submax",
+        activeStepIdxSubmax: Number.isInteger(saved?.activeStepIdxSubmax) ? saved.activeStepIdxSubmax : 0,
+        activeStepIdxRamp: Number.isInteger(saved?.activeStepIdxRamp) ? saved.activeStepIdxRamp : 0
       };
     } catch {
-      return { showUserPanel: true, unlockEmailEdit: false, showClockWidget: true, showHrCol: false, activePhaseTab: "submax" };
+      return {
+        showUserPanel: true,
+        unlockEmailEdit: false,
+        showProtocolCard: true,
+        showClockWidget: true,
+        showHrCol: false,
+        activePhaseTab: "submax",
+        activeStepIdxSubmax: 0,
+        activeStepIdxRamp: 0
+      };
     }
   })();
   const saveUiPrefs = () => {
     try { sessionStorage.setItem(uiPrefsKey, JSON.stringify(uiPrefs)); } catch {}
-  };
-
-  // Built-in Stopwatch state
-  const timerKey = `vo2_ipad_timer_${params.sessionId}`;
-  let timerState = (() => {
-    try {
-      return JSON.parse(sessionStorage.getItem(timerKey)) || { running: false, startedAtMs: 0, elapsedMs: 0 };
-    } catch {
-      return { running: false, startedAtMs: 0, elapsedMs: 0 };
-    }
-  })();
-  const saveTimer = () => {
-    try { sessionStorage.setItem(timerKey, JSON.stringify(timerState)); } catch {}
-  };
-  const getTimerElapsedSec = () => {
-    const ms = timerState.elapsedMs + (timerState.running ? Date.now() - timerState.startedAtMs : 0);
-    return Math.max(0, Math.floor(ms / 1000));
   };
 
   function getActiveStepsArray() {
@@ -1312,6 +1310,142 @@ export async function initIpadHelperMode() {
     return Number(sessionState?.stepDurationSec) || (sessionState?.modality === "cycling" ? 240 : 180);
   }
 
+  function getActiveStepIdx() {
+    const steps = getActiveStepsArray();
+    const raw = (sessionState?.isCombined && sessionState?.modality !== "cycling" && uiPrefs.activePhaseTab === "max_ramp")
+      ? uiPrefs.activeStepIdxRamp
+      : uiPrefs.activeStepIdxSubmax;
+    if (!steps.length) return -1;
+    return Math.max(0, Math.min(steps.length - 1, Number.isInteger(raw) ? raw : 0));
+  }
+
+  function setActiveStepIdx(idx) {
+    const clean = Math.max(0, Number(idx) || 0);
+    if (sessionState?.isCombined && sessionState?.modality !== "cycling" && uiPrefs.activePhaseTab === "max_ramp") {
+      uiPrefs.activeStepIdxRamp = clean;
+    } else {
+      uiPrefs.activeStepIdxSubmax = clean;
+    }
+    saveUiPrefs();
+  }
+
+  function applyRowHighlightDomInPlace() {
+    const steps = getActiveStepsArray();
+    const curIdx = getActiveStepIdx();
+    const isRamp = isCurrentlyInclineRampMode();
+    const isLocked = sessionState?.status === "locked";
+
+    rootEl.querySelectorAll(".ipad-step-row").forEach((rowEl) => {
+      const rIdx = Number(rowEl.dataset.idx);
+      const st = steps[rIdx];
+      if (!st) return;
+
+      const hasStart = Boolean(String(st.startTime || "").trim());
+      const hasEnd = Boolean(String(st.endTime || "").trim());
+      const hasLac = st.lactate !== null && st.lactate !== undefined && st.lactate !== "";
+
+      // On submax / lactate protocols, a row is completed (green) ONLY once Lactate is entered!
+      // Auto-filling Sluttid does NOT mark the row as completed!
+      const isCompleted = isRamp
+        ? Boolean(rIdx < curIdx && (hasStart || hasEnd))
+        : Boolean(hasLac);
+
+      const isCurrent = !isLocked && rIdx === curIdx && !isCompleted;
+
+      rowEl.classList.toggle("is-current", isCurrent);
+      rowEl.classList.toggle("is-filled", isCompleted);
+
+      const curTag = rowEl.querySelector(".ipad-cur-step-tag");
+      if (curTag) {
+        curTag.classList.toggle("hidden", !isCurrent);
+      }
+    });
+  }
+
+  // ============================================================================
+  // SCREEN WAKE LOCK (Keeps iPad screen awake throughout active testing!)
+  // ============================================================================
+  let wakeLockSentinel = null;
+  let wakeLockActive = false;
+
+  function updateWakeLockBadgeDom() {
+    const el = document.getElementById("ipadWakeLockBadge");
+    if (!el) return;
+    el.classList.toggle("is-on", wakeLockActive);
+    el.title = wakeLockActive
+      ? "Skærmlås forhindret (Wake Lock aktiv — skærmen slukker ikke under testen)"
+      : "Tryk på skærmen for at holde skærmen vågen";
+  }
+
+  async function requestIpadWakeLock() {
+    if (!("wakeLock" in navigator)) return;
+    if (sessionState?.status === "locked" || sessionState?.status === "wiped") return;
+    if (document.visibilityState !== "visible") return;
+    if (wakeLockSentinel && !wakeLockSentinel.released) {
+      wakeLockActive = true;
+      updateWakeLockBadgeDom();
+      return;
+    }
+    try {
+      wakeLockSentinel = await navigator.wakeLock.request("screen");
+      wakeLockActive = true;
+      updateWakeLockBadgeDom();
+      wakeLockSentinel.addEventListener("release", () => {
+        wakeLockActive = false;
+        updateWakeLockBadgeDom();
+      });
+    } catch {
+      wakeLockActive = false;
+      updateWakeLockBadgeDom();
+    }
+  }
+
+  async function releaseIpadWakeLock() {
+    if (wakeLockSentinel) {
+      try { await wakeLockSentinel.release(); } catch {}
+      wakeLockSentinel = null;
+    }
+    wakeLockActive = false;
+    updateWakeLockBadgeDom();
+  }
+
+  requestIpadWakeLock();
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") {
+      requestIpadWakeLock();
+    }
+  });
+  rootEl.addEventListener("pointerdown", () => {
+    if (!wakeLockActive) requestIpadWakeLock();
+  }, { passive: true });
+
+  // ============================================================================
+  // BUILT-IN STOPWATCH WITH FULL MACHINE CLOCK SYNC
+  // ============================================================================
+  const timerKey = `vo2_ipad_timer_${params.sessionId}`;
+  let timerState = (() => {
+    try {
+      return JSON.parse(sessionStorage.getItem(timerKey)) || { running: false, startedAtMs: 0, elapsedMs: 0 };
+    } catch {
+      return { running: false, startedAtMs: 0, elapsedMs: 0 };
+    }
+  })();
+  const saveTimer = () => {
+    try { sessionStorage.setItem(timerKey, JSON.stringify(timerState)); } catch {}
+  };
+  const getTimerElapsedSec = () => {
+    const ms = timerState.elapsedMs + (timerState.running ? Date.now() - timerState.startedAtMs : 0);
+    return Math.max(0, Math.floor(ms / 1000));
+  };
+  const setTimerExactSeconds = (targetSec, forceRun = null) => {
+    const cleanSec = Math.max(0, Math.round(Number(targetSec) || 0));
+    const shouldRun = forceRun !== null ? Boolean(forceRun) : Boolean(timerState.running);
+    timerState.elapsedMs = cleanSec * 1000;
+    timerState.startedAtMs = Date.now();
+    timerState.running = shouldRun;
+    saveTimer();
+  };
+
   let ipadClockIntervalId = null;
   let ipadUnsubscribeSnapshot = null;
 
@@ -1333,283 +1467,10 @@ export async function initIpadHelperMode() {
       clearInterval(ipadClockIntervalId);
       ipadClockIntervalId = null;
     }
+    releaseIpadWakeLock();
   }
 
-  // Compute live step progression state for the Guided Assistant Bar & Stopwatch!
-  function computeLiveGuideProgression(elapsed) {
-    const steps = getActiveStepsArray();
-    const n = steps.length;
-    const isCycling = sessionState?.modality === "cycling";
-    const isRamp = isCurrentlyInclineRampMode();
-    const unit = sessionState?.unit || (isCycling ? "Watt" : "km/t");
-    const durSec = getActiveStepDurationSec();
-    const pauseSec = isRamp ? 0 : (Number(sessionState?.lactateSampleSec) || 0);
-    const incGuess = isRamp ? 0 : (Number(sessionState?.incrementGuess) || (isCycling ? 30 : 1.0));
-
-    const fmtPct = (v) => {
-      const num = Number(v) || 0;
-      return `${num.toFixed(num % 1 === 0 ? 0 : 1)} %`;
-    };
-
-    const fmtCurrentStep = (stObj) => {
-      if (!stObj) return "–";
-      const val = stObj.intensity;
-      const base = val !== null && val !== undefined && val !== "" ? `${val} ${unit}` : `– ${unit}`;
-      if (isRamp) {
-        return `${base} · ${fmtPct(stObj.inclinePct)} hældning`;
-      }
-      return base;
-    };
-
-    // Format NEXT step specifically around Hældningsskift when in Max-Ramp mode!
-    const buildNextStepDisplay = (curSt, nxtSt, nxtIndex) => {
-      if (!nxtSt) {
-        const last = steps[n - 1];
-        if (isRamp) {
-          const curInc = Number(last?.inclinePct) || 0;
-          const nxtInc = +(curInc + 1.0).toFixed(1);
-          return {
-            kicker: "⛰️ EFTER DETTE TRIN (HÆLDNINGSSKIFT)",
-            main: `${fmtPct(nxtInc)} hældning`,
-            sub: `(+1 % · fast ${last?.intensity ?? "–"} ${unit})`,
-            shortTarget: `${fmtPct(nxtInc)} hældning`
-          };
-        }
-        const nxtVal = last?.intensity !== null && last?.intensity !== undefined
-          ? `${+(Number(last.intensity) + incGuess).toFixed(1)} ${unit}`
-          : "Ekstra trin";
-        return {
-          kicker: "EFTER DETTE TRIN",
-          main: nxtVal,
-          sub: "Sidste planlagte trin",
-          shortTarget: nxtVal
-        };
-      }
-
-      if (isRamp) {
-        const curInc = Number(curSt?.inclinePct) || 0;
-        const nxtInc = Number(nxtSt?.inclinePct) || 0;
-        const dInc = +(nxtInc - curInc).toFixed(1);
-        const curSpd = numOrNull(curSt?.intensity);
-        const nxtSpd = numOrNull(nxtSt?.intensity);
-        const spdChanged = curSpd !== null && nxtSpd !== null && Math.abs(nxtSpd - curSpd) >= 0.1;
-
-        const kicker = dInc > 0
-          ? "⛰️ NÆSTE TRIN (SKIFT HÆLDNING OP TIL)"
-          : dInc < 0
-          ? "⛰️ NÆSTE TRIN (SÆNK HÆLDNING TIL)"
-          : "⛰️ NÆSTE TRIN (FAST HÆLDNING)";
-        const main = spdChanged
-          ? `${nxtSpd} ${unit} · ${fmtPct(nxtInc)}`
-          : `${fmtPct(nxtInc)} hældning`;
-        const deltaTxt = dInc > 0 ? `+${dInc % 1 === 0 ? dInc.toFixed(0) : dInc.toFixed(1)}%` : dInc < 0 ? `${dInc}%` : "uændret";
-        const sub = `${nxtSt.name || `Min ${nxtIndex + 1}`} (${deltaTxt}${nxtSpd ? ` · ${nxtSpd} ${unit}` : ""})`;
-        return { kicker, main, sub, shortTarget: `${fmtPct(nxtInc)} hældning` };
-      }
-
-      const main = nxtSt.intensity !== null && nxtSt.intensity !== undefined ? `${nxtSt.intensity} ${unit}` : `– ${unit}`;
-      return {
-        kicker: "NÆSTE TRIN (SÆT OP TIL)",
-        main,
-        sub: nxtSt.name || `Trin ${nxtIndex + 1}`,
-        shortTarget: main
-      };
-    };
-
-    if (n === 0) {
-      return {
-        mode: "empty",
-        curIdx: -1,
-        nextIdx: null,
-        remSec: null,
-        pctDone: 0,
-        isWarn30: false,
-        curKicker: "INGEN TRIN",
-        curMain: "Tilføj et trin for at starte",
-        curTimeBadge: "–",
-        nextKicker: "NÆSTE TRIN",
-        nextMain: isRamp ? "0 % hældning" : `Nyt trin (${unit})`,
-        nextSub: "Klik + Ekstra trin",
-        nextShortTarget: "",
-        actionKey: "add_first",
-        actionKind: "add_and_start",
-        actionTargetIdx: 0,
-        actionBtnClass: "guide-action-btn is-start",
-        actionLabel: "+ Opret & Start Trin 1 Nu"
-      };
-    }
-
-    const clockActive = Boolean(timerState.running || elapsed > 0);
-
-    if (clockActive) {
-      for (let i = 0; i < n; i++) {
-        const st = steps[i];
-        const sSec = parseFlexibleMmSsToSec(st.startTime);
-        let eSec = parseFlexibleMmSsToSec(st.endTime);
-        if (sSec !== null && eSec === null) eSec = sSec + durSec;
-
-        if (sSec !== null && eSec !== null && eSec > sSec && elapsed >= sSec && elapsed < eSec) {
-          const remSec = eSec - elapsed;
-          const span = Math.max(1, eSec - sSec);
-          const pctDone = Math.min(100, Math.max(0, ((elapsed - sSec) / span) * 100));
-          const isWarn30 = timerState.running && remSec <= 30;
-          const nxt = i + 1 < n ? steps[i + 1] : null;
-          const nxtInfo = buildNextStepDisplay(st, nxt, i + 1);
-
-          return {
-            mode: "in_step",
-            curIdx: i,
-            nextIdx: nxt ? i + 1 : null,
-            remSec,
-            pctDone,
-            isWarn30,
-            curKicker: `AKTUELT · ${(st.name || `Trin ${i + 1}`).toUpperCase()}`,
-            curMain: fmtCurrentStep(st),
-            curTimeBadge: isWarn30 ? `⚠️ ${secToMmSs(remSec)} tilbage` : `${secToMmSs(remSec)} tilbage`,
-            nextKicker: nxtInfo.kicker,
-            nextMain: nxtInfo.main,
-            nextSub: nxtInfo.sub,
-            nextShortTarget: nxtInfo.shortTarget,
-            actionKey: nxt && (isCycling || isRamp)
-              ? `next_cont_${i + 1}`
-              : `end_cur_${i}`,
-            actionKind: nxt && (isCycling || isRamp)
-              ? "start_step_now"
-              : "end_step_now",
-            actionTargetIdx: nxt && (isCycling || isRamp) ? i + 1 : i,
-            actionBtnClass: "guide-action-btn is-end",
-            actionLabel: nxt && isRamp
-              ? `⛰️ Skift til ${fmtPct(nxt.inclinePct)} Nu`
-              : nxt && isCycling
-              ? `▶ Skift til ${nxt.name || `Trin ${i + 2}`} Nu`
-              : `⏹ Slut ${st.name || `Trin ${i + 1}`} Nu`
-          };
-        }
-      }
-
-      let lastStartedIdx = -1;
-      let lastEndSec = 0;
-      for (let i = 0; i < n; i++) {
-        const sSec = parseFlexibleMmSsToSec(steps[i].startTime);
-        if (sSec !== null && sSec <= elapsed) {
-          lastStartedIdx = i;
-          lastEndSec = parseFlexibleMmSsToSec(steps[i].endTime) ?? (sSec + durSec);
-        }
-      }
-
-      if (lastStartedIdx >= 0 && elapsed >= lastEndSec) {
-        const finishedStep = steps[lastStartedIdx];
-        const pauseElapsed = elapsed - lastEndSec;
-        const candNextIdx = lastStartedIdx + 1;
-
-        if (candNextIdx < n) {
-          const nxt = steps[candNextIdx];
-          const nxtInfo = buildNextStepDisplay(finishedStep, nxt, candNextIdx);
-          return {
-            mode: "in_pause",
-            curIdx: candNextIdx,
-            prevFinishedIdx: lastStartedIdx,
-            nextIdx: candNextIdx,
-            remSec: 0,
-            pauseElapsed,
-            pctDone: 100,
-            isWarn30: false,
-            curKicker: isRamp
-              ? `⛰️ SKIFT HÆLDNING EFTER ${(finishedStep.name || `Min ${lastStartedIdx + 1}`).toUpperCase()}`
-              : `⏸ PAUSE EFTER ${(finishedStep.name || `Trin ${lastStartedIdx + 1}`).toUpperCase()}`,
-            curMain: `${fmtCurrentStep(finishedStep)} færdig`,
-            curTimeBadge: pauseSec > 0 ? `Pause: ${pauseElapsed}s / ${pauseSec}s` : `Færdig (+${pauseElapsed}s)`,
-            nextKicker: isRamp ? "⚡ SÆT HÆLDNING OP TIL" : "⚡ SÆT OP TIL NÆSTE TRIN",
-            nextMain: nxtInfo.main,
-            nextSub: nxtInfo.sub,
-            nextShortTarget: nxtInfo.shortTarget,
-            actionKey: `start_next_${candNextIdx}`,
-            actionKind: "start_step_now",
-            actionTargetIdx: candNextIdx,
-            actionBtnClass: "guide-action-btn is-start-pulse",
-            actionLabel: `▶ Start ${nxt.name || `Trin ${candNextIdx + 1}`} Nu (${nxtInfo.main})`
-          };
-        } else {
-          const nxtInfo = buildNextStepDisplay(finishedStep, null, n);
-          return {
-            mode: "all_planned_done",
-            curIdx: lastStartedIdx,
-            nextIdx: null,
-            remSec: 0,
-            pauseElapsed,
-            pctDone: 100,
-            isWarn30: false,
-            curKicker: `✓ ${(finishedStep.name || `Trin ${lastStartedIdx + 1}`).toUpperCase()} GENNEMFØRT`,
-            curMain: fmtCurrentStep(finishedStep),
-            curTimeBadge: `+${pauseElapsed}s efter slut`,
-            nextKicker: isRamp ? "FORTSÆTTER RAMPEN (+1% HÆLDNING)?" : "FORTSÆTTER UDØVEREN?",
-            nextMain: nxtInfo.main,
-            nextSub: "Tilføjer & starter nyt trin",
-            nextShortTarget: nxtInfo.shortTarget,
-            actionKey: `add_extra_after_${n}`,
-            actionKind: "add_and_start",
-            actionTargetIdx: n,
-            actionBtnClass: "guide-action-btn is-start",
-            actionLabel: `+ Start ${isRamp ? `Min ${n}–${n + 1}` : `Trin ${n + 1}`} Nu (${nxtInfo.main})`
-          };
-        }
-      }
-    }
-
-    // Before clock starts: pick first unstarted / unfinished step
-    let readyIdx = 0;
-    if (!isCycling && !isRamp) {
-      const firstNoStart = steps.findIndex((s) => !String(s.startTime || "").trim());
-      if (firstNoStart >= 0) readyIdx = firstNoStart;
-      else {
-        const firstNoLac = steps.findIndex((s) => s.lactate === null);
-        readyIdx = firstNoLac >= 0 ? firstNoLac : 0;
-      }
-    } else if (isRamp) {
-      readyIdx = 0;
-    } else {
-      const firstNoLac = steps.findIndex((s) => s.lactate === null);
-      readyIdx = firstNoLac >= 0 ? firstNoLac : 0;
-    }
-
-    const curSt = steps[readyIdx];
-    const nxtSt = readyIdx + 1 < n ? steps[readyIdx + 1] : null;
-    const nxtInfo = buildNextStepDisplay(curSt, nxtSt, readyIdx + 1);
-    const hasCurStart = Boolean(String(curSt?.startTime || "").trim());
-    const startContinuousClock = (isCycling || isRamp) && !timerState.running && elapsed === 0;
-
-    return {
-      mode: "ready",
-      curIdx: readyIdx,
-      nextIdx: nxtSt ? readyIdx + 1 : null,
-      remSec: durSec,
-      pctDone: 0,
-      isWarn30: false,
-      curKicker: `${hasCurStart && !isCycling && !isRamp ? "VALGT" : "KLAR TIL START"} · ${(curSt?.name || `Trin ${readyIdx + 1}`).toUpperCase()}`,
-      curMain: fmtCurrentStep(curSt),
-      curTimeBadge: `Varighed ${secToMmSs(durSec)}`,
-      nextKicker: nxtInfo.kicker,
-      nextMain: nxtInfo.main,
-      nextSub: nxtInfo.sub,
-      nextShortTarget: nxtInfo.shortTarget,
-      actionKey: startContinuousClock
-        ? "start_cont_clock_0"
-        : (!hasCurStart ? `start_ready_${readyIdx}` : `end_ready_${readyIdx}`),
-      actionKind: startContinuousClock
-        ? "start_clock_and_first"
-        : (!hasCurStart ? "start_step_now" : "end_step_now"),
-      actionTargetIdx: readyIdx,
-      actionBtnClass: !hasCurStart || startContinuousClock
-        ? "guide-action-btn is-start"
-        : "guide-action-btn is-end",
-      actionLabel: startContinuousClock
-        ? `▶ Start ${isRamp ? "rampe" : "test"} & ur Nu (${fmtCurrentStep(curSt)})`
-        : (!hasCurStart
-            ? `▶ Start ${curSt?.name || `Trin ${readyIdx + 1}`} Nu (${fmtCurrentStep(curSt)})`
-            : `⏹ Slut ${curSt?.name || `Trin ${readyIdx + 1}`} Nu`)
-    };
-  }
-
+  // Calm, non-intrusive stopwatch + Big-Number Overview Bar anchored strictly to the user-selected yellow interval (`getActiveStepIdx()`)
   function updateLiveClockAndAlertDom() {
     if (!sessionState || sessionState.status === "wiped" || sessionState.status === "locked") return;
     const elapsed = getTimerElapsedSec();
@@ -1619,62 +1480,104 @@ export async function initIpadHelperMode() {
     if (disp) disp.textContent = mmss;
 
     const miniClock = document.getElementById("ipadTopbarMiniClock");
-    if (miniClock) miniClock.textContent = timerState.running ? mmss : "Ur";
+    if (miniClock) miniClock.textContent = (timerState.running || elapsed > 0) ? mmss : "Ur";
 
-    const prog = computeLiveGuideProgression(elapsed);
+    const steps = getActiveStepsArray();
+    const curIdx = getActiveStepIdx();
+    const curStep = curIdx >= 0 && curIdx < steps.length ? steps[curIdx] : null;
+    const nxtStep = curIdx >= 0 && curIdx + 1 < steps.length ? steps[curIdx + 1] : null;
+    const isCycling = sessionState.modality === "cycling";
     const isRamp = isCurrentlyInclineRampMode();
+    const unit = sessionState.unit || (isCycling ? "Watt" : "km/t");
+    const durSec = getActiveStepDurationSec();
 
+    const fmtPct = (v) => {
+      const num = Number(v) || 0;
+      return `${num.toFixed(num % 1 === 0 ? 0 : 1)} %`;
+    };
+    const fmtStepMain = (stObj) => {
+      if (!stObj) return "–";
+      const val = stObj.intensity;
+      const base = val !== null && val !== undefined && val !== "" ? `${val} ${unit}` : `– ${unit}`;
+      return isRamp ? `${base} · ${fmtPct(stObj.inclinePct)}` : base;
+    };
+
+    const sSec = curStep ? parseFlexibleMmSsToSec(curStep.startTime) : null;
+    const eSec = curStep ? parseFlexibleMmSsToSec(curStep.endTime) : null;
+    const stepLbl = esc(curStep?.name || `Interval ${curIdx + 1}`);
+    const loadTxt = curStep?.intensity !== null && curStep?.intensity !== undefined && curStep?.intensity !== ""
+      ? `${esc(curStep.intensity)} ${esc(unit)}${isRamp ? ` · ${Number(curStep.inclinePct) || 0}%` : ""}`
+      : "";
+
+    const isInTimedWindow = Boolean(timerState.running && sSec !== null && eSec !== null && eSec > sSec && elapsed >= sSec && elapsed < eSec);
+    const remSec = isInTimedWindow ? (eSec - elapsed) : null;
+    const isWarn30 = Boolean(isInTimedWindow && remSec <= 30);
+    const isJustFinished = Boolean(timerState.running && sSec !== null && eSec !== null && elapsed >= eSec);
+    const pauseElapsed = isJustFinished ? (elapsed - eSec) : 0;
+
+    // 1) Update Stopwatch Card if visible
     const widget = document.getElementById("ipadStandaloneClockCard");
     const alertBox = document.getElementById("ipadClockCountdownStatus");
     if (widget && alertBox) {
-      if (!timerState.running) {
+      if (!timerState.running && elapsed === 0) {
         widget.classList.remove("is-warning-30s", "is-alert-due");
-        const idleHtml = `<span class="ipad-clock-idle-hint">Start uret samtidig med testen (eller tryk <strong>Start Nu</strong> i guiden herunder)</span>`;
+        const idleHtml = `<span class="ipad-clock-idle-hint">Start uret med maskinen — eller brug <strong>🔄 Synk med maskine</strong> når det passer</span>`;
         if (alertBox._lastHtml !== idleHtml) { alertBox.innerHTML = idleHtml; alertBox._lastHtml = idleHtml; }
-      } else if (prog.mode === "in_step") {
-        const steps = getActiveStepsArray();
-        const stepLabel = esc(steps[prog.curIdx]?.name || `Trin ${prog.curIdx + 1}`);
-        if (prog.isWarn30) {
+      } else if (isInTimedWindow) {
+        if (isWarn30) {
           widget.classList.add("is-warning-30s");
           widget.classList.remove("is-alert-due");
-          const actionHint = isRamp
-            ? `Gør klar til hældningsskift → <strong>${esc(prog.nextShortTarget || "næste %")}</strong>!`
-            : "Gør klar til laktatprøve / test!";
-          const wHtml = `<span class="ipad-clock-warn-pill">⚠️ <strong>${prog.remSec}s tilbage</strong> af ${stepLabel} — ${actionHint}</span>`;
+          const wHtml = `<span class="ipad-clock-warn-pill">⚠️ <strong>${remSec}s tilbage</strong> af ${stepLbl}${loadTxt ? ` (${loadTxt})` : ""}</span>`;
           if (alertBox._lastHtml !== wHtml) { alertBox.innerHTML = wHtml; alertBox._lastHtml = wHtml; }
         } else {
           widget.classList.remove("is-warning-30s", "is-alert-due");
-          const aHtml = `<span class="ipad-clock-active-pill">▶ Aktivt: <strong>${stepLabel}</strong> · Resttid: <strong>${secToMmSs(prog.remSec)}</strong></span>`;
+          const aHtml = `<span class="ipad-clock-active-pill">▶ Aktuelt: <strong>${stepLbl}</strong>${loadTxt ? ` (${loadTxt})` : ""} · Resttid: <strong>${secToMmSs(remSec)}</strong></span>`;
           if (alertBox._lastHtml !== aHtml) { alertBox.innerHTML = aHtml; alertBox._lastHtml = aHtml; }
         }
-      } else if (prog.mode === "in_pause" && prog.pauseElapsed <= 12) {
+      } else if (isJustFinished && pauseElapsed <= 12) {
         widget.classList.remove("is-warning-30s");
         widget.classList.add("is-alert-due");
-        const steps = getActiveStepsArray();
-        const prevLbl = esc(steps[prog.prevFinishedIdx]?.name || "Interval");
-        const dHtml = `<span class="ipad-clock-due-pill">🔔 <strong>${prevLbl} udløbet!</strong> ${isRamp ? `Skift hældning til ${esc(prog.nextShortTarget)}` : "Tag laktat & sæt båndet op"}</span>`;
+        const dHtml = `<span class="ipad-clock-due-pill">🔔 <strong>${stepLbl}</strong> sluttid (${esc(curStep.endTime)}) nået — vælg Starttid på næste trin, når det starter</span>`;
         if (alertBox._lastHtml !== dHtml) { alertBox.innerHTML = dHtml; alertBox._lastHtml = dHtml; }
       } else {
         widget.classList.remove("is-warning-30s", "is-alert-due");
-        const rHtml = `<span class="ipad-clock-idle-hint">Ur kører (${mmss})</span>`;
+        const stateTxt = timerState.running ? "Ur kører" : "Ur sat på pause";
+        const rHtml = `<span class="ipad-clock-idle-hint">${curStep ? `▶ Aktuelt valg: <strong>${stepLbl}</strong>${loadTxt ? ` (${loadTxt})` : ""} · ` : ""}${stateTxt}</span>`;
         if (alertBox._lastHtml !== rHtml) { alertBox.innerHTML = rHtml; alertBox._lastHtml = rHtml; }
       }
     }
 
+    // 2) Update Big-Number Live Overview Bar (`#ipadLiveGuideBar`) right above the table!
     const guideBar = document.getElementById("ipadLiveGuideBar");
     if (guideBar) {
-      guideBar.classList.toggle("is-warn-30s", Boolean(prog.isWarn30));
-      guideBar.classList.toggle("is-pause-ready", prog.mode === "in_pause");
+      guideBar.classList.toggle("is-warn-30s", isWarn30);
+      guideBar.classList.toggle("is-pause-ready", isJustFinished);
 
       const curSlot = document.getElementById("ipadGuideCurrentSlot");
       if (curSlot) {
+        let pctDone = 0;
+        let timePillTxt = `Varighed ${secToMmSs(durSec)}`;
+        if (isInTimedWindow) {
+          pctDone = Math.min(100, Math.max(0, ((elapsed - sSec) / Math.max(1, eSec - sSec)) * 100));
+          timePillTxt = isWarn30 ? `⚠️ ${secToMmSs(remSec)} tilbage` : `${secToMmSs(remSec)} tilbage`;
+        } else if (isJustFinished) {
+          pctDone = 100;
+          timePillTxt = `Slut (${curStep.endTime} · +${pauseElapsed}s)`;
+        } else if (curStep?.startTime && curStep?.endTime) {
+          timePillTxt = `${curStep.startTime} → ${curStep.endTime}`;
+        }
+
+        const curKickerTxt = curStep
+          ? `AKTUELT · ${(curStep.name || `Trin ${curIdx + 1}`).toUpperCase()}`
+          : "INGEN TRIN";
+
         const curHtml = `
-          <div class="guide-kicker">${esc(prog.curKicker)}</div>
+          <div class="guide-kicker">${esc(curKickerTxt)}</div>
           <div class="guide-cur-row">
-            <span class="guide-big-val">${esc(prog.curMain)}</span>
-            <span class="guide-rem-pill ${prog.isWarn30 ? "is-warn" : prog.mode === "in_pause" ? "is-pause" : ""}">${esc(prog.curTimeBadge)}</span>
+            <span class="guide-big-val">${esc(fmtStepMain(curStep))}</span>
+            <span class="guide-rem-pill ${isWarn30 ? "is-warn" : isJustFinished ? "is-pause" : ""}">${esc(timePillTxt)}</span>
           </div>
-          <div class="guide-prog-track"><div class="guide-prog-fill ${prog.isWarn30 ? "is-warn" : ""}" style="width:${prog.pctDone.toFixed(1)}%;"></div></div>
+          <div class="guide-prog-track"><div class="guide-prog-fill ${isWarn30 ? "is-warn" : ""}" style="width:${pctDone.toFixed(1)}%;"></div></div>
         `;
         if (curSlot._lastHtml !== curHtml) {
           curSlot.innerHTML = curHtml;
@@ -1684,11 +1587,43 @@ export async function initIpadHelperMode() {
 
       const nextSlot = document.getElementById("ipadGuideNextSlot");
       if (nextSlot) {
+        let nextKicker = "NÆSTE TRIN (SÆT OP TIL)";
+        let nextMain = "–";
+        let nextSub = "";
+
+        if (nxtStep) {
+          if (isRamp) {
+            const curInc = Number(curStep?.inclinePct) || 0;
+            const nxtInc = Number(nxtStep?.inclinePct) || 0;
+            const dInc = +(nxtInc - curInc).toFixed(1);
+            nextKicker = dInc > 0 ? "⛰️ NÆSTE TRIN (HÆLDNING OP TIL)" : "⛰️ NÆSTE TRIN (HÆLDNING)";
+            nextMain = `${fmtPct(nxtInc)} hældning`;
+            nextSub = `${nxtStep.name || `Min ${curIdx + 2}`}${nxtStep.intensity ? ` · ${nxtStep.intensity} ${unit}` : ""}`;
+          } else {
+            nextMain = nxtStep.intensity !== null && nxtStep.intensity !== undefined && nxtStep.intensity !== ""
+              ? `${nxtStep.intensity} ${unit}`
+              : `– ${unit}`;
+            nextSub = nxtStep.name || `Interval ${curIdx + 2}`;
+          }
+        } else if (curStep) {
+          const incGuess = isRamp ? 0 : (Number(sessionState.incrementGuess) || (isCycling ? 30 : 1.0));
+          nextKicker = "EFTER DETTE TRIN";
+          if (isRamp) {
+            nextMain = `${fmtPct((Number(curStep.inclinePct) || 0) + 1)} hældning`;
+            nextSub = "Sidste planlagte minut (+ Ekstra ved fortsat løb)";
+          } else {
+            nextMain = curStep.intensity !== null && curStep.intensity !== undefined && curStep.intensity !== ""
+              ? `${+(Number(curStep.intensity) + incGuess).toFixed(1)} ${unit}`
+              : "Sidste planlagte trin";
+            nextSub = "Sidste planlagte trin";
+          }
+        }
+
         const nextHtml = `
-          <div class="guide-kicker ${prog.mode === "in_pause" || isRamp ? "is-highlight" : ""}">${esc(prog.nextKicker)}</div>
+          <div class="guide-kicker ${isJustFinished || isRamp ? "is-highlight" : ""}">${esc(nextKicker)}</div>
           <div class="guide-next-row">
-            <span class="guide-next-val">${esc(prog.nextMain)}</span>
-            <span class="guide-next-sub">${esc(prog.nextSub)}</span>
+            <span class="guide-next-val">${esc(nextMain)}</span>
+            <span class="guide-next-sub">${esc(nextSub)}</span>
           </div>
         `;
         if (nextSlot._lastHtml !== nextHtml) {
@@ -1699,119 +1634,180 @@ export async function initIpadHelperMode() {
 
       if (isRamp) {
         const rampIncInp = document.getElementById("ipadGuideRampInclineInp");
-        const activeSteps = getActiveStepsArray();
-        const refIdx = prog.curIdx >= 0 && prog.curIdx < activeSteps.length ? prog.curIdx : 0;
-        if (rampIncInp && document.activeElement !== rampIncInp && activeSteps[refIdx]) {
-          rampIncInp.dataset.targetIdx = String(refIdx);
-          const v = String(activeSteps[refIdx].inclinePct ?? 0);
+        if (rampIncInp && document.activeElement !== rampIncInp && curStep) {
+          rampIncInp.dataset.targetIdx = String(curIdx);
+          const v = String(curStep.inclinePct ?? 0);
           if (rampIncInp.value !== v) rampIncInp.value = v;
         }
       }
-
-      const actSlot = document.getElementById("ipadGuideActionSlot");
-      if (actSlot && sessionState.status !== "locked") {
-        const fullKey = `${prog.actionKey}|${prog.actionLabel}`;
-        if (actSlot.dataset.actionKey !== fullKey) {
-          actSlot.dataset.actionKey = fullKey;
-          actSlot.innerHTML = `
-            <button
-              type="button"
-              id="ipadGuidePrimaryActionBtn"
-              class="${prog.actionBtnClass}"
-              data-akind="${prog.actionKind}"
-              data-aidx="${prog.actionTargetIdx}"
-            >${esc(prog.actionLabel)}</button>
-          `;
-          actSlot.querySelector("#ipadGuidePrimaryActionBtn")?.addEventListener("click", (ev) => {
-            const btn = ev.currentTarget;
-            handleGuidePrimaryAction(btn.dataset.akind, Number(btn.dataset.aidx));
-          });
-        }
-      }
-    }
-  }
-
-  function handleGuidePrimaryAction(actionKind, targetIdx) {
-    if (!sessionState || sessionState.status === "locked") return;
-    const steps = getActiveStepsArray();
-    const isRamp = isCurrentlyInclineRampMode();
-
-    if ((actionKind === "start_step_now" || actionKind === "start_clock_and_first" || actionKind === "add_and_start") && !timerState.running && timerState.elapsedMs === 0) {
-      timerState.startedAtMs = Date.now();
-      timerState.running = true;
-      saveTimer();
-    }
-
-    const nowMmSs = secToMmSs(getTimerElapsedSec()) || "00:00";
-
-    if (actionKind === "start_clock_and_first") {
-      if (steps[0]) {
-        // On continuous Cycling or Running Max-Ramp starting at 00:00, shift whole continuous schedule cleanly from nowMmSs
-        steps[0].endTime = "";
-        applyStartTimeSmart(0, nowMmSs);
-      }
-      queuePushToCloud();
-      renderIpadScreen();
-      return;
-    }
-
-    if (actionKind === "start_step_now") {
-      if (steps[targetIdx]) {
-        if (targetIdx > 0 && steps[targetIdx - 1]) {
-          if (!String(steps[targetIdx - 1].endTime || "").trim() || isRamp || sessionState.modality === "cycling") {
-            steps[targetIdx - 1].endTime = nowMmSs;
-          }
-        }
-        if (isRamp || sessionState.modality === "cycling") {
-          steps[targetIdx].endTime = ""; // allow continuous cascade from exact switch timestamp!
-        }
-        applyStartTimeSmart(targetIdx, nowMmSs);
-        queuePushToCloud();
-        renderIpadScreen();
-      }
-      return;
-    }
-
-    if (actionKind === "end_step_now") {
-      if (steps[targetIdx]) {
-        steps[targetIdx].endTime = nowMmSs;
-        steps[targetIdx].timeEnteredByUser = true;
-        steps[targetIdx].manualTouched = true;
-        queuePushToCloud();
-        renderIpadScreen();
-      }
-      return;
-    }
-
-    if (actionKind === "add_and_start") {
-      const nextNum = steps.length + 1;
-      const last = steps[steps.length - 1];
-      const inc = isRamp ? 0 : (Number(sessionState.incrementGuess) || (sessionState.modality === "cycling" ? 30 : 1.0));
-      const nextInt = last?.intensity !== null && last?.intensity !== undefined
-        ? +(Number(last.intensity) + inc).toFixed(1)
-        : (sessionState.modality === "cycling" ? 150 : 10);
-      const nextIncline = isRamp
-        ? Math.max(0, +((Number(last?.inclinePct) || 0) + 1.0).toFixed(1))
-        : (Number(sessionState.fixedInclinePct) || 0);
-      const durSec = getActiveStepDurationSec();
-      const nowSec = parseFlexibleMmSsToSec(nowMmSs) || 0;
-
-      steps.push({
-        id: `${isRamp ? "ms" : "s"}_ipad_${Date.now()}_${nextNum}`,
-        name: isRamp ? `Min ${nextNum - 1}–${nextNum}` : `Interval ${nextNum}`,
-        intensity: nextInt,
-        inclinePct: sessionState.modality !== "cycling" ? nextIncline : null,
-        startTime: secToMmSs(nowSec),
-        endTime: secToMmSs(nowSec + durSec),
-        lactate: null,
-        hr: null
-      });
-      queuePushToCloud();
-      renderIpadScreen();
     }
   }
 
   ipadClockIntervalId = setInterval(updateLiveClockAndAlertDom, 250);
+
+  // ============================================================================
+  // MACHINE CLOCK SYNC MODAL ("🔄 Synk med maskine")
+  // ============================================================================
+  function openMachineClockSyncModal() {
+    if (sessionState?.status === "locked") return;
+
+    const curElapsed = getTimerElapsedSec();
+    // Default target: round up to next clean 10-second Innocor tick so user can watch Innocor hit that tick and tap "Synk & Kør Nu"!
+    const next10Sec = Math.ceil((curElapsed + 5) / 10) * 10;
+    let selMin = Math.min(59, Math.max(0, Math.floor(next10Sec / 60)));
+    let selSec = Math.min(59, Math.max(0, next10Sec % 60));
+    let minBankOffset = selMin >= 24 ? 24 : 0;
+
+    let syncModal = document.getElementById("ipadMachineSyncModal");
+    if (!syncModal) {
+      syncModal = document.createElement("div");
+      syncModal.id = "ipadMachineSyncModal";
+      syncModal.className = "modal-backdrop ipad-allowed-modal hidden";
+      document.body.appendChild(syncModal);
+    }
+
+    const applySyncAndClose = (targetSec, forceRun) => {
+      setTimerExactSeconds(targetSec, forceRun);
+      syncModal.classList.add("hidden");
+      renderIpadScreen();
+    };
+
+    const renderSyncDom = () => {
+      const targetSec = selMin * 60 + selSec;
+      const previewStr = secToMmSs(targetSec);
+      const mins = Array.from({ length: 24 }, (_, i) => minBankOffset + i);
+      const secs = [0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55];
+
+      const liveNow = getTimerElapsedSec();
+      const up10 = Math.ceil((liveNow + 4) / 10) * 10;
+      const up20 = up10 + 10;
+      const quickSecs = Array.from(new Set([up10, up20, 30, 60, 90, 120, 180, 240, 300])).filter((s) => s >= 0 && s <= 3540).slice(0, 7);
+
+      syncModal.innerHTML = `
+        <div class="modal-card ipad-tp-card" role="dialog" aria-modal="true">
+          <div class="ipad-tp-header">
+            <div>
+              <span class="ipad-tp-sub">SYNKRONISÉR STOPUR MED MASKINE</span>
+              <h3 class="ipad-tp-title">Vælg tidspunkt på Innocor / løbebånd</h3>
+            </div>
+            <div class="ipad-tp-preview">${previewStr}</div>
+            <div class="btn-group">
+              <button type="button" id="msManualTypeBtn" class="btn btn-ghost btn-xs" title="Indtast med tastatur">⌨️ Tast</button>
+              <button type="button" id="msCloseX" class="btn btn-ghost btn-xs">✕</button>
+            </div>
+          </div>
+
+          <div class="ipad-tp-body">
+            <div class="help-text mb-8" style="font-size:12px;">
+              💡 Vælg et kommende tidspunkt på maskinen (f.eks. <strong>${secToMmSs(up10)}</strong>) og tryk <strong>▶ Synk &amp; Kør Nu</strong> i dét sekund maskinen rammer tiden.
+            </div>
+
+            <div class="ipad-tp-presets">
+              ${quickSecs.map((qs) => `
+                <button type="button" class="ipad-tp-preset-btn ${qs === targetSec ? "is-accent" : ""}" data-qsec="${qs}">${secToMmSs(qs)}</button>
+              `).join("")}
+            </div>
+
+            <div class="ipad-tp-section-head">
+              <span>Minutter</span>
+              <button type="button" id="msToggleMinBankBtn" class="btn btn-ghost btn-xs" style="padding:1px 7px;font-size:11px;">
+                ${minBankOffset === 0 ? "Vis 24–47 min →" : "← Vis 00–23 min"}
+              </button>
+            </div>
+            <div class="ipad-tp-min-grid">
+              ${mins.map((m) => `
+                <button type="button" class="ipad-tp-num-btn ${m === selMin ? "active" : ""}" data-min="${m}">${String(m).padStart(2, "0")}</button>
+              `).join("")}
+            </div>
+
+            <div class="ipad-tp-section-head" style="margin-top:10px;">
+              <span>Sekunder</span>
+              <div style="display:flex;gap:4px;">
+                <button type="button" id="msSecMinus1" class="btn btn-ghost btn-xs" style="padding:1px 8px;">-1s</button>
+                <button type="button" id="msSecPlus1" class="btn btn-ghost btn-xs" style="padding:1px 8px;">+1s</button>
+              </div>
+            </div>
+            <div class="ipad-tp-sec-grid">
+              ${secs.map((s) => `
+                <button type="button" class="ipad-tp-num-btn ${s === selSec ? "active" : ""}" data-sec="${s}">:${String(s).padStart(2, "0")}</button>
+              `).join("")}
+            </div>
+          </div>
+
+          <div class="ipad-tp-footer" style="flex-wrap:wrap;gap:8px;">
+            <button type="button" id="msCancelBtn" class="btn btn-ghost btn-sm">Annullér</button>
+            <div class="btn-group">
+              <button type="button" id="msSetKeepStateBtn" class="btn btn-secondary btn-sm">✓ Sæt ${previewStr}</button>
+              <button type="button" id="msSyncAndRunNowBtn" class="btn btn-accent btn-sm" style="padding:7px 15px;font-weight:800;">▶ Synk til ${previewStr} &amp; Kør Nu</button>
+            </div>
+          </div>
+        </div>`;
+
+      syncModal.querySelector("#msCloseX")?.addEventListener("click", () => syncModal.classList.add("hidden"));
+      syncModal.querySelector("#msCancelBtn")?.addEventListener("click", () => syncModal.classList.add("hidden"));
+      syncModal.querySelector("#msSetKeepStateBtn")?.addEventListener("click", () => applySyncAndClose(targetSec, null));
+      syncModal.querySelector("#msSyncAndRunNowBtn")?.addEventListener("click", () => applySyncAndClose(targetSec, true));
+
+      syncModal.querySelectorAll("[data-qsec]").forEach((b) => {
+        b.addEventListener("click", () => {
+          const qs = Number(b.dataset.qsec);
+          selMin = Math.floor(qs / 60);
+          selSec = qs % 60;
+          minBankOffset = selMin >= 24 ? 24 : 0;
+          renderSyncDom();
+        });
+      });
+
+      syncModal.querySelector("#msToggleMinBankBtn")?.addEventListener("click", () => {
+        minBankOffset = minBankOffset === 0 ? 24 : 0;
+        renderSyncDom();
+      });
+
+      syncModal.querySelectorAll("[data-min]").forEach((b) => {
+        b.addEventListener("click", () => {
+          selMin = Number(b.dataset.min);
+          renderSyncDom();
+        });
+      });
+
+      syncModal.querySelectorAll("[data-sec]").forEach((b) => {
+        b.addEventListener("click", () => {
+          selSec = Number(b.dataset.sec);
+          renderSyncDom();
+        });
+      });
+
+      syncModal.querySelector("#msSecMinus1")?.addEventListener("click", () => {
+        const tot = Math.max(0, selMin * 60 + selSec - 1);
+        selMin = Math.floor(tot / 60);
+        selSec = tot % 60;
+        renderSyncDom();
+      });
+      syncModal.querySelector("#msSecPlus1")?.addEventListener("click", () => {
+        const tot = selMin * 60 + selSec + 1;
+        selMin = Math.floor(tot / 60);
+        selSec = tot % 60;
+        renderSyncDom();
+      });
+
+      syncModal.querySelector("#msManualTypeBtn")?.addEventListener("click", () => {
+        const typed = prompt("Indtast maskinens tid (mm:ss):", previewStr);
+        if (typed !== null && typed.trim()) {
+          const p = parseFlexibleMmSsToSec(typed.trim());
+          if (p !== null) {
+            applySyncAndClose(p, true);
+          }
+        }
+      });
+    };
+
+    syncModal.onclick = (e) => {
+      if (e.target === syncModal) syncModal.classList.add("hidden");
+    };
+
+    renderSyncDom();
+    syncModal.classList.remove("hidden");
+  }
 
   // Load cached backup first if offline
   const existingBackups = loadIpadLocalBackups();
@@ -1901,17 +1897,23 @@ export async function initIpadHelperMode() {
     badge.innerHTML = info.icon;
   }
 
-  // Non-overwriting StartTime -> EndTime helper!
-  // ONLY auto-fills EndTime (`StartTime + stepDuration`) when EndTime is currently EMPTY!
+  // Smart StartTime -> EndTime helper!
+  // Auto-calculates Sluttid = Starttid + stepDuration whenever Sluttid wasn't manually locked (`!st.manualTouched`),
+  // AND selects `stepIdx` as the current active interval (yellow highlight)!
   function applyStartTimeSmart(stepIdx, rawStartVal) {
     const arr = getActiveStepsArray();
     const st = arr[stepIdx];
     if (!st) return;
 
+    setActiveStepIdx(stepIdx);
+
     const cleanRaw = String(rawStartVal ?? "").trim();
     if (!cleanRaw) {
       st.startTime = "";
       st.startCleared = true;
+      if (!st.manualTouched) {
+        st.endTime = "";
+      }
       return;
     }
 
@@ -1924,10 +1926,9 @@ export async function initIpadHelperMode() {
     }
 
     st.startTime = secToMmSs(parsedSec);
-    const currentEnd = String(st.endTime || "").trim();
 
-    // ONLY auto-fill Sluttid when Sluttid is EMPTY — never overwrite an already-entered Sluttid!
-    if (!currentEnd) {
+    // Auto-fill / shift Sluttid (`Starttid + varighed`) unless user explicitly manually edited Sluttid!
+    if (!st.manualTouched || !String(st.endTime || "").trim()) {
       st.endTime = secToMmSs(parsedSec + durSec);
     }
 
@@ -1954,6 +1955,13 @@ export async function initIpadHelperMode() {
     if (!st || sessionState?.status === "locked") return;
 
     const isStart = field === "startTime";
+    if (isStart) {
+      // Tapping Starttid immediately selects this interval as the current active interval!
+      setActiveStepIdx(stepIdx);
+      applyRowHighlightDomInPlace();
+      updateLiveClockAndAlertDom();
+    }
+
     const durSec = getActiveStepDurationSec();
     const durMinTxt = (durSec / 60).toFixed(durSec % 60 === 0 ? 0 : 1);
     const pauseSec = isCurrentlyInclineRampMode() ? 0 : (Number(sessionState.lactateSampleSec) || 0);
@@ -1961,7 +1969,6 @@ export async function initIpadHelperMode() {
     const currentRaw = String(st[field] || "").trim();
     const currentSec = parseFlexibleMmSsToSec(currentRaw);
 
-    // Smart baseline minute/second when opening picker on an empty field
     let defaultBaseSec = 0;
     if (currentSec !== null) {
       defaultBaseSec = currentSec;
@@ -1977,7 +1984,7 @@ export async function initIpadHelperMode() {
 
     let selMin = Math.min(59, Math.max(0, Math.floor(defaultBaseSec / 60)));
     let selSec = Math.min(59, Math.max(0, defaultBaseSec % 60));
-    let minBankOffset = selMin >= 24 ? 24 : 0; // 0..23 or 24..47
+    let minBankOffset = selMin >= 24 ? 24 : 0;
 
     let pickerModal = document.getElementById("ipadTimePickerModal");
     if (!pickerModal) {
@@ -1989,9 +1996,13 @@ export async function initIpadHelperMode() {
 
     const commitChosenSec = (secOrEmpty) => {
       if (secOrEmpty === null) {
-        st[field] = "";
-        if (isStart) st.startCleared = true;
-        else { st.endCleared = true; st.manualTouched = false; }
+        if (isStart) {
+          applyStartTimeSmart(stepIdx, "");
+        } else {
+          st.endTime = "";
+          st.endCleared = true;
+          st.manualTouched = false;
+        }
       } else {
         const formatted = secToMmSs(Math.max(0, secOrEmpty));
         if (isStart) {
@@ -2009,22 +2020,23 @@ export async function initIpadHelperMode() {
 
     const buildPresets = () => {
       const presets = [];
+      const clockIsActive = Boolean(timerState.running || timerState.elapsedMs > 0);
       if (isStart) {
-        if (!currentRaw) {
+        if (clockIsActive) {
           const nowS = getTimerElapsedSec();
           presets.push({ label: `⏱ Ur nu (${secToMmSs(nowS)})`, sec: nowS, accent: true });
         }
         if (stepIdx === 0) {
-          presets.push({ label: "00:00", sec: 0 });
+          presets.push({ label: "00:00", sec: 0, accent: !clockIsActive });
           presets.push({ label: "00:30", sec: 30 });
           presets.push({ label: "01:00", sec: 60 });
         } else {
           const prevEnd = parseFlexibleMmSsToSec(arr[stepIdx - 1]?.endTime);
           if (prevEnd !== null) {
             if (pauseSec > 0) {
-              presets.push({ label: `+${pauseSec}s pause → ${secToMmSs(prevEnd + pauseSec)}`, sec: prevEnd + pauseSec, accent: true });
+              presets.push({ label: `+${pauseSec}s pause → ${secToMmSs(prevEnd + pauseSec)}`, sec: prevEnd + pauseSec, accent: !clockIsActive });
             } else {
-              presets.push({ label: `Direkte → ${secToMmSs(prevEnd)}`, sec: prevEnd, accent: true });
+              presets.push({ label: `Direkte → ${secToMmSs(prevEnd)}`, sec: prevEnd, accent: !clockIsActive });
             }
             presets.push({ label: `+45s → ${secToMmSs(prevEnd + 45)}`, sec: prevEnd + 45 });
             presets.push({ label: `+60s → ${secToMmSs(prevEnd + 60)}`, sec: prevEnd + 60 });
@@ -2035,9 +2047,9 @@ export async function initIpadHelperMode() {
         if (ownStart !== null) {
           presets.push({ label: `+${durMinTxt}m → ${secToMmSs(ownStart + durSec)}`, sec: ownStart + durSec, accent: true });
         }
-        const nowS = getTimerElapsedSec();
-        if (timerState.running || timerState.elapsedMs > 0) {
-          presets.push({ label: `⏱ Ur nu (${secToMmSs(nowS)})`, sec: nowS });
+        if (clockIsActive) {
+          const nowS = getTimerElapsedSec();
+          presets.push({ label: `⏹ Afbryd ved ur nu (${secToMmSs(nowS)})`, sec: nowS });
         }
         if (currentSec !== null) {
           presets.push({ label: `-15s (${secToMmSs(Math.max(0, currentSec - 15))})`, sec: Math.max(0, currentSec - 15) });
@@ -2057,8 +2069,8 @@ export async function initIpadHelperMode() {
         <div class="modal-card ipad-tp-card" role="dialog" aria-modal="true">
           <div class="ipad-tp-header">
             <div>
-              <span class="ipad-tp-sub">${esc(st.name || `Trin ${stepIdx + 1}`)}</span>
-              <h3 class="ipad-tp-title">${isStart ? "Vælg Starttid" : "Vælg Sluttid"}</h3>
+              <span class="ipad-tp-sub">${esc(st.name || `Trin ${stepIdx + 1}`)}${isStart ? " · AKTUELT TRIN" : ""}</span>
+              <h3 class="ipad-tp-title">${isStart ? "Vælg Starttid (sætter sluttid automatisk)" : "Vælg / ret Sluttid"}</h3>
             </div>
             <div class="ipad-tp-preview">${previewStr}</div>
             <div class="btn-group">
@@ -2070,7 +2082,7 @@ export async function initIpadHelperMode() {
           <div class="ipad-tp-body">
             ${presets.length ? `
               <div class="ipad-tp-presets">
-                ${presets.map((p, i) => `
+                ${presets.map((p) => `
                   <button type="button" class="ipad-tp-preset-btn ${p.accent ? "is-accent" : ""}" data-psec="${p.sec}">${esc(p.label)}</button>
                 `).join("")}
               </div>
@@ -2132,7 +2144,6 @@ export async function initIpadHelperMode() {
         });
       });
 
-      // Tapping a 5-second button selects it immediately; double-quick workflow!
       pickerModal.querySelectorAll("[data-sec]").forEach((b) => {
         b.addEventListener("click", () => {
           selSec = Number(b.dataset.sec);
@@ -2193,11 +2204,13 @@ export async function initIpadHelperMode() {
     return sessionState.athleteInfo;
   }
 
+  // ============================================================================
+  // 1) USER CONSENT & PROFILE CARD — Fixed, non-shifting layout + ✕ corner close!
+  // ============================================================================
   function renderUserConsentAndProfileHtml(isLocked) {
+    if (!uiPrefs.showUserPanel) return "";
     const ai = ensureSessionAthleteInfo();
     const consented = Boolean(ai.consentAccepted);
-    // Always force panel visible if consent has NOT been accepted yet!
-    if (consented && !uiPrefs.showUserPanel) return "";
 
     const cats = Array.isArray(sessionState.knownCategories) && sessionState.knownCategories.length
       ? sessionState.knownCategories
@@ -2206,44 +2219,36 @@ export async function initIpadHelperMode() {
     const allCatOptions = ai.category && !cats.includes(ai.category) ? [ai.category, ...cats] : cats;
     const allTagOptions = ai.selectedTag && !groups.includes(ai.selectedTag) ? [ai.selectedTag, ...groups] : groups;
 
-    const fieldsDisabled = Boolean(isLocked || !consented);
     const hasHeight = typeof ai.activeHeightCm === "number" && ai.activeHeightCm > 0;
     const hasWeight = typeof ai.activeWeightKg === "number" && ai.activeWeightKg > 0;
     const hasDob = Boolean(String(ai.activeDob || "").trim());
-
     const showReadonlyEmailChip = Boolean(ai.initialEmailPrefilled && ai.email && !uiPrefs.unlockEmailEdit);
 
     return `
-      <div class="ipad-user-card ${!consented ? "needs-consent" : "is-consented"} mb-8">
-        <!-- Step 1: Samtykke (Consent Banner / Status) -->
-        ${!consented ? `
-          <div class="ipad-consent-banner">
-            <div class="ipad-consent-text">
-              <strong>🛡️ Samtykke før start:</strong> Jeg giver samtykke til, at mine testdata gemmes <strong>lokalt og i skyen</strong> til fysiologisk <strong>analyse</strong> samt <strong>sammenligning</strong>.
-            </div>
-            ${!isLocked ? `
-              <button type="button" id="ipadAcceptConsentBtn" class="ipad-consent-ok-btn">
-                ✓ OK — Giv samtykke
-              </button>
-            ` : `<span class="badge badge-neutral">Ikke bekræftet</span>`}
+      <div id="ipadUserConsentCard" class="ipad-user-card ipad-closable-card ${consented ? "is-consented" : "needs-consent"} mb-8">
+        <button type="button" id="ipadHideUserPanelBtn" class="ipad-corner-close-x" title="Skjul brugerboks (kan vises igen på 👤 Bruger i topbaren)" aria-label="Luk">✕</button>
+
+        <!-- Row 1: Fixed Consent Row — NEVER disappears or shifts layout; button only changes color! -->
+        <div class="ipad-consent-banner ipad-consent-fixed-row">
+          <div class="ipad-consent-text">
+            <strong>🛡️ Samtykke:</strong> Jeg giver samtykke til, at mine testdata gemmes <strong>lokalt og i skyen</strong> til fysiologisk <strong>analyse</strong> samt <strong>sammenligning</strong>.
           </div>
-        ` : ""}
+          <button
+            type="button"
+            id="ipadAcceptConsentBtn"
+            class="ipad-consent-state-btn ${consented ? "is-accepted" : "is-pending"}"
+            ${isLocked ? "disabled" : ""}
+          >${consented ? "✓ Samtykke givet" : "OK — Giv samtykke"}</button>
+        </div>
 
-        <!-- Step 2: E-mail, Kategori, Tag & Active Højde / Vægt / Fødselsdato -->
-        <div class="ipad-user-grid ${!consented ? "is-gated" : ""}">
-          ${consented ? `
-            <div class="ipad-consent-done-pill" title="Samtykke givet til analyse, sammenligning samt lokal og cloud-lagring">
-              <span>✓ Samtykke OK</span>
-            </div>
-          ` : ""}
-
-          <!-- E-mail field (displays existing e-mail, or allows filling it in if empty / unlocked) -->
+        <!-- Row 2: Fixed Profile Fields (identical position & state before and after consent!) -->
+        <div class="ipad-user-grid">
           <div class="ipad-user-field ipad-uf-email">
             <label for="ipadUserEmailInp">E-mail</label>
             ${showReadonlyEmailChip ? `
               <div class="ipad-email-display">
                 <span class="ipad-email-txt" title="${esc(ai.email)}">✉️ ${esc(ai.email)}</span>
-                ${!fieldsDisabled ? `<button type="button" id="ipadUnlockEmailBtn" class="ipad-mini-edit-btn" title="Ret e-mail">Ret</button>` : ""}
+                ${!isLocked ? `<button type="button" id="ipadUnlockEmailBtn" class="ipad-mini-edit-btn" title="Ret e-mail">Ret</button>` : ""}
               </div>
             ` : `
               <input
@@ -2252,32 +2257,29 @@ export async function initIpadHelperMode() {
                 inputmode="email"
                 autocomplete="email"
                 class="ipad-user-input"
-                ${fieldsDisabled ? "disabled" : ""}
-                placeholder="${!consented ? "Klik OK til samtykke først..." : "Indtast e-mail..."}"
+                ${isLocked ? "disabled" : ""}
+                placeholder="Indtast e-mail..."
                 value="${esc(ai.email || "")}"
               />
             `}
           </div>
 
-          <!-- Kategori dropdown (from predefined list) -->
           <div class="ipad-user-field">
             <label for="ipadUserCategorySel">Kategori</label>
-            <select id="ipadUserCategorySel" class="ipad-user-select" ${fieldsDisabled ? "disabled" : ""}>
+            <select id="ipadUserCategorySel" class="ipad-user-select" ${isLocked ? "disabled" : ""}>
               <option value="" ${!ai.category ? "selected" : ""}>Vælg kategori...</option>
               ${allCatOptions.map((c) => `<option value="${esc(c)}" ${ai.category === c ? "selected" : ""}>${esc(c)}</option>`).join("")}
             </select>
           </div>
 
-          <!-- Tag / Gruppe dropdown (from predefined list) -->
           <div class="ipad-user-field">
             <label for="ipadUserTagSel">Tag / Gruppe</label>
-            <select id="ipadUserTagSel" class="ipad-user-select" ${fieldsDisabled ? "disabled" : ""}>
+            <select id="ipadUserTagSel" class="ipad-user-select" ${isLocked ? "disabled" : ""}>
               <option value="" ${!ai.selectedTag ? "selected" : ""}>${allTagOptions.length ? "Vælg tag..." : "Ingen faste tags endnu"}</option>
               ${allTagOptions.map((g) => `<option value="${esc(g)}" ${ai.selectedTag === g ? "selected" : ""}>🏷️ ${esc(g)}</option>`).join("")}
             </select>
           </div>
 
-          <!-- Active Højde, Vægt & Fødselsdato — ONLY shown for values that have actually been entered! -->
           ${(hasHeight || hasWeight || hasDob) ? `
             <div class="ipad-active-bio-strip" aria-label="Registreret højde, vægt og fødselsdato">
               ${hasHeight ? `<span class="ipad-bio-pill is-active">📏 Højde: <strong>${ai.activeHeightCm} cm</strong></span>` : ""}
@@ -2285,10 +2287,34 @@ export async function initIpadHelperMode() {
               ${hasDob ? `<span class="ipad-bio-pill is-active">🎂 Født: <strong>${esc(formatDobDanish(ai.activeDob))}</strong></span>` : ""}
             </div>
           ` : ""}
+        </div>
+      </div>`;
+  }
 
-          ${consented ? `
-            <button type="button" id="ipadCollapseUserPanelBtn" class="ipad-user-collapse-btn" title="Skjul brugeroplysninger (kan åbnes igen på 👤 Bruger i topbaren)">▴</button>
-          ` : ""}
+  // ============================================================================
+  // 2) TOGGLEABLE PROTOCOL INFO CARD — Same toggle & ✕ corner close as Stopwatch!
+  // ============================================================================
+  function renderProtocolInfoCardHtml(isLocked, { isCycling, isInclineRampMode, durMinTxt, pauseSec, fixedIncline }) {
+    if (!uiPrefs.showProtocolCard) return "";
+    const protoTitle = sessionState.protocolLabel || (isInclineRampMode ? "Maksimal Rampetest (VO2max)" : isCycling ? "Cykeltest" : "Løbetest");
+    const chipTxt = isCycling
+      ? `🚴 ${durMinTxt} min trin · uden pause`
+      : isInclineRampMode
+      ? `⛰️ 1 min rampe · stigende % hældning`
+      : `🏃 ${durMinTxt} min trin${pauseSec ? ` · ${pauseSec}s laktatpause` : ""} · ${fixedIncline}% båndhældning`;
+
+    return `
+      <div id="ipadProtocolInfoCard" class="ipad-proto-card ipad-closable-card mb-8">
+        <button type="button" id="ipadHideProtocolCardBtn" class="ipad-corner-close-x" title="Skjul protokoloplysninger (kan vises igen på 📋 Protokol i topbaren)" aria-label="Luk">✕</button>
+
+        <div class="ipad-proto-card-inner">
+          <div class="ipad-proto-card-main">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <strong style="font-size:13.5px;color:#0f1d2d;">📋 ${esc(protoTitle)}</strong>
+              <span class="ipad-proto-light-pill">${esc(chipTxt)}</span>
+            </div>
+            ${sessionState.protocolSummary ? `<div class="ipad-proto-card-sub">${esc(sessionState.protocolSummary)}</div>` : ""}
+          </div>
         </div>
       </div>`;
   }
@@ -2297,16 +2323,14 @@ export async function initIpadHelperMode() {
     if (!backupsDrawerOpen) return "";
     const backups = Object.values(loadIpadLocalBackups()).sort((a, b) => (b.savedAt || 0) - (a.savedAt || 0));
     return `
-      <div class="card mb-8" style="border:2px solid #0f5c8a;background:#f8fafc;">
-        <div class="card-header" style="background:#e0f2fe;padding:9px 14px;">
+      <div class="card ipad-closable-card mb-8" style="border:2px solid #0f5c8a;background:#f8fafc;padding-right:4px;">
+        <button type="button" id="ipadCloseBackupsDrawerBtn" class="ipad-corner-close-x" title="Skjul sikkerhedskopier" aria-label="Luk">✕</button>
+        <div class="card-header" style="background:#e0f2fe;padding:9px 38px 9px 14px;">
           <div>
             <h3 style="margin:0;font-size:14.5px;">📂 Lokale sikkerhedskopier på denne iPad (${backups.length})</h3>
             <span class="help-text">Gemmes automatisk ved hvert tryk. Kan kopieres eller slettes herfra.</span>
           </div>
-          <div class="btn-group">
-            ${backups.length > 0 ? `<button type="button" id="ipadClearAllBackupsBtn" class="btn btn-danger btn-xs">🗑️ Slet alle på iPad</button>` : ""}
-            <button type="button" id="ipadCloseBackupsDrawerBtn" class="btn btn-secondary btn-xs">Luk</button>
-          </div>
+          ${backups.length > 0 ? `<button type="button" id="ipadClearAllBackupsBtn" class="btn btn-danger btn-xs">🗑️ Slet alle på iPad</button>` : ""}
         </div>
         <div class="card-body" style="padding:10px 14px;">
           ${backups.length === 0 ? `<p class="help-text" style="margin:0;">Ingen lokale backups gemt på denne iPad.</p>` : `
@@ -2364,6 +2388,8 @@ export async function initIpadHelperMode() {
     const isInclineRampMode = isCurrentlyInclineRampMode();
     const showHr = Boolean(uiPrefs.showHrCol);
     const showClock = !isLocked && Boolean(uiPrefs.showClockWidget);
+    const showProto = Boolean(uiPrefs.showProtocolCard);
+    const clockIsActive = Boolean(timerState.running || timerState.elapsedMs > 0);
 
     const unit = sessionState.unit || (isCycling ? "Watt" : "km/t");
     const activeDurSec = getActiveStepDurationSec();
@@ -2372,48 +2398,12 @@ export async function initIpadHelperMode() {
     const fixedIncline = Number(sessionState.fixedInclinePct) || 0;
 
     const activeSteps = getActiveStepsArray();
-
-    // First slot of the Guide Bar: Editable Overall Submax Hældning (Running Submax), Step Hældning (Max-Ramp), or Protocol Info (Cycling)
-    let guideInclineSlotHtml = "";
-    if (!isCycling && !isInclineRampMode) {
-      guideInclineSlotHtml = `
-        <div class="guide-incline-box">
-          <div class="guide-kicker">📐 HÆLDNING (SUBMAX)</div>
-          <div class="guide-incline-controls">
-            ${!isLocked ? `<button type="button" id="ipadFixedIncMinusBtn" class="guide-inc-btn" title="-0,5% hældning">−</button>` : ""}
-            <div class="guide-inc-input-wrap">
-              <input id="ipadFixedInclineInp" type="text" inputmode="decimal" class="guide-inc-input" ${isLocked ? "disabled" : ""} value="${fixedIncline}" aria-label="Overordnet hældning i procent" />
-              <span class="guide-inc-pct">%</span>
-            </div>
-            ${!isLocked ? `<button type="button" id="ipadFixedIncPlusBtn" class="guide-inc-btn" title="+0,5% hældning">+</button>` : ""}
-          </div>
-        </div>`;
-    } else if (!isCycling && isInclineRampMode) {
-      const firstInc = activeSteps[0]?.inclinePct ?? 0;
-      guideInclineSlotHtml = `
-        <div class="guide-incline-box is-ramp">
-          <div class="guide-kicker">⛰️ TRIN-HÆLDNING</div>
-          <div class="guide-incline-controls">
-            ${!isLocked ? `<button type="button" id="ipadRampIncMinusBtn" class="guide-inc-btn" title="-0,5% på aktuelt trin">−</button>` : ""}
-            <div class="guide-inc-input-wrap">
-              <input id="ipadGuideRampInclineInp" data-target-idx="0" type="text" inputmode="decimal" class="guide-inc-input" ${isLocked ? "disabled" : ""} value="${firstInc}" aria-label="Aktuel trinhældning i procent" />
-              <span class="guide-inc-pct">%</span>
-            </div>
-            ${!isLocked ? `<button type="button" id="ipadRampIncPlusBtn" class="guide-inc-btn" title="+1,0% på aktuelt trin">+1</button>` : ""}
-          </div>
-        </div>`;
-    } else {
-      guideInclineSlotHtml = `
-        <div class="guide-incline-box is-cycling">
-          <div class="guide-kicker">🚴 CYKEL-PROTOKOL</div>
-          <div style="font-size:14.5px;font-weight:900;color:#0f1d2d;margin-top:4px;">${durMinTxt} min / trin</div>
-          <div style="font-size:11px;color:#64748b;font-weight:700;">Uden laktatpauser</div>
-        </div>`;
-    }
+    const curActiveIdx = getActiveStepIdx();
 
     const rowsHtml = activeSteps.map((st, idx) => {
       const hasStartEntered = Boolean(String(st.startTime || "").trim());
       const hasEndEntered = Boolean(String(st.endTime || "").trim());
+      const hasLacEntered = st.lactate !== null && st.lactate !== undefined && st.lactate !== "";
 
       let suggestedStartMmSs = "";
       if (!isCycling && idx > 0 && !hasStartEntered) {
@@ -2432,32 +2422,38 @@ export async function initIpadHelperMode() {
         }
       }
 
-      const isRowFilled = isInclineRampMode
-        ? Boolean(hasStartEntered || hasEndEntered)
-        : Boolean(st.lactate !== null || (showHr && st.hr !== null));
+      // Completed (green): ONLY when lactate is entered on submax/lactate tests!
+      // Current (yellow): when idx === curActiveIdx (selected via tapping Starttid) and not yet completed!
+      const isRowCompleted = isInclineRampMode
+        ? Boolean(idx < curActiveIdx && (hasStartEntered || hasEndEntered))
+        : Boolean(hasLacEntered);
+      const isRowCurrent = !isLocked && idx === curActiveIdx && !isRowCompleted;
 
       return `
-        <div class="ipad-step-row ${isLocked ? "is-locked" : ""} ${isRowFilled ? "is-filled" : ""}" data-idx="${idx}">
-          <!-- Col 1: Step Badge & Base Speed/Watt -->
+        <div class="ipad-step-row ${isLocked ? "is-locked" : ""} ${isRowCurrent ? "is-current" : ""} ${isRowCompleted ? "is-filled" : ""}" data-idx="${idx}">
+          <!-- Col 1: Step Badge (clickable to highlight) & Base Speed/Watt -->
           <div class="ipad-col-step">
-            <span class="ipad-step-badge">${esc(st.name || `Interval ${idx + 1}`)}</span>
+            <button type="button" class="ipad-step-select-btn" data-idx="${idx}" ${isLocked ? "disabled" : ""} title="Klik for at markere som aktuelt interval">
+              <span class="ipad-step-badge">${esc(st.name || `Interval ${idx + 1}`)}</span>
+              <span class="ipad-cur-step-tag ${isRowCurrent ? "" : "hidden"}">▶ Aktuelt</span>
+            </button>
             <div class="ipad-int-wrap">
               <input type="text" inputmode="decimal" class="ipad-input ipad-int-inp" data-idx="${idx}" ${isLocked ? "disabled" : ""} placeholder="${unit}" value="${st.intensity ?? ""}" />
               <span class="ipad-unit-lbl">${esc(unit)}</span>
             </div>
           </div>
 
-          <!-- Cols 2..N: Starttid, Sluttid, Laktat (OR Hældning % on Max Running), and optional Puls -->
+          <!-- Cols 2..N: Starttid (tapping selects as current interval!), Sluttid, Laktat / Hældning %, and optional Puls -->
           <div class="ipad-fields-grid ${showHr ? "has-hr" : "no-hr"}">
             <div class="ipad-field-box">
               <span class="ipad-mob-lbl">Starttid</span>
               <div class="ipad-input-group">
-                <button type="button" class="ipad-time-trigger ${hasStartEntered ? "has-val" : ""}" data-tfield="startTime" data-idx="${idx}" ${isLocked ? "disabled" : ""}>
-                  ${hasStartEntered ? esc(st.startTime) : `<span class="tp-placeholder">${isCycling ? "00:00" : "Vælg mm:ss"}</span>`}
+                <button type="button" class="ipad-time-trigger ${hasStartEntered ? "has-val" : ""}" data-tfield="startTime" data-idx="${idx}" ${isLocked ? "disabled" : ""} title="Klik for at vælge Starttid og sætte som aktuelt interval">
+                  ${hasStartEntered ? esc(st.startTime) : `<span class="tp-placeholder">${isCycling ? "00:00" : "Vælg start"}</span>`}
                 </button>
                 ${!isLocked ? `
-                  ${suggestedStartMmSs ? `<button type="button" class="ipad-inline-btn ipad-inline-sug ipad-use-sug" data-idx="${idx}" data-sug="${suggestedStartMmSs}" title="Brug foreslået starttid">${suggestedStartMmSs}</button>` : ""}
-                  <button type="button" class="ipad-inline-btn ipad-now-start ${hasStartEntered ? "is-disabled" : ""}" data-idx="${idx}" ${hasStartEntered ? 'disabled title="Starttid er sat (klik på tiden for at rette eller rydde)"' : 'title="Sæt starttid til uret nu"'}>${hasStartEntered ? "🔒" : "Nu"}</button>
+                  ${suggestedStartMmSs ? `<button type="button" class="ipad-inline-btn ipad-inline-sug ipad-use-sug" data-idx="${idx}" data-sug="${suggestedStartMmSs}" title="Sæt starttid til ${suggestedStartMmSs} og vælg interval">${suggestedStartMmSs}</button>` : ""}
+                  ${clockIsActive && !hasStartEntered ? `<button type="button" class="ipad-inline-btn ipad-now-start" data-idx="${idx}" title="Sæt starttid til stopuret nu">Nu</button>` : ""}
                 ` : ""}
               </div>
             </div>
@@ -2470,7 +2466,7 @@ export async function initIpadHelperMode() {
                 </button>
                 ${!isLocked ? `
                   ${optionalAutoEndSuggestion ? `<button type="button" class="ipad-inline-btn ipad-inline-sug ipad-use-end-sug" data-idx="${idx}" data-sug="${optionalAutoEndSuggestion}" title="Opdatér sluttid til Start + ${durMinTxt} min">↻ ${optionalAutoEndSuggestion}</button>` : ""}
-                  <button type="button" class="ipad-inline-btn ipad-now-end" data-idx="${idx}" title="Sæt sluttid til uret nu">Nu</button>
+                  ${clockIsActive ? `<button type="button" class="ipad-inline-btn ipad-now-end" data-idx="${idx}" title="Afbryd / sæt sluttid til stopuret nu">Nu</button>` : ""}
                 ` : ""}
               </div>
             </div>
@@ -2504,36 +2500,33 @@ export async function initIpadHelperMode() {
 
     const ms = sessionState.maxSummary || {};
     const pps = sessionState.peakPowerAttempts || [{ maxWatt: null, avgWatt: null, durationSec: 6 }, { maxWatt: null, avgWatt: null, durationSec: 6 }];
+    const consented = Boolean(sessionState.athleteInfo?.consentAccepted);
 
     rootEl.innerHTML = `
       <div class="ipad-container">
-        <!-- Sleek Topbar: Compact Sync Icon + Test Title + Clock & HR Toggles -->
+        <!-- Clean, Airy Topbar: Only Title + Date + WakeLock on left; Panel Toggles on right -->
         <div class="ipad-unified-bar mb-8">
           <div class="ipad-unified-left">
             <span id="ipadSyncStatusPill" class="ipad-sync-icon-badge" role="status"></span>
-            <div>
-              <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap;">
-                <h1 style="font-size:15.5px;margin:0;color:#ffffff;">${esc(sessionState.title)}</h1>
-                ${sessionState.testDate ? `<span class="ipad-date-badge" title="Fastsat testdato">📅 ${esc(formatDobDanish(sessionState.testDate))}</span>` : ""}
-                <span class="ipad-proto-name-badge">📋 ${esc(sessionState.protocolLabel || (isInclineRampMode ? "Maksimal Rampetest (VO2max)" : isCycling ? "Cykeltest" : "Løbetest"))}</span>
-                <span class="ipad-proto-pill">${isCycling ? `🚴 ${durMinTxt}m trin` : isInclineRampMode ? `⛰️ 1m rampe · stigende %` : `🏃 ${durMinTxt}m trin${pauseSec ? ` · ${pauseSec}s pause` : ""}`}</span>
-              </div>
-              ${sessionState.protocolSummary ? `<div class="ipad-proto-subline">${esc(sessionState.protocolSummary)}</div>` : ""}
-            </div>
+            <h1 style="font-size:15.5px;margin:0;color:#ffffff;">${esc(sessionState.title)}</h1>
+            ${sessionState.testDate ? `<span class="ipad-date-badge" title="Fastsat testdato">📅 ${esc(formatDobDanish(sessionState.testDate))}</span>` : ""}
+            ${!isLocked && "wakeLock" in navigator ? `
+              <span id="ipadWakeLockBadge" class="ipad-wakelock-pill ${wakeLockActive ? "is-on" : ""}" title="${wakeLockActive ? "Skærmlås forhindret (Wake Lock aktiv)" : "Tryk på skærmen for at holde skærmen vågen"}">☀</span>
+            ` : ""}
           </div>
 
           <div class="ipad-unified-right">
-            <button type="button" id="ipadToggleUserPanelBtn" class="ipad-top-toggle ${(!sessionState.athleteInfo?.consentAccepted || uiPrefs.showUserPanel) ? "active" : ""}" title="Vis/skjul samtykke og brugeroplysninger">
-              👤 ${sessionState.athleteInfo?.consentAccepted ? "✓ Bruger" : "! Samtykke"}
+            <button type="button" id="ipadToggleUserPanelBtn" class="ipad-top-toggle ${uiPrefs.showUserPanel ? "active" : ""} ${!consented ? "needs-attention" : ""}" title="Vis/skjul samtykke og brugeroplysninger">
+              👤 ${consented ? "Bruger" : "! Samtykke"}
+            </button>
+            <button type="button" id="ipadToggleProtoCardBtn" class="ipad-top-toggle ${showProto ? "active" : ""}" title="Vis/skjul protokoloplysninger og båndhældning">
+              📋 Protokol
             </button>
             ${!isLocked ? `
               <button type="button" id="ipadToggleClockWidgetBtn" class="ipad-top-toggle ${showClock ? "active" : ""} ${timerState.running ? "is-running" : ""}" title="Vis/skjul stopur">
-                ⏱ <span id="ipadTopbarMiniClock">${timerState.running ? (secToMmSs(getTimerElapsedSec()) || "00:00") : "Ur"}</span>
+                ⏱ <span id="ipadTopbarMiniClock">${clockIsActive ? (secToMmSs(getTimerElapsedSec()) || "00:00") : "Ur"}</span>
               </button>
             ` : ""}
-            <button type="button" id="ipadToggleHrColBtn" class="ipad-top-toggle ${showHr ? "active" : ""}" title="Vis/skjul indtastning af puls på trinnene">
-              ❤️ Puls
-            </button>
             <button type="button" id="ipadToggleBackupsBtn" class="ipad-top-toggle ${backupsDrawerOpen ? "active" : ""}" title="Lokale sikkerhedskopier på denne iPad">
               📂 <span id="ipadBackupsCountSpan">${bCount}</span>
             </button>
@@ -2546,24 +2539,28 @@ export async function initIpadHelperMode() {
         </div>
 
         ${renderUserConsentAndProfileHtml(isLocked)}
+        ${renderProtocolInfoCardHtml(isLocked, { isCycling, isInclineRampMode, durMinTxt, pauseSec, fixedIncline })}
         ${renderBackupsDrawerHtml()}
 
-        <!-- Standalone Toggleable Stopwatch Widget (visible by default, shifts color 30s before interval ends!) -->
+        <!-- Toggleable Stopwatch Widget with Machine Sync & ✕ Corner Close -->
         ${showClock ? `
-          <div id="ipadStandaloneClockCard" class="ipad-clock-widget mb-8">
+          <div id="ipadStandaloneClockCard" class="ipad-clock-widget ipad-closable-card mb-8">
             <div class="ipad-clock-left">
               <span id="ipadLiveClockDisplay" class="ipad-clock-digits">${secToMmSs(getTimerElapsedSec()) || "00:00"}</span>
-              <div class="btn-group">
+              <div class="btn-group" style="flex-wrap:wrap;">
                 <button type="button" id="ipadTimerToggleBtn" class="btn ${timerState.running ? "btn-secondary" : "btn-accent"} btn-xs" style="padding:6px 12px;font-size:13px;font-weight:800;">
                   ${timerState.running ? "⏸ Pause" : (timerState.elapsedMs > 0 ? "▶ Fortsæt" : "▶ Start ur")}
                 </button>
                 <button type="button" id="ipadTimerMinus5Btn" class="btn btn-ghost btn-xs ipad-clock-adj">-5s</button>
                 <button type="button" id="ipadTimerPlus5Btn" class="btn btn-ghost btn-xs ipad-clock-adj">+5s</button>
-                <button type="button" id="ipadTimerResetBtn" class="btn btn-ghost btn-xs ipad-clock-reset" title="Nulstil ur">↺</button>
+                <button type="button" id="ipadTimerSyncMachineBtn" class="btn btn-ghost btn-xs ipad-clock-sync-btn" title="Synkronisér stopuret præcist med tiden på Innocor / løbebånd">
+                  🔄 Synk med maskine
+                </button>
+                <button type="button" id="ipadTimerResetBtn" class="btn btn-ghost btn-xs ipad-clock-reset" title="Nulstil ur til 00:00">↺</button>
               </div>
             </div>
-            <div id="ipadClockCountdownStatus" class="ipad-clock-center"></div>
-            <button type="button" id="ipadHideClockBtn" class="ipad-clock-close" title="Skjul stopur (kan vises igen på ⏱ Ur øverst)">✕</button>
+            <div id="ipadClockCountdownStatus" class="ipad-clock-center" style="padding-right:26px;"></div>
+            <button type="button" id="ipadHideClockBtn" class="ipad-clock-close ipad-corner-close-dark" title="Skjul stopur (kan vises igen på ⏱ Ur øverst)" aria-label="Luk">✕</button>
           </div>
         ` : ""}
 
@@ -2579,12 +2576,42 @@ export async function initIpadHelperMode() {
           </div>
         ` : ""}
 
+        <!-- Big-Number Overview Bar right under Stopwatch & over Interval Table (1. Hældning | 2. Aktuelt interval | 3. Næste interval — NO Start button!) -->
         ${!isLocked ? `
-          <div id="ipadLiveGuideBar" class="ipad-guide-bar mb-8">
-            ${guideInclineSlotHtml}
+          <div id="ipadLiveGuideBar" class="ipad-guide-bar ipad-guide-bar-3col mb-8">
+            ${!isCycling && !isInclineRampMode ? `
+              <div class="guide-incline-box">
+                <div class="guide-kicker">📐 HÆLDNING (SUBMAX)</div>
+                <div class="guide-incline-controls">
+                  <button type="button" id="ipadFixedIncMinusBtn" class="guide-inc-btn" title="-0,5% hældning">−</button>
+                  <div class="guide-inc-input-wrap">
+                    <input id="ipadFixedInclineInp" type="text" inputmode="decimal" class="guide-inc-input" value="${fixedIncline}" aria-label="Overordnet hældning i procent" />
+                    <span class="guide-inc-pct">%</span>
+                  </div>
+                  <button type="button" id="ipadFixedIncPlusBtn" class="guide-inc-btn" title="+0,5% hældning">+</button>
+                </div>
+              </div>
+            ` : (!isCycling && isInclineRampMode ? `
+              <div class="guide-incline-box is-ramp">
+                <div class="guide-kicker">⛰️ TRIN-HÆLDNING</div>
+                <div class="guide-incline-controls">
+                  <button type="button" id="ipadRampIncMinusBtn" class="guide-inc-btn" title="-0,5% på aktuelt trin">−</button>
+                  <div class="guide-inc-input-wrap">
+                    <input id="ipadGuideRampInclineInp" data-target-idx="${Math.max(0, curActiveIdx)}" type="text" inputmode="decimal" class="guide-inc-input" value="${activeSteps[Math.max(0, curActiveIdx)]?.inclinePct ?? 0}" aria-label="Aktuel trinhældning i procent" />
+                    <span class="guide-inc-pct">%</span>
+                  </div>
+                  <button type="button" id="ipadRampIncPlusBtn" class="guide-inc-btn" title="+1,0% på aktuelt trin">+1</button>
+                </div>
+              </div>
+            ` : `
+              <div class="guide-incline-box is-cycling">
+                <div class="guide-kicker">🚴 CYKEL-PROTOKOL</div>
+                <div style="font-size:15.5px;font-weight:900;color:#0f1d2d;margin-top:3px;">${durMinTxt} min / trin</div>
+                <div style="font-size:11px;color:#64748b;font-weight:700;">Uden laktatpauser</div>
+              </div>
+            `)}
             <div id="ipadGuideCurrentSlot" class="guide-current-box"></div>
             <div id="ipadGuideNextSlot" class="guide-next-box"></div>
-            <div id="ipadGuideActionSlot" class="guide-action-box"></div>
           </div>
         ` : ""}
 
@@ -2594,11 +2621,23 @@ export async function initIpadHelperMode() {
           </div>
         ` : ""}
 
-        <!-- Crisp Full-Width Interval Table (freely editable underneath!) -->
+        <!-- Crisp Full-Width Interval Table (Starttid selects yellow active row; Lactate turns row green; ❤️ Puls toggle right at the table!) -->
         <div class="ipad-table-card mb-8">
+          <div class="ipad-table-topbar">
+            <div class="ipad-table-topbar-left">
+              <strong>${isInclineRampMode ? "⛰️ Rampe-intervaller" : "⏱ Intervaller &amp; Laktat"}</strong>
+              <span class="ipad-table-legend-chip is-cur-key">Gul = Aktuelt trin</span>
+              ${!isInclineRampMode ? `<span class="ipad-table-legend-chip is-done-key">Grøn = Laktat tastet</span>` : ""}
+
+            </div>
+            <button type="button" id="ipadToggleHrColBtn" class="ipad-table-hr-toggle ${showHr ? "active" : ""}" title="Slå pulskolonne til og fra i tabellen">
+              ❤️ Puls ${showHr ? "til" : "fra"}
+            </button>
+          </div>
+
           <div class="ipad-col-headers ${showHr ? "has-hr" : "no-hr"}">
             <div>${isInclineRampMode ? `Minut &amp; Fart (${esc(unit)})` : `Trin &amp; ${esc(unit)}`}</div>
-            <div>Starttid (mm:ss)</div>
+            <div>Starttid (vælger aktuelt trin)</div>
             <div>Sluttid (+${durMinTxt}m auto)</div>
             <div>${isInclineRampMode ? "Hældning (%)" : "Laktat (mmol/L)"}</div>
             ${showHr ? `<div>Puls (bpm)</div>` : ""}
@@ -2611,7 +2650,7 @@ export async function initIpadHelperMode() {
               <button type="button" id="ipadAddStepBtn" class="btn btn-ghost btn-xs" style="font-weight:800;color:#0f5c8a;">
                 + Tilføj ${isInclineRampMode ? "ekstra minut-trin (%)" : `ekstra trin (${esc(unit)})`}
               </button>
-              <span class="help-text">${isInclineRampMode ? "Kun Slut-laktat måles efter stop nederst" : `Brug Start-knappen i guiden ovenfor — eller redigér frit i tabellen`}</span>
+              <span class="help-text">${isInclineRampMode ? "Klik på Starttid for at vælge aktuelt minut — kun Slut-laktat måles nederst" : "Klik på Starttid for at vælge aktuelt interval (gul) — rækken bliver grøn når laktat indtastes"}</span>
             </div>
           ` : ""}
         </div>
@@ -2659,6 +2698,7 @@ export async function initIpadHelperMode() {
       </div>`;
 
     updateTopStatusIconOnly();
+    updateWakeLockBadgeDom();
     updateLiveClockAndAlertDom();
     bindTopToggleAndDrawerEvents();
     if (!isLocked) bindEditableIpadEvents();
@@ -2666,19 +2706,28 @@ export async function initIpadHelperMode() {
 
   function bindTopToggleAndDrawerEvents() {
     document.getElementById("ipadToggleUserPanelBtn")?.addEventListener("click", () => {
-      if (!sessionState?.athleteInfo?.consentAccepted) {
-        uiPrefs.showUserPanel = true;
-      } else {
-        uiPrefs.showUserPanel = !uiPrefs.showUserPanel;
-      }
+      uiPrefs.showUserPanel = !uiPrefs.showUserPanel;
       saveUiPrefs();
       renderIpadScreen();
     });
-    document.getElementById("ipadCollapseUserPanelBtn")?.addEventListener("click", () => {
+    document.getElementById("ipadHideUserPanelBtn")?.addEventListener("click", () => {
       uiPrefs.showUserPanel = false;
       saveUiPrefs();
       renderIpadScreen();
     });
+
+    document.getElementById("ipadToggleProtoCardBtn")?.addEventListener("click", () => {
+      uiPrefs.showProtocolCard = !uiPrefs.showProtocolCard;
+      saveUiPrefs();
+      renderIpadScreen();
+    });
+
+    document.getElementById("ipadHideProtocolCardBtn")?.addEventListener("click", () => {
+      uiPrefs.showProtocolCard = false;
+      saveUiPrefs();
+      renderIpadScreen();
+    });
+
     document.getElementById("ipadToggleClockWidgetBtn")?.addEventListener("click", () => {
       uiPrefs.showClockWidget = !uiPrefs.showClockWidget;
       saveUiPrefs();
@@ -2689,11 +2738,13 @@ export async function initIpadHelperMode() {
       saveUiPrefs();
       renderIpadScreen();
     });
+
     document.getElementById("ipadToggleHrColBtn")?.addEventListener("click", () => {
       uiPrefs.showHrCol = !uiPrefs.showHrCol;
       saveUiPrefs();
       renderIpadScreen();
     });
+
     rootEl.querySelectorAll(".ipad-phase-tab").forEach((btn) => {
       btn.addEventListener("click", () => {
         uiPrefs.activePhaseTab = btn.dataset.phasetab === "max_ramp" ? "max_ramp" : "submax";
@@ -2741,13 +2792,35 @@ export async function initIpadHelperMode() {
     const activeSteps = getActiveStepsArray();
     const ai = ensureSessionAthleteInfo();
 
-    // User Consent & Profile controls right under topbar
-    document.getElementById("ipadAcceptConsentBtn")?.addEventListener("click", () => {
-      ai.consentAccepted = true;
-      ai.consentAcceptedAt = new Date().toISOString();
+    // Consent button: ONLY shifts button & card border color in-place — ZERO layout shift!
+    document.getElementById("ipadAcceptConsentBtn")?.addEventListener("click", (e) => {
+      const btn = e.currentTarget;
+      if (ai.consentAccepted) {
+        if (!confirm("Samtykke er allerede registreret. Vil du fjerne markeringen af samtykke?")) return;
+        ai.consentAccepted = false;
+        ai.consentAcceptedAt = null;
+      } else {
+        ai.consentAccepted = true;
+        ai.consentAcceptedAt = new Date().toISOString();
+      }
       ai.userEditedOnIpad = true;
+
+      // Update button, card accent border & topbar toggle in-place without moving a single pixel!
+      btn.classList.toggle("is-accepted", ai.consentAccepted);
+      btn.classList.toggle("is-pending", !ai.consentAccepted);
+      btn.textContent = ai.consentAccepted ? "✓ Samtykke givet" : "OK — Giv samtykke";
+
+      const card = document.getElementById("ipadUserConsentCard");
+      if (card) {
+        card.classList.toggle("is-consented", ai.consentAccepted);
+        card.classList.toggle("needs-consent", !ai.consentAccepted);
+      }
+      const topUsrBtn = document.getElementById("ipadToggleUserPanelBtn");
+      if (topUsrBtn) {
+        topUsrBtn.classList.toggle("needs-attention", !ai.consentAccepted);
+        topUsrBtn.innerHTML = `👤 ${ai.consentAccepted ? "Bruger" : "! Samtykke"}`;
+      }
       queuePushToCloud(true);
-      renderIpadScreen();
     });
 
     document.getElementById("ipadUnlockEmailBtn")?.addEventListener("click", () => {
@@ -2777,7 +2850,7 @@ export async function initIpadHelperMode() {
       renderIpadScreen();
     });
 
-    // Overall Submax Fixed Incline controls in Guide Bar (syncs to Host PC!)
+    // Overall Submax Fixed Incline controls inside Protocol Info Card (syncs to Host PC!)
     const applyNewFixedIncline = (nextVal, shouldRerender = true) => {
       const clean = Math.max(0, +(Number(nextVal) || 0).toFixed(1));
       sessionState.fixedInclinePct = clean;
@@ -2805,7 +2878,6 @@ export async function initIpadHelperMode() {
       applyNewFixedIncline((Number(sessionState.fixedInclinePct) || 0) + 0.5, true);
     });
 
-    // Active step Ramp Incline quick controls in Guide Bar (when in Max-Ramp mode)
     document.getElementById("ipadGuideRampInclineInp")?.addEventListener("change", (e) => {
       const tIdx = Number(e.target.dataset.targetIdx) || 0;
       const parsed = numOrNull(e.target.value);
@@ -2834,7 +2906,7 @@ export async function initIpadHelperMode() {
       }
     });
 
-    // Stopwatch controls
+    // Stopwatch controls + Machine Sync
     document.getElementById("ipadTimerToggleBtn")?.addEventListener("click", () => {
       if (timerState.running) {
         timerState.elapsedMs += Date.now() - timerState.startedAtMs;
@@ -2858,6 +2930,9 @@ export async function initIpadHelperMode() {
       saveTimer();
       updateLiveClockAndAlertDom();
     });
+    document.getElementById("ipadTimerSyncMachineBtn")?.addEventListener("click", () => {
+      openMachineClockSyncModal();
+    });
     document.getElementById("ipadTimerResetBtn")?.addEventListener("click", () => {
       if ((timerState.elapsedMs > 0 || timerState.running) && !confirm("Nulstil stopuret til 00:00?")) return;
       timerState = { running: false, startedAtMs: 0, elapsedMs: 0 };
@@ -2865,7 +2940,16 @@ export async function initIpadHelperMode() {
       renderIpadScreen();
     });
 
-    // Touch Time Trigger buttons -> open instant Touch Time Quick-Picker!
+    // Tapping interval name badge selects that row as the current active interval (yellow)
+    rootEl.querySelectorAll(".ipad-step-select-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        setActiveStepIdx(Number(btn.dataset.idx));
+        applyRowHighlightDomInPlace();
+        updateLiveClockAndAlertDom();
+      });
+    });
+
+    // Touch Time Trigger buttons -> open Touch Time Quick-Picker (and Starttid automatically selects current interval!)
     rootEl.querySelectorAll(".ipad-time-trigger").forEach((btn) => {
       btn.addEventListener("click", () => {
         openTouchTimePicker({
@@ -2875,19 +2959,17 @@ export async function initIpadHelperMode() {
       });
     });
 
-    // 1-click "Nu" on Starttid (only fires when Starttid is empty / unlocked!)
+    // 1-click "Nu" on Starttid (sets Starttid + auto Sluttid + selects row as current active interval!)
     rootEl.querySelectorAll(".ipad-now-start").forEach((btn) => {
       btn.addEventListener("click", () => {
-        if (btn.disabled) return;
         const idx = Number(btn.dataset.idx);
-        if (String(activeSteps[idx]?.startTime || "").trim()) return;
         applyStartTimeSmart(idx, secToMmSs(getTimerElapsedSec()) || "00:00");
         queuePushToCloud();
         renderIpadScreen();
       });
     });
 
-    // Suggested Starttid chip
+    // Suggested Starttid chip (sets Starttid + auto Sluttid + selects row as current active interval!)
     rootEl.querySelectorAll(".ipad-use-sug").forEach((btn) => {
       btn.addEventListener("click", () => {
         const idx = Number(btn.dataset.idx);
@@ -2909,7 +2991,7 @@ export async function initIpadHelperMode() {
       });
     });
 
-    // 1-click "Nu" on Sluttid
+    // 1-click "Nu" on Sluttid (for early stop / aborting interval at current stopwatch time)
     rootEl.querySelectorAll(".ipad-now-end").forEach((btn) => {
       btn.addEventListener("click", () => {
         const idx = Number(btn.dataset.idx);
@@ -2957,12 +3039,13 @@ export async function initIpadHelperMode() {
       });
     });
 
-    // Lactate & HR inputs
+    // Lactate & HR inputs — updates green completed row highlight live without closing the iPad keyboard!
     rootEl.querySelectorAll(".ipad-lac-inp").forEach((inp) => {
       inp.addEventListener("input", () => {
         const idx = Number(inp.dataset.idx);
         if (activeSteps[idx]) {
           activeSteps[idx].lactate = numOrNull(inp.value);
+          applyRowHighlightDomInPlace();
           queuePushToCloud();
         }
       });
@@ -3045,7 +3128,7 @@ export async function initIpadHelperMode() {
       });
     });
 
-    // Finish & Lock button — sends final state once, then permanently shuts down Firestore listener & stopwatch!
+    // Finish & Lock button — sends final state once, then permanently shuts down Firestore listener, stopwatch & Wake Lock!
     document.getElementById("ipadFinishAndLockBtn")?.addEventListener("click", async () => {
       if (!confirm("Afslut testen? Dine indtastninger gemmes som sikkerhed på iPad'en og overføres til PC, hvorefter forbindelsen lukkes helt.")) return;
       if (pushTimer) { clearTimeout(pushTimer); pushTimer = null; }
@@ -3063,6 +3146,7 @@ export async function initIpadHelperMode() {
             fixedInclinePct: numOrNull(sessionState.fixedInclinePct) ?? 0,
             updatedAt: Date.now(),
             ipadConnectedAt: sessionState.ipadConnectedAt || Date.now(),
+            athleteInfo: sessionState.athleteInfo || null,
             steps: sessionState.steps || [],
             maxPhaseSteps: sessionState.maxPhaseSteps || [],
             maxSummary: sessionState.maxSummary || {},
@@ -3077,7 +3161,6 @@ export async function initIpadHelperMode() {
     });
   }
 
-  // If cached backup is already locked, render immediately WITHOUT opening any live listener or polling!
   if (sessionState && sessionState.status === "locked") {
     syncBadgeState = "locked";
     shutdownIpadLiveConnections(true);
@@ -3085,7 +3168,6 @@ export async function initIpadHelperMode() {
     return true;
   }
 
-  // Subscribe live to Firestore document ONLY while session is open
   if (docRef && sdk) {
     ipadUnsubscribeSnapshot = sdk.onSnapshot(
       docRef,
@@ -3122,9 +3204,15 @@ export async function initIpadHelperMode() {
           return;
         }
 
-        const pickerOpen = !document.getElementById("ipadTimePickerModal")?.classList.contains("hidden");
+        const pickerOpen =
+          !document.getElementById("ipadTimePickerModal")?.classList.contains("hidden") &&
+          Boolean(document.getElementById("ipadTimePickerModal"));
+        const syncOpen =
+          !document.getElementById("ipadMachineSyncModal")?.classList.contains("hidden") &&
+          Boolean(document.getElementById("ipadMachineSyncModal"));
         const isTypingOnIpad = Boolean(
           pickerOpen ||
+          syncOpen ||
           (document.activeElement && rootEl.contains(document.activeElement) && (document.activeElement.tagName === "INPUT" || document.activeElement.tagName === "SELECT"))
         );
 
