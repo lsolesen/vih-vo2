@@ -113,6 +113,9 @@ export function ensureLabSettings(state) {
         t.isMaxTest = true;
         ensureMaxPhaseOnTest(t);
       }
+      if (t.srmRaw) t.srmRaw = compactSrmRawForStorage(t.srmRaw, 1500);
+      if (t.srmPeakRaw) t.srmPeakRaw = compactSrmRawForStorage(t.srmPeakRaw, 1500);
+      if (t.maxPhase?.srmRaw) t.maxPhase.srmRaw = compactSrmRawForStorage(t.maxPhase.srmRaw, 1500);
     }
     if (!ath.profile) ath.profile = { name: "Udøver", sex: "Mand", dob: "", email: "", consentAccepted: false, consentAcceptedAt: null, category: "", groupTag: "" };
     const cleanSex = normalizeSexValue(ath.profile.sex);
@@ -736,6 +739,53 @@ export function loadState() {
   }
 }
 
+function getWattFromEncodedRow(entry) {
+  if (typeof entry === "string") {
+    const p1 = entry.indexOf("|");
+    if (p1 === -1) return 0;
+    const p2 = entry.indexOf("|", p1 + 1);
+    return Number(p2 === -1 ? entry.slice(p1 + 1) : entry.slice(p1 + 1, p2)) || 0;
+  }
+  if (Array.isArray(entry)) return Number(entry[1]) || 0;
+  return 0;
+}
+
+function compactSrmRawForStorage(srmRaw, maxRows = 1500) {
+  if (!srmRaw || typeof srmRaw !== "object") return null;
+  const rowsEncoded = Array.isArray(srmRaw.rowsEncoded)
+    ? srmRaw.rowsEncoded
+    : (Array.isArray(srmRaw.tuples)
+        ? srmRaw.tuples.map((t) => Array.isArray(t) ? `${+(Number(t[0]) || 0).toFixed(2)}|${Math.round(Number(t[1]) || 0)}|${Math.round(Number(t[2]) || 0)}|${Math.round(Number(t[3]) || 0)}|${+(Number(t[4]) || 0).toFixed(1)}` : String(t || ""))
+        : null);
+  if (!rowsEncoded) return null;
+
+  const base = { ...srmRaw };
+  delete base.tuples;
+
+  if (maxRows <= 0) {
+    return { ...base, rowsEncoded: [] };
+  }
+  if (rowsEncoded.length <= maxRows) {
+    return { ...base, rowsEncoded };
+  }
+  const stride = Math.ceil(rowsEncoded.length / maxRows);
+  const slim = [];
+  for (let i = 0; i < rowsEncoded.length; i += stride) {
+    const chunk = rowsEncoded.slice(i, i + stride);
+    let best = chunk[0];
+    let bestW = getWattFromEncodedRow(best);
+    for (let k = 1; k < chunk.length; k++) {
+      const cw = getWattFromEncodedRow(chunk[k]);
+      if (cw > bestW) {
+        best = chunk[k];
+        bestW = cw;
+      }
+    }
+    slim.push(best);
+  }
+  return { ...base, rowsEncoded: slim };
+}
+
 function compactInnocorForLocal(inn, maxRows = 1200) {
   if (!inn) return null;
   if (maxRows <= 0) {
@@ -783,8 +833,14 @@ function buildCompactLocalState(state, maxRows = 1200, trashMaxRows = 120) {
       tests: (a.tests || []).map((t) => ({
         ...t,
         innocor: compactInnocorForLocal(t.innocor, maxRows),
+        srmRaw: compactSrmRawForStorage(t.srmRaw, maxRows),
+        srmPeakRaw: compactSrmRawForStorage(t.srmPeakRaw, maxRows),
         maxPhase: t.maxPhase
-          ? { ...t.maxPhase, innocor: compactInnocorForLocal(t.maxPhase.innocor, maxRows) }
+          ? {
+              ...t.maxPhase,
+              innocor: compactInnocorForLocal(t.maxPhase.innocor, maxRows),
+              srmRaw: compactSrmRawForStorage(t.maxPhase.srmRaw, maxRows)
+            }
           : null
       }))
     })),
@@ -798,7 +854,9 @@ function buildCompactLocalState(state, maxRows = 1200, trashMaxRows = 120) {
                   tests: (tr.athlete.tests || []).map((t) => ({
                     ...t,
                     innocor: compactInnocorForLocal(t.innocor, trashMaxRows),
-                    maxPhase: t.maxPhase ? { ...t.maxPhase, innocor: compactInnocorForLocal(t.maxPhase.innocor, trashMaxRows) } : null
+                    srmRaw: compactSrmRawForStorage(t.srmRaw, trashMaxRows),
+                    srmPeakRaw: compactSrmRawForStorage(t.srmPeakRaw, trashMaxRows),
+                    maxPhase: t.maxPhase ? { ...t.maxPhase, innocor: compactInnocorForLocal(t.maxPhase.innocor, trashMaxRows), srmRaw: compactSrmRawForStorage(t.maxPhase.srmRaw, trashMaxRows) } : null
                   }))
                 }
               : null
@@ -809,7 +867,9 @@ function buildCompactLocalState(state, maxRows = 1200, trashMaxRows = 120) {
               ? {
                   ...tr.test,
                   innocor: compactInnocorForLocal(tr.test.innocor, trashMaxRows),
-                  maxPhase: tr.test.maxPhase ? { ...tr.test.maxPhase, innocor: compactInnocorForLocal(tr.test.maxPhase.innocor, trashMaxRows) } : null
+                  srmRaw: compactSrmRawForStorage(tr.test.srmRaw, trashMaxRows),
+                  srmPeakRaw: compactSrmRawForStorage(tr.test.srmPeakRaw, trashMaxRows),
+                  maxPhase: tr.test.maxPhase ? { ...tr.test.maxPhase, innocor: compactInnocorForLocal(tr.test.maxPhase.innocor, trashMaxRows), srmRaw: compactSrmRawForStorage(tr.test.maxPhase.srmRaw, trashMaxRows) } : null
                 }
               : null
           }))
@@ -818,7 +878,44 @@ function buildCompactLocalState(state, maxRows = 1200, trashMaxRows = 120) {
   };
 }
 
+function mergeNewerOtherTabAthletes(memState) {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return memState;
+    const disk = JSON.parse(raw);
+    if (!disk || !Array.isArray(disk.athletes)) return memState;
+    const delAthSet = new Set((memState.deletedIds?.athletes || []).map(String));
+    const memMap = new Map((memState.athletes || []).map((a) => [String(a.id), a]));
+
+    const mergedAthletes = (memState.athletes || []).map((ma) => {
+      const da = disk.athletes.find((x) => String(x?.id) === String(ma?.id));
+      if (!da) return ma;
+      // If another tab on this PC updated a DIFFERENT athlete more recently, preserve that tab's newer athlete state!
+      if ((Number(da.updatedAt) || 0) > (Number(ma.updatedAt) || 0)) {
+        return da;
+      }
+      return ma;
+    });
+
+    // Also include any brand-new athlete created in another tab on this PC
+    for (const da of disk.athletes) {
+      const did = String(da?.id || "");
+      if (did && !memMap.has(did) && !delAthSet.has(did)) {
+        mergedAthletes.push(da);
+      }
+    }
+
+    if (mergedAthletes.length !== (memState.athletes || []).length) {
+      memState.athletes = mergedAthletes;
+    } else {
+      mergedAthletes.forEach((a, i) => { memState.athletes[i] = a; });
+    }
+  } catch {}
+  return memState;
+}
+
 export function saveState(state) {
+  mergeNewerOtherTabAthletes(state);
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(buildCompactLocalState(state, 1200, 120)));
     return true;

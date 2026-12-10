@@ -241,6 +241,71 @@ function canWriteToCloud() {
 
 const rNum = (v, dec = 3) => (typeof v === "number" && Number.isFinite(v) ? +v.toFixed(dec) : null);
 
+function getWattFromEncodedCloudRow(entry) {
+  if (typeof entry === "string") {
+    const p1 = entry.indexOf("|");
+    if (p1 === -1) return 0;
+    const p2 = entry.indexOf("|", p1 + 1);
+    return Number(p2 === -1 ? entry.slice(p1 + 1) : entry.slice(p1 + 1, p2)) || 0;
+  }
+  if (Array.isArray(entry)) return Number(entry[1]) || 0;
+  return 0;
+}
+
+// Guarantee ZERO nested arrays anywhere in any Firestore payload (`setDoc` rejects Array-inside-Array!)
+function sanitizeFirestoreValue(val) {
+  if (val === undefined) return null;
+  if (val === null || typeof val !== "object") return val;
+  if (Array.isArray(val)) {
+    return val.map((item) => {
+      if (Array.isArray(item)) {
+        return item.map((sub) => (sub === null || sub === undefined ? "" : String(sub))).join("|");
+      }
+      return sanitizeFirestoreValue(item);
+    });
+  }
+  const out = {};
+  for (const [k, v] of Object.entries(val)) {
+    if (v !== undefined) {
+      out[k] = sanitizeFirestoreValue(v);
+    }
+  }
+  return out;
+}
+
+function compactSrmRawForCloud(srmRaw, maxRows = 1500) {
+  if (!srmRaw || typeof srmRaw !== "object") return null;
+  const rowsEncoded = Array.isArray(srmRaw.rowsEncoded)
+    ? srmRaw.rowsEncoded
+    : (Array.isArray(srmRaw.tuples)
+        ? srmRaw.tuples.map((t) => Array.isArray(t) ? `${+(Number(t[0]) || 0).toFixed(2)}|${Math.round(Number(t[1]) || 0)}|${Math.round(Number(t[2]) || 0)}|${Math.round(Number(t[3]) || 0)}|${+(Number(t[4]) || 0).toFixed(1)}` : String(t || ""))
+        : null);
+  if (!rowsEncoded) return null;
+
+  const base = { ...srmRaw };
+  delete base.tuples;
+
+  if (rowsEncoded.length <= maxRows) {
+    return { ...base, rowsEncoded };
+  }
+  const stride = Math.ceil(rowsEncoded.length / maxRows);
+  const slim = [];
+  for (let i = 0; i < rowsEncoded.length; i += stride) {
+    const chunk = rowsEncoded.slice(i, i + stride);
+    let best = chunk[0];
+    let bestW = getWattFromEncodedCloudRow(best);
+    for (let k = 1; k < chunk.length; k++) {
+      const cw = getWattFromEncodedCloudRow(chunk[k]);
+      if (cw > bestW) {
+        best = chunk[k];
+        bestW = cw;
+      }
+    }
+    slim.push(best);
+  }
+  return { ...base, rowsEncoded: slim };
+}
+
 function compactInnocorForCloud(inn, maxRows = 1500) {
   if (!inn) return null;
   const rawSeries = Array.isArray(inn.series) ? inn.series.slice(0, maxRows) : [];
@@ -276,7 +341,7 @@ function serializeAthleteForCloud(ath) {
   const testCount = (ath.tests || []).length;
   const maxRowsPerTest = testCount > 8 ? Math.max(450, Math.floor(9000 / testCount)) : 1500;
 
-  return JSON.parse(
+  return sanitizeFirestoreValue(JSON.parse(
     JSON.stringify({
       ...ath,
       updatedAt: Number(ath.updatedAt) || Date.now(),
@@ -284,10 +349,18 @@ function serializeAthleteForCloud(ath) {
         ...t,
         updatedAt: Number(t.updatedAt) || 0,
         innocor: compactInnocorForCloud(t.innocor, maxRowsPerTest),
-        maxPhase: t.maxPhase ? { ...t.maxPhase, innocor: compactInnocorForCloud(t.maxPhase.innocor, maxRowsPerTest) } : null
+        srmRaw: compactSrmRawForCloud(t.srmRaw, maxRowsPerTest),
+        srmPeakRaw: compactSrmRawForCloud(t.srmPeakRaw, maxRowsPerTest),
+        maxPhase: t.maxPhase
+          ? {
+              ...t.maxPhase,
+              innocor: compactInnocorForCloud(t.maxPhase.innocor, maxRowsPerTest),
+              srmRaw: compactSrmRawForCloud(t.maxPhase.srmRaw, maxRowsPerTest)
+            }
+          : null
       }))
     })
-  );
+  ));
 }
 
 function serializeMetaForCloud(state) {
@@ -300,7 +373,9 @@ function serializeMetaForCloud(state) {
           tests: (item.athlete.tests || []).map((t) => ({
             ...t,
             innocor: compactInnocorForCloud(t.innocor, 300),
-            maxPhase: t.maxPhase ? { ...t.maxPhase, innocor: compactInnocorForCloud(t.maxPhase.innocor, 200) } : null
+            srmRaw: compactSrmRawForCloud(t.srmRaw, 200),
+            srmPeakRaw: compactSrmRawForCloud(t.srmPeakRaw, 200),
+            maxPhase: t.maxPhase ? { ...t.maxPhase, innocor: compactInnocorForCloud(t.maxPhase.innocor, 200), srmRaw: compactSrmRawForCloud(t.maxPhase.srmRaw, 200) } : null
           }))
         }
       : null
@@ -319,7 +394,7 @@ function serializeMetaForCloud(state) {
       : null
   }));
 
-  return JSON.parse(
+  return sanitizeFirestoreValue(JSON.parse(
     JSON.stringify({
       updatedAt: Date.now(),
       deletedIds: {
@@ -331,7 +406,7 @@ function serializeMetaForCloud(state) {
         tests: lightTrashTests
       }
     })
-  );
+  ));
 }
 
 function stopSnapshotOnly() {

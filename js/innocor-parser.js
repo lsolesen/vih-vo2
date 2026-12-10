@@ -1180,15 +1180,43 @@ export function autoSliceContinuousRampIntervals(innocor, rangeOpts = {}) {
   }
   if (peakVo2 <= 0.5) return [];
 
-  // 2) Locate exact end of active maximal effort (`endWorkIdx`) right before cooldown/stop drop!
+  // 2) Locate exact end of active maximal effort (`endWorkIdx`) right at the top plateau — NEVER stepping into the post-test VO2/HR drop!
+  let peakLocalHr = 0;
+  for (let h = Math.max(0, peakIdx - 3); h <= Math.min(series.length - 1, peakIdx + 2); h++) {
+    const hrVal = series[h]?.hr;
+    if (typeof hrVal === "number" && hrVal > peakLocalHr && hrVal < 235) peakLocalHr = hrVal;
+  }
+
   let endWorkIdx = peakIdx;
   while (endWorkIdx + 1 < series.length) {
-    const nxtV = cleanV(endWorkIdx + 1);
-    if (nxtV >= peakVo2 * 0.85) {
-      endWorkIdx++;
-    } else {
+    const k = endWorkIdx + 1;
+    // Stop immediately if mask-off / sensor spike occurs
+    if (isMaskOffOrSpikeSample(series[k], k, series)) break;
+
+    const curV = cleanV(endWorkIdx);
+    const nxtV = cleanV(k);
+
+    // Must remain on genuine VO2max plateau (>= 93% of peakVo2, not 85% halfway down recovery!)
+    if (nxtV < peakVo2 * 0.93) break;
+
+    // Stop if Heart Rate has already started dropping (>= 3 bpm below peak HR)
+    const nxtHr = series[k]?.hr;
+    if (peakLocalHr > 0 && typeof nxtHr === "number" && nxtHr > 40 && (peakLocalHr - nxtHr >= 3)) {
       break;
     }
+
+    // Lookahead Cliff Guard: if VO2 is already bending downward at `k` AND `k + 1` plunges into cooldown (< 88% of peak, > 0.28 L/min drop, or mask-off spike),
+    // then `k` is already the first post-stop washout sample — stop at `endWorkIdx`!
+    const hasNextAfter = k + 1 < series.length;
+    const nextAfterIsSpike = hasNextAfter && isMaskOffOrSpikeSample(series[k + 1], k + 1, series);
+    const after1V = hasNextAfter ? cleanV(k + 1) : 0;
+    const isRollingIntoCliff =
+      (curV - nxtV >= 0.08) &&
+      (!hasNextAfter || nextAfterIsSpike || after1V < peakVo2 * 0.88 || (nxtV - after1V >= 0.28));
+
+    if (isRollingIntoCliff) break;
+
+    endWorkIdx++;
   }
 
   // 3) Locate TRUE exercise surge onset (`surgeOnsetIdx`), skipping mask-fitting & light resting spin!

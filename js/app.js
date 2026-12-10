@@ -1,3 +1,4 @@
+import { unpackSrmRawRows, getSrmRawCount } from "./srm-parser.js";
 import { isIpadHelperMode, initIpadHelperMode, buildFirestoreLiveCaptureRuleSnippet, cleanupExpiredLiveCaptures } from "./ipad-helper.js";
 import { installGlobalFocusGuard } from "./focus-guard.js";
 // js/app.js — Main application controller (v19: Equipment & Tester tracking, Start-Speed Wizard, Deep Single-Test Physiology & Cross-Athlete Lab Analytics)
@@ -13,7 +14,41 @@ import { renderUsersPage } from "./views/users-view.js";
 import { renderLabAnalyticsPage } from "./views/lab-analytics-view.js";
 import { initCloudSync, getCloudState, saveCloudConfig, parseFirebaseConfigInput, onCloudStatusChange, pushFullStateToCloud, queueCloudSync, deleteAthleteFromCloud, unmarkAthleteDeleted, syncDeletedIdsFromState, signInWithGoogle, signOutFromGoogle, stopCloudSync, pingCloudNow } from "./cloud-sync.js";
 
+const TAB_ACTIVE_SEL_KEY = "vo2_tab_active_selection_v1";
+
+function loadTabActiveSelection() {
+  try {
+    const raw = sessionStorage.getItem(TAB_ACTIVE_SEL_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+function saveTabActiveSelection(athleteId, testId) {
+  try {
+    sessionStorage.setItem(TAB_ACTIVE_SEL_KEY, JSON.stringify({
+      athleteId: athleteId || "",
+      testId: testId || ""
+    }));
+  } catch {}
+}
+
 let state = ensureLabSettings(loadState());
+(() => {
+  const tabSel = loadTabActiveSelection();
+  if (tabSel?.athleteId && (state.athletes || []).some((a) => a.id === tabSel.athleteId)) {
+    state.activeAthleteId = tabSel.athleteId;
+    const ath = state.athletes.find((a) => a.id === tabSel.athleteId);
+    if (tabSel.testId && ath?.tests?.some((t) => t.id === tabSel.testId)) {
+      state.activeTestId = tabSel.testId;
+    } else if (ath?.tests?.length) {
+      state.activeTestId = ath.tests[0].id;
+    }
+  } else {
+    saveTabActiveSelection(state.activeAthleteId, state.activeTestId);
+  }
+})();
 
 let detectedStaticLogo = null; // { src: dataUrl, rawPath: '/assets/default-logo.svg', path: ... }
 let staticLogoProbeFinished = false;
@@ -134,7 +169,8 @@ async function probeStaticDefaultLogo() {
       (curCustom && !curCustom.startsWith("data:image/"))
     ) {
       state.labSettings.branding.customLogoDataUrl = "";
-      saveState(state);
+      saveTabActiveSelection(state.activeAthleteId, state.activeTestId);
+  saveState(state);
     }
     if (state.labSettings.branding.showLogoOnReport === undefined) {
       state.labSettings.branding.showLogoOnReport = true;
@@ -1084,18 +1120,193 @@ function buildRawInnocorCsvString(inn, { delimiter = ";", decimalComma = true } 
   return lines.join("\r\n");
 }
 
+function buildRawSrmCsvString(srmRows, { delimiter = ";", decimalComma = true } = {}) {
+  const fmtN = (v, dec = 1) => {
+    if (typeof v !== "number" || !Number.isFinite(v)) return "";
+    const s = v.toFixed(dec);
+    return decimalComma ? s.replace(".", ",") : s;
+  };
+  const headers = ["Række", "Tid", "Sekunder", "Effekt (Watt)", "Kadence (RPM)", "Puls (bpm)", "Fart (km/t)"];
+  const lines = [headers.join(delimiter)];
+  for (const r of srmRows || []) {
+    lines.push([
+      r.seq ?? "",
+      r.timeStr || "",
+      fmtN(r.sec, (r.sec % 1 !== 0) ? 1 : 0),
+      typeof r.watt === "number" ? Math.round(r.watt) : "",
+      typeof r.cad === "number" ? Math.round(r.cad) : "",
+      typeof r.hr === "number" && r.hr >= 30 ? Math.round(r.hr) : "",
+      fmtN(r.speed, 1)
+    ].join(delimiter));
+  }
+  return lines.join("\r\n");
+}
+
 function openRawInnocorModal(arg = null) {
   const test = getActiveTest();
   const ath = getActiveAthlete();
-  const isContextObj = arg && typeof arg === "object" && !Array.isArray(arg.series) && ("innocor" in arg || "onResetRawData" in arg);
-  const inn = isContextObj
-    ? arg.innocor
-    : ((arg && Array.isArray(arg.series)) ? arg : test?.innocor);
+  const isSrmMode = Boolean(arg && typeof arg === "object" && arg.rawKind === "srm");
 
   const modal = document.getElementById("rawInnocorModal");
   const titleEl = document.getElementById("rawInnocorModalTitle");
   const body = document.getElementById("rawInnocorModalBody");
-  if (!inn || !modal || !body) return;
+  if (!modal || !body) return;
+
+  // ============================================================================
+  // SRM RAW DATA MODAL (Same toolbar, Export CSV, Copy TSV & Reset Raw Data UX as Innocor!)
+  // ============================================================================
+  if (isSrmMode) {
+    const srmPack = arg.srmRaw;
+    if (!srmPack) return;
+    const srmRows = unpackSrmRawRows(srmPack);
+    if (titleEl) titleEl.textContent = arg.slotLabel || "Rå SRM-cykeldata";
+
+    const aoFromSec = typeof arg.allOutStartSec === "number" ? arg.allOutStartSec : null;
+    const aoToSec = typeof arg.allOutEndSec === "number" ? arg.allOutEndSec : null;
+    const sprintTimesSet = new Set(arg.sprintStartTimes || []);
+    const dtTxt = `${srmPack.dt || 0.5}s`;
+    const downsampledNote = srmPack.origCount && srmPack.origCount > srmRows.length
+      ? ` (komprimeret fra ${srmPack.origCount} rækker)`
+      : "";
+
+    body.innerHTML = `
+      <div class="raw-modal-toolbar mb-12">
+        <div class="raw-modal-meta">
+          <div><strong>SRM-fil / kilde:</strong> <code>${esc(srmPack.fileName || "SRM-data")}</code>${srmPack.note ? ` · <span class="help-text">${esc(srmPack.note)}</span>` : ""}</div>
+          <div class="help-text">${srmRows.length} målinger (${esc(dtTxt)} interval)${downsampledNote} · Varighed: ${Math.round(srmPack.totalDurationSec || 0)}s${srmPack.hasHrColumn ? " · Inkl. puls" : " · Uden puls"}</div>
+        </div>
+
+        <div class="raw-modal-actions">
+          ${arg.onTriggerFileReplace ? `
+            <button type="button" id="rawModalReplaceFileBtn" class="btn btn-secondary btn-xs" title="Upload en anden SRM .txt-fil">
+              📂 Skift SRM-fil
+            </button>
+          ` : ""}
+          ${arg.onOpenPasteReplace ? `
+            <button type="button" id="rawModalPasteSheetBtn" class="btn btn-secondary btn-xs" title="Indsæt ny SRM-tekst fra udklipsholder (Ctrl+V)">
+              📋 Indsæt SRM-tekst (Ctrl+V)
+            </button>
+          ` : ""}
+          <button type="button" id="rawModalCopyTsvBtn" class="btn btn-ghost btn-xs" title="Kopiér SRM-rådata til udklipsholder (klar til Excel eller Google Sheets)">
+            📄 Kopiér
+          </button>
+          <button type="button" id="rawModalExportCsvBtn" class="btn btn-primary btn-xs" title="Download SRM-rådata som semikolon-separeret CSV til dansk Excel">
+            ⬇️ Eksportér CSV
+          </button>
+          ${arg.onResetRawData ? `
+            <button type="button" id="rawModalToggleResetBtn" class="btn btn-danger btn-xs" title="Fjern og nulstil disse SRM-rådata">
+              🗑️ Nulstil SRM-data
+            </button>
+          ` : ""}
+        </div>
+      </div>
+
+      <div id="rawModalResetConfirmBox" class="raw-reset-confirm-box hidden mb-12">
+        <div class="flex-between" style="gap:12px;flex-wrap:wrap;">
+          <div>
+            <strong style="color:#991b1b;">⚠️ Nulstil og slet indlæste SRM-rådata?</strong>
+            <div class="help-text" style="color:#7f1d1d;margin-top:2px;">
+              Dine submax-laktatmålinger og Innocor VO2-data berøres ikke.
+            </div>
+            <label class="checkbox-inline mt-8" style="font-size:12px;font-weight:600;color:#0f1d2d;">
+              <input type="checkbox" id="rawModalClearStepGasChk" checked />
+              <span>${esc(arg.clearValuesCheckboxLabel || "Ryd samtidig de overførte SRM Watt- og RPM-tal fra felterne")}</span>
+            </label>
+          </div>
+          <div class="btn-group">
+            <button type="button" id="rawModalCancelResetBtn" class="btn btn-ghost btn-xs">Annullér</button>
+            <button type="button" id="rawModalConfirmResetBtn" class="btn btn-danger btn-sm">🗑️ Slet SRM-data nu</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="table-responsive" style="max-height:58vh;border:1px solid var(--border-color);border-radius:8px;">
+        <table class="data-table">
+          <thead>
+            <tr><th>#</th><th>Tid</th><th>Effekt (Watt)</th><th>Kadence (RPM)</th><th>Puls (bpm)</th><th>Fart (km/t)</th><th>Fase</th></tr>
+          </thead>
+          <tbody>
+            ${srmRows.map((r) => {
+              const inAllOut = aoFromSec !== null && aoToSec !== null && r.sec >= aoFromSec - 0.1 && r.sec <= aoToSec + 0.1;
+              const isSprintHit = sprintTimesSet.has(r.timeStr);
+              const rowBg = isSprintHit ? "background:#faf5ff;" : (inAllOut ? "background:#fffbeb;" : "");
+              const phasePill = isSprintHit
+                ? `<span class="badge badge-neutral" style="background:#f3e8ff;color:#6b21a8;border-color:#d8b4fe;font-size:10px;">⚡ Peak Sprint</span>`
+                : (inAllOut ? `<span class="badge badge-warning" style="font-size:10px;">🔥 5m All-Out</span>` : "");
+              return `
+                <tr style="${rowBg}">
+                  <td class="mono"><strong>${r.seq}</strong></td>
+                  <td class="mono">${esc(r.timeStr)}</td>
+                  <td class="mono"><strong>${r.watt} W</strong></td>
+                  <td class="mono">${r.cad > 0 ? `${r.cad} rpm` : "–"}</td>
+                  <td class="mono">${r.hr ?? "–"}</td>
+                  <td class="mono">${typeof r.speed === "number" ? r.speed.toFixed(1) : "–"}</td>
+                  <td>${phasePill}</td>
+                </tr>`;
+            }).join("")}
+          </tbody>
+        </table>
+      </div>
+    `;
+
+    modal.classList.remove("hidden");
+
+    document.getElementById("rawModalReplaceFileBtn")?.addEventListener("click", () => {
+      if (arg.onTriggerFileReplace) arg.onTriggerFileReplace();
+    });
+    document.getElementById("rawModalPasteSheetBtn")?.addEventListener("click", () => {
+      modal.classList.add("hidden");
+      if (arg.onOpenPasteReplace) arg.onOpenPasteReplace();
+    });
+    document.getElementById("rawModalCopyTsvBtn")?.addEventListener("click", async () => {
+      const tsv = buildRawSrmCsvString(srmRows, { delimiter: "\t", decimalComma: true });
+      try {
+        await navigator.clipboard.writeText(tsv);
+        const btn = document.getElementById("rawModalCopyTsvBtn");
+        if (btn) {
+          const orig = btn.textContent;
+          btn.textContent = "✓ Kopieret!";
+          setTimeout(() => { btn.textContent = orig; }, 1800);
+        }
+      } catch {
+        alert("Kunne ikke kopiere automatisk — brug Eksportér CSV i stedet.");
+      }
+    });
+    document.getElementById("rawModalExportCsvBtn")?.addEventListener("click", () => {
+      const csvContent = "\uFEFF" + buildRawSrmCsvString(srmRows, { delimiter: ";", decimalComma: true });
+      const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
+      const url = URL.createObjectURL(blob);
+      const aName = String(arg.athleteName || ath?.profile?.name || "udoever").toLowerCase().replace(/[^a-z0-9æøå]+/gi, "-").replace(/^-|-$/g, "");
+      const tLbl = String(arg.testLabel || test?.label || "srm").toLowerCase().replace(/[^a-z0-9æøå]+/gi, "-").replace(/^-|-$/g, "");
+      const dStr = arg.testDate || test?.date || new Date().toISOString().slice(0, 10);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `srm-raadata-${aName}-${tLbl}-${dStr}.csv`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1500);
+    });
+
+    const confirmBox = document.getElementById("rawModalResetConfirmBox");
+    document.getElementById("rawModalToggleResetBtn")?.addEventListener("click", () => confirmBox?.classList.toggle("hidden"));
+    document.getElementById("rawModalCancelResetBtn")?.addEventListener("click", () => confirmBox?.classList.add("hidden"));
+    document.getElementById("rawModalConfirmResetBtn")?.addEventListener("click", () => {
+      const clearVals = Boolean(document.getElementById("rawModalClearStepGasChk")?.checked);
+      modal.classList.add("hidden");
+      if (arg.onResetRawData) arg.onResetRawData(clearVals);
+    });
+    return;
+  }
+
+  // ============================================================================
+  // INNOCOR RAW DATA MODAL
+  // ============================================================================
+  const isContextObj = arg && typeof arg === "object" && !Array.isArray(arg.series) && ("innocor" in arg || "onResetRawData" in arg);
+  const inn = isContextObj
+    ? arg.innocor
+    : ((arg && Array.isArray(arg.series)) ? arg : test?.innocor);
+  if (!inn) return;
 
   const slotLabel = (isContextObj && arg.slotLabel) || "Rå Innocor-tidsserie";
   if (titleEl) titleEl.textContent = slotLabel;
@@ -1209,7 +1420,6 @@ function openRawInnocorModal(arg = null) {
   });
 
   document.getElementById("rawModalExportCsvBtn")?.addEventListener("click", () => {
-    // UTF-8 BOM + semicolon + Danish decimal comma opens cleanly in Danish Excel in 1 double-click!
     const csvContent = "\uFEFF" + buildRawInnocorCsvString(inn, { delimiter: ";", decimalComma: true });
     const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
     const url = URL.createObjectURL(blob);
@@ -2280,11 +2490,17 @@ function mergeTestListsSmart(localTests = [], remoteTests = [], deletedTestIdsSe
         const resolvedAllOutWatt = (pMp.allOutWattCleared || primaryIsStrictlyNewer)
           ? (pMp.allOutWatt ?? null)
           : (pMp.allOutWatt ?? (sMp.allOutWattCleared ? null : sMp.allOutWatt) ?? null);
+        const locSrmLen = getSrmRawCount(pMp.srmRaw);
+        const secSrmLen = getSrmRawCount(sMp.srmRaw);
+        const bestMpSrmRaw = primaryIsStrictlyNewer
+          ? (pMp.srmRaw ?? null)
+          : (locSrmLen >= secSrmLen ? (pMp.srmRaw || sMp.srmRaw || null) : (sMp.srmRaw || pMp.srmRaw || null));
         winner.maxPhase = {
           ...sMp,
           ...pMp,
           allOutWatt: resolvedAllOutWatt,
           srmAllOut: primaryIsStrictlyNewer ? (pMp.srmAllOut ?? null) : (pMp.srmAllOut || sMp.srmAllOut || null),
+          srmRaw: bestMpSrmRaw,
           targetAllOutWatt: isCyc ? null : (pMp.targetAllOutWatt ?? null),
           steps: mergeStepsPreservingMeasurements(pMp.steps, sMp.steps, { primaryIsNewer: primaryIsStrictlyNewer, isMaxPhase: true, isCycling: isCyc }),
           innocor: bestMpInnocor
@@ -2481,6 +2697,32 @@ function mergeRemoteAthletesIntoState(remoteAthletes) {
 }
 
 function bindEvents() {
+  // Multi-Window / Multi-Tab Sync on the SAME computer:
+  // Absorbs edits made in another browser window/tab without changing THIS window's active athlete or test!
+  window.addEventListener("storage", (ev) => {
+    if (!ev.key || !ev.key.startsWith("vo2_laktat_lab_state") || !ev.newValue) return;
+    try {
+      const incoming = JSON.parse(ev.newValue);
+      if (!incoming || !Array.isArray(incoming.athletes)) return;
+      const myActiveAthId = state.activeAthleteId;
+      const myActiveTestId = state.activeTestId;
+      if (incoming.labSettings) {
+        state.labSettings = { ...state.labSettings, ...incoming.labSettings };
+      }
+      mergeRemoteAthletesIntoState(incoming.athletes);
+      // Strictly keep this window's own selected athlete & test!
+      if (myActiveAthId && state.athletes.some((a) => a.id === myActiveAthId)) {
+        state.activeAthleteId = myActiveAthId;
+        const myAth = state.athletes.find((a) => a.id === myActiveAthId);
+        if (myActiveTestId && myAth?.tests?.some((t) => t.id === myActiveTestId)) {
+          state.activeTestId = myActiveTestId;
+        }
+      }
+      saveTabActiveSelection(state.activeAthleteId, state.activeTestId);
+      renderHeaderAndTabs();
+    } catch {}
+  });
+
   const searchInp = document.getElementById("athleteSearchInput");
   const ddMenu = document.getElementById("athleteDropdownMenu");
   const ddBtn = document.getElementById("athleteDropdownToggleBtn");

@@ -1248,6 +1248,8 @@ export async function initIpadHelperMode() {
   let sessionState = null;
   let syncBadgeState = "connecting"; // 'online' | 'saving' | 'offline' | 'locked' | 'wiped'
   let backupsDrawerOpen = false;
+  let lockedModalMinimized = false;
+  let lockedModalTab = "results"; // 'results' | 'archive'
   let pushTimer = null;
   let isApplyingSnap = false;
 
@@ -2356,6 +2358,185 @@ export async function initIpadHelperMode() {
       </div>`;
   }
 
+  function renderLockedFullModalHtml() {
+    if (!sessionState || sessionState.status !== "locked" || lockedModalMinimized) return "";
+
+    const isCycling = sessionState.modality === "cycling";
+    const isPureRamp = Boolean(sessionState.isPureRunningMax || sessionState.protocolType === "vo2_max");
+    const unit = sessionState.unit || (isCycling ? "Watt" : "km/t");
+    const steps = Array.isArray(sessionState.steps) ? sessionState.steps : [];
+    const maxPhaseSteps = Array.isArray(sessionState.maxPhaseSteps) ? sessionState.maxPhaseSteps : [];
+    const ms = sessionState.maxSummary || {};
+    const pps = (sessionState.peakPowerAttempts || []).filter((p) => p && (p.maxWatt || p.avgWatt));
+    const backups = Object.values(loadIpadLocalBackups()).sort((a, b) => (b.savedAt || 0) - (a.savedAt || 0));
+
+    const recordedMainSteps = steps.filter(
+      (s) => s && (s.lactate !== null || s.hr !== null || String(s.startTime || "").trim() || String(s.endTime || "").trim())
+    );
+    const stepsToDisplay = recordedMainSteps.length > 0 ? recordedMainSteps : steps;
+    const anyHrInMain = stepsToDisplay.some((s) => s?.hr !== null && s?.hr !== undefined && s?.hr !== "");
+
+    const kpiBadges = [];
+    if (ms.endLactate !== null && ms.endLactate !== undefined && ms.endLactate !== "") {
+      kpiBadges.push(`<div class="ilk-kpi"><span class="ilk-lbl">Slut-laktat</span><strong class="ilk-val">${ms.endLactate} mmol/L</strong></div>`);
+    }
+    if (ms.measuredMaxHr) {
+      kpiBadges.push(`<div class="ilk-kpi"><span class="ilk-lbl">Maxpuls</span><strong class="ilk-val">${ms.measuredMaxHr} bpm</strong></div>`);
+    }
+    if (ms.borgPeak) {
+      kpiBadges.push(`<div class="ilk-kpi"><span class="ilk-lbl">Borg RPE</span><strong class="ilk-val">${ms.borgPeak}</strong></div>`);
+    }
+    if (isCycling && ms.allOutWatt) {
+      kpiBadges.push(`<div class="ilk-kpi"><span class="ilk-lbl">5 min All-Out</span><strong class="ilk-val">${ms.allOutWatt} W</strong></div>`);
+    }
+    if (isCycling && pps.length) {
+      pps.forEach((p, idx) => {
+        const txt = p.avgWatt
+          ? `${p.durationSec || 6}s: ${p.avgWatt} W${p.maxWatt ? ` (peak ${p.maxWatt} W)` : ""}`
+          : `${p.maxWatt} W`;
+        kpiBadges.push(`<div class="ilk-kpi is-purple"><span class="ilk-lbl">Sprint #${idx + 1}</span><strong class="ilk-val">${esc(txt)}</strong></div>`);
+      });
+    }
+
+    const stepRowsTableHtml = stepsToDisplay.map((st, idx) => {
+      const tSpan = (st.startTime || st.endTime) ? `${st.startTime || "–"} → ${st.endTime || "–"}` : "–";
+      const valCol = isPureRamp
+        ? `${Number(st.inclinePct) || 0} %`
+        : (st.lactate !== null && st.lactate !== undefined && st.lactate !== "" ? `<strong>${st.lactate} mM</strong>` : "–");
+      return `
+        <tr>
+          <td><strong>${esc(st.name || `Interval ${idx + 1}`)}</strong></td>
+          <td class="mono">${st.intensity !== null && st.intensity !== undefined && st.intensity !== "" ? `${esc(st.intensity)} ${esc(unit)}` : "–"}</td>
+          <td class="mono">${esc(tSpan)}</td>
+          <td class="mono">${valCol}</td>
+          ${anyHrInMain ? `<td class="mono">${st.hr ?? "–"}</td>` : ""}
+        </tr>`;
+    }).join("");
+
+    const recordedRamp2 = maxPhaseSteps.filter((s) => s && (String(s.startTime || "").trim() || String(s.endTime || "").trim() || s.hr !== null));
+    const ramp2Html = (!isCycling && sessionState.isCombined && recordedRamp2.length > 0)
+      ? `
+        <div style="margin-top:12px;">
+          <div style="font-size:12px;font-weight:800;color:#991b1b;margin-bottom:4px;text-transform:uppercase;">Del 2 · Max-Rampe (${recordedRamp2.length} min)</div>
+          <div class="table-responsive">
+            <table class="data-table">
+              <thead><tr><th>Minut</th><th>Fart</th><th>Tid</th><th>Hældning</th></tr></thead>
+              <tbody>
+                ${recordedRamp2.map((msRow, i) => `
+                  <tr>
+                    <td><strong>${esc(msRow.name || `Min ${i}–${i + 1}`)}</strong></td>
+                    <td class="mono">${msRow.intensity ? `${esc(msRow.intensity)} km/t` : "–"}</td>
+                    <td class="mono">${esc(`${msRow.startTime || "–"} → ${msRow.endTime || "–"}`)}</td>
+                    <td class="mono"><strong>${Number(msRow.inclinePct) || 0} %</strong></td>
+                  </tr>`).join("")}
+              </tbody>
+            </table>
+          </div>
+        </div>`
+      : "";
+
+    const resultsBodyHtml = `
+      ${kpiBadges.length ? `<div class="ilk-kpi-grid mb-12">${kpiBadges.join("")}</div>` : ""}
+      <div class="table-responsive" style="max-height:44vh;border:1px solid #cbd5e1;border-radius:9px;">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>Trin</th>
+              <th>Intensitet</th>
+              <th>Tid (start → slut)</th>
+              <th>${isPureRamp ? "Hældning" : "Laktat"}</th>
+              ${anyHrInMain ? `<th>Puls</th>` : ""}
+            </tr>
+          </thead>
+          <tbody>
+            ${stepRowsTableHtml || `<tr><td colspan="5" class="help-text">Ingen trindata registreret på denne session.</td></tr>`}
+          </tbody>
+        </table>
+      </div>
+      ${ramp2Html}
+    `;
+
+    const archiveBodyHtml = backups.length === 0
+      ? `<div style="padding:24px;text-align:center;" class="help-text">Ingen lokale sikkerhedskopier gemt i iPad-arkivet endnu.</div>`
+      : `
+        <div class="flex-between mb-8" style="flex-wrap:wrap;gap:8px;">
+          <span class="help-text">Alle tests på denne iPad gemmes lokalt som sikkerhedskopi og kan kopieres som tekst.</span>
+          <button type="button" id="ipadModalClearAllBackupsBtn" class="btn btn-danger btn-xs">🗑️ Slet hele arkivet (${backups.length})</button>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:8px;max-height:50vh;overflow-y:auto;padding-right:2px;">
+          ${backups.map((b) => {
+            const isThisSession = b.sessionId === params.sessionId;
+            const filledSteps = (b.steps || []).filter((s) => s.lactate !== null || s.hr !== null || s.endTime).length;
+            return `
+              <div class="ilk-archive-item ${isThisSession ? "is-current-bkp" : ""}">
+                <div>
+                  <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                    <strong>${esc(b.title || "Test")}</strong>
+                    ${isThisSession ? `<span class="badge badge-success">Seneste test</span>` : ""}
+                    <span class="badge ${b.status === "locked" ? "badge-neutral" : "badge-warning"}">${b.status === "locked" ? "🔒 Lukket" : "Aktiv"}</span>
+                  </div>
+                  <div class="help-text" style="margin-top:2px;">
+                    Gemt: ${new Date(b.savedAt).toLocaleString("da-DK")} · ${filledSteps}/${(b.steps || []).length} trin${b.maxSummary?.endLactate ? ` · Slut-laktat: ${b.maxSummary.endLactate} mM` : ""}
+                  </div>
+                </div>
+                <div class="btn-group">
+                  <button type="button" class="btn btn-secondary btn-xs ipad-copy-bkp" data-bsid="${esc(b.sessionId)}">📋 Kopiér data</button>
+                  <button type="button" class="btn btn-danger btn-xs ipad-del-bkp" data-bsid="${esc(b.sessionId)}">🗑️ Slet</button>
+                </div>
+              </div>`;
+          }).join("")}
+        </div>`;
+
+    return `
+      <div id="ipadLockedOverlayModal" class="ipad-locked-backdrop" role="dialog" aria-modal="true" aria-labelledby="ipadLockedModalTitle">
+        <div class="ipad-locked-modal-card">
+          <div class="ipad-locked-banner-head">
+            <div class="ilk-head-left">
+              <div class="ilk-lock-shield" aria-hidden="true">🔒</div>
+              <div>
+                <div class="ilk-status-pill">FORBINDELSEN TIL PC ER LUKKET · INGEN LIVE-SYNK</div>
+                <h2 id="ipadLockedModalTitle" class="ilk-main-title">${esc(sessionState.title || "Test afsluttet")}</h2>
+                <div class="ilk-sub">Alle indtastede tal er overført og gemt i iPad'ens lokale arkiv.${sessionState.testDate ? ` · Dato: ${esc(formatDobDanish(sessionState.testDate))}` : ""}</div>
+              </div>
+            </div>
+            <button type="button" id="ipadMinimizeLockedModalBtn" class="btn btn-ghost btn-xs ilk-peek-btn" title="Se det låste indtastningsskema i baggrunden">
+              👁️ Se skema bagved
+            </button>
+          </div>
+
+          <div class="ilk-nav-bar">
+            <div class="ilk-tabs">
+              <button type="button" class="ilk-tab-btn ${lockedModalTab !== "archive" ? "active" : ""}" data-lktab="results">
+                📊 Resultater fra seneste test
+              </button>
+              <button type="button" class="ilk-tab-btn ${lockedModalTab === "archive" ? "active" : ""}" data-lktab="archive">
+                📂 Arkiv på denne iPad (${backups.length})
+              </button>
+            </div>
+            <button type="button" id="ipadCopyLatestLockedTestBtn" class="btn btn-secondary btn-xs">
+              📋 Kopiér seneste test
+            </button>
+          </div>
+
+          <div class="ilk-modal-body">
+            ${lockedModalTab === "archive" ? archiveBodyHtml : resultsBodyHtml}
+          </div>
+
+          <div class="ilk-modal-footer">
+            <span class="help-text">💡 Scan en ny QR-kode fra hovedcomputeren, når næste udøver skal testes.</span>
+            <div class="btn-group">
+              ${lockedModalTab !== "archive" ? `
+                <button type="button" id="ipadJumpToArchiveBtn" class="btn btn-primary btn-sm">📂 Åbn lokalt arkiv (${backups.length})</button>
+              ` : `
+                <button type="button" id="ipadBackToResultsBtn" class="btn btn-secondary btn-sm">← Tilbage til testresultater</button>
+              `}
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
   function renderIpadScreen() {
     const bCount = Object.keys(loadIpadLocalBackups()).length;
 
@@ -2534,7 +2715,11 @@ export async function initIpadHelperMode() {
               <button type="button" id="ipadFinishAndLockBtn" class="btn btn-accent btn-xs" style="padding:6px 11px;font-weight:800;">
                 🔒 Afslut
               </button>
-            ` : ""}
+            ` : `
+              <button type="button" id="ipadReopenLockedModalBtn" class="btn btn-danger btn-xs" style="padding:6px 11px;font-weight:800;">
+                🔒 Forbindelse lukket (Vis oversigt)
+              </button>
+            `}
           </div>
         </div>
 
@@ -2616,8 +2801,9 @@ export async function initIpadHelperMode() {
         ` : ""}
 
         ${isLocked ? `
-          <div class="lac-baseline-notice info mb-8" style="font-size:13px;">
-            <strong>🔒 Testen er afsluttet — forbindelse lukket.</strong> iPad'en lytter og sender ikke længere data. En lokal sikkerhedskopi ligger gemt under <em>📂 Backups</em>.
+          <div class="ipad-locked-inline-strip mb-8">
+            <div><strong>🔒 FORBINDELSEN ER LUKKET</strong> — Testen er afsluttet, og iPad'en sender ikke længere data til PC.</div>
+            <button type="button" id="ipadReopenLockedModalInlineBtn" class="btn btn-primary btn-xs">📊 Vis afslutnings-modal &amp; arkiv</button>
           </div>
         ` : ""}
 
@@ -2695,6 +2881,7 @@ export async function initIpadHelperMode() {
             </div>
           ` : ""}
         </div>
+        ${renderLockedFullModalHtml()}
       </div>`;
 
     updateTopStatusIconOnly();
@@ -2758,7 +2945,50 @@ export async function initIpadHelperMode() {
 
   function bindBackupDrawerEvents() {
     document.getElementById("ipadToggleBackupsBtn")?.addEventListener("click", () => {
-      backupsDrawerOpen = !backupsDrawerOpen;
+      if (sessionState?.status === "locked") {
+        lockedModalMinimized = false;
+        lockedModalTab = "archive";
+      } else {
+        backupsDrawerOpen = !backupsDrawerOpen;
+      }
+      renderIpadScreen();
+    });
+    document.getElementById("ipadMinimizeLockedModalBtn")?.addEventListener("click", () => {
+      lockedModalMinimized = true;
+      renderIpadScreen();
+    });
+    document.getElementById("ipadReopenLockedModalBtn")?.addEventListener("click", () => {
+      lockedModalMinimized = false;
+      renderIpadScreen();
+    });
+    document.getElementById("ipadReopenLockedModalInlineBtn")?.addEventListener("click", () => {
+      lockedModalMinimized = false;
+      renderIpadScreen();
+    });
+    document.getElementById("ipadJumpToArchiveBtn")?.addEventListener("click", () => {
+      lockedModalTab = "archive";
+      renderIpadScreen();
+    });
+    document.getElementById("ipadBackToResultsBtn")?.addEventListener("click", () => {
+      lockedModalTab = "results";
+      renderIpadScreen();
+    });
+    rootEl.querySelectorAll(".ilk-tab-btn").forEach((b) => {
+      b.addEventListener("click", () => {
+        lockedModalTab = b.dataset.lktab === "archive" ? "archive" : "results";
+        renderIpadScreen();
+      });
+    });
+    document.getElementById("ipadCopyLatestLockedTestBtn")?.addEventListener("click", (ev) => {
+      const b = loadIpadLocalBackups()[params.sessionId] || sessionState;
+      if (!b) return;
+      const txt = formatBackupAsTabSeparatedText(b);
+      navigator.clipboard?.writeText(txt);
+      ev.currentTarget.textContent = "✅ Kopieret!";
+    });
+    document.getElementById("ipadModalClearAllBackupsBtn")?.addEventListener("click", () => {
+      if (!confirm("Slet ALLE lokale sikkerhedskopier i iPad-arkivet permanent?")) return;
+      saveIpadLocalBackups({});
       renderIpadScreen();
     });
     document.getElementById("ipadCloseBackupsDrawerBtn")?.addEventListener("click", () => {
@@ -3133,6 +3363,8 @@ export async function initIpadHelperMode() {
       if (!confirm("Afslut testen? Dine indtastninger gemmes som sikkerhed på iPad'en og overføres til PC, hvorefter forbindelsen lukkes helt.")) return;
       if (pushTimer) { clearTimeout(pushTimer); pushTimer = null; }
       sessionState.status = "locked";
+      lockedModalMinimized = false;
+      lockedModalTab = "results";
       sessionState.hasIpadEdits = true;
       syncBadgeState = "locked";
       upsertSingleIpadBackup(params.sessionId, sessionState, params);
@@ -3197,6 +3429,7 @@ export async function initIpadHelperMode() {
           } else {
             sessionState.status = "locked";
           }
+          lockedModalMinimized = false;
           syncBadgeState = "locked";
           upsertSingleIpadBackup(params.sessionId, sessionState, params);
           shutdownIpadLiveConnections(true);

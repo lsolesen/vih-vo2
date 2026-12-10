@@ -3,7 +3,7 @@ import { installGlobalFocusGuard, restorePendingFocus, captureCurrentFocusBefore
 // js/views/data-view.js — Tab 1: Compact session strip, Innocor upload (updates athlete profile & theoretical HRmax), interactive timeline + step & max table
 import { parseInnocorCsv, parseInnocorFile, ensureMonotonicInnocorTimeline, parsePastedStepsFromOldSheet, autoDetectStepIntervals, autoSliceContinuousStepIntervals, autoSliceContinuousRampIntervals, detectPauseSplitInSingleInnocor, extractStepAveragesFromInnocor, findRowRangeByEndTime, findPeakVo2Window } from "../innocor-parser.js";
 import { ensureMaxPhaseOnTest } from "../storage.js";
-import { parseSrmText, parseSrmFile, analyzeSrmAllOut, analyzeSrmPeakSprints, computeBestRollingSprintWindow, svgSrmAllOutSparkline } from "../srm-parser.js";
+import { parseSrmText, parseSrmFile, analyzeSrmAllOut, analyzeSrmPeakSprints, computeBestRollingSprintWindow, svgSrmAllOutSparkline, packCompactSrmRaw, getSrmRawCount, encodeSrmTupleString, decodeSrmTupleEntry } from "../srm-parser.js";
 import { analyzeTest, calcTheoreticalMaxHr } from "../physiology.js";
 import { svgInnocorTimeline } from "../charts-svg.js";
 import { buildAnomalyAlertsHtml, bindAnomalyAlertEvents } from "../anomaly-banner.js";
@@ -265,6 +265,9 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
     : "";
 
   const activeSrmAllOut = isCycling ? (isCombined ? mp.srmAllOut : test.srmAllOut) : null;
+  const activeSrmAoRaw = isCycling ? (isCombined ? (mp.srmRaw || test.srmRaw) : test.srmRaw) : null;
+  const srmAoRowCount = getSrmRawCount(activeSrmAoRaw) || activeSrmAllOut?.sampleCount || 0;
+
   const srmAllOutBarHtml = isCycling && (isCombined || isPureMax)
     ? (activeSrmAllOut
         ? `
@@ -275,27 +278,23 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
                 <div class="srm-strip-title">
                   <span>⚡ SRM All-Out: <code>${esc(activeSrmAllOut.fileName || "SRM-data")}</code></span>
                   <span class="srm-metric-pill is-watt">Gns: <strong>${activeSrmAllOut.avgWatt} W</strong></span>
-                  <span class="srm-metric-pill">0,5s Peak: <strong>${activeSrmAllOut.peakWatt} W</strong></span>
+                  <span class="srm-metric-pill">${(activeSrmAllOut.sampleIntervalSec || 0.5) >= 5 ? `${activeSrmAllOut.sampleIntervalSec}s` : "0,5s"} Peak: <strong>${activeSrmAllOut.peakWatt} W</strong></span>
                   ${activeSrmAllOut.avgCadence ? `<span class="srm-metric-pill is-rpm">🔄 <strong>${activeSrmAllOut.avgCadence} RPM</strong>${activeSrmAllOut.maxCadence ? ` (max ${activeSrmAllOut.maxCadence})` : ""}</span>` : ""}
                   ${activeSrmAllOut.maxHr ? `<span class="srm-metric-pill is-hr">❤️ Max: <strong>${activeSrmAllOut.maxHr} bpm</strong></span>` : ""}
                 </div>
-                <div class="help-text">Varighed: ${activeSrmAllOut.durationSec}s · 1-minuts pacing og RPM overført til tabellen (kun kompakt resumé ~1 KB gemt).</div>
+                <div class="help-text">${activeSrmAllOut.isFromCombinedFile ? `Udtrukket fra samlet SRM-fil (${esc(activeSrmAllOut.startTimeStr)}–${esc(activeSrmAllOut.endTimeStr)} · ${activeSrmAllOut.durationSec}s)` : `Varighed: ${activeSrmAllOut.durationSec}s`} · 1-minuts pacing og RPM overført til tabellen.</div>
               </div>
             </div>
             <div class="btn-group">
-              <label class="btn btn-secondary btn-xs" style="cursor:pointer;">
-                📂 Skift SRM
-                <input id="srmAllOutFileInput" type="file" accept=".txt,.csv,.tsv,*/*" hidden />
-              </label>
-              <button type="button" id="openPasteSrmAllOutBtn" class="btn btn-ghost btn-xs">📋 Indsæt tekst</button>
-              <button type="button" id="clearSrmAllOutBtn" class="btn btn-ghost btn-xs" style="color:#b91c1c;" title="Fjern indlæst SRM-resumé">✕</button>
+              <input id="srmAllOutFileInput" type="file" accept=".txt,.csv,.tsv,*/*" hidden />
+              <button type="button" id="viewRawSrmAllOutBtn" class="btn btn-secondary btn-xs" title="Se, eksportér, skift eller nulstil SRM-rådata">📋 SRM Rådata${srmAoRowCount ? ` (${srmAoRowCount})` : ""}</button>
             </div>
           </div>`
         : `
-          <div id="srmAllOutDropZone" class="srm-import-strip mb-12" title="Træk SRM .txt-filen fra 5-min All-Out herind, eller brug knapperne">
+          <div id="srmAllOutDropZone" class="srm-import-strip mb-12" title="Træk SRM .txt-filen herind (virker også med en samlet fil for hele testen!), eller brug knapperne">
             <div>
-              <strong style="font-size:12.5px;color:#78350f;">⚡ SRM Cykeldata (5 min All-Out):</strong>
-              <span class="help-text" style="color:#92400e;">Upload SRM <code>.txt</code>-fil (træk-og-slip virker også) eller indsæt fritekst — udfylder Gns. Watt, 1-minuts pacing, RPM og Maxpuls.</span>
+              <strong style="font-size:12.5px;color:#78350f;">⚡ SRM Cykeldata (5 min All-Out eller samlet SRM-fil):</strong>
+              <span class="help-text" style="color:#92400e;">Upload SRM <code>.txt</code>-fil eller indsæt fritekst — genkender også en samlet fil med både submax, All-Out og Peak sprints!</span>
             </div>
             <div class="btn-group">
               <label class="btn btn-secondary btn-xs" style="cursor:pointer;border-color:#f59e0b;background:#fff;">
@@ -484,25 +483,49 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
           <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
             ${(analysis.powerProfile?.bestAvgSprintWatt || analysis.powerProfile?.bestPeakWatt) ? `
               <span class="badge badge-neutral" style="background:#f3e8ff;color:#581c87;border-color:#d8b4fe;font-size:12px;">
-                ${analysis.powerProfile.bestAvgSprintWatt ? `Bedste ${analysis.powerProfile.bestDurationSec || 6}s Gns: <strong>${Math.round(analysis.powerProfile.bestAvgSprintWatt)} W</strong> (${analysis.powerProfile.bestAvgSprintWkg ? analysis.powerProfile.bestAvgSprintWkg.toFixed(2) + " W/kg" : "–"}) · ` : ""}Peak (0,5s): <strong>${analysis.powerProfile.bestPeakWatt ? Math.round(analysis.powerProfile.bestPeakWatt) + " W" : "–"}</strong>${analysis.powerProfile.bestPeakWkg ? ` (${analysis.powerProfile.bestPeakWkg.toFixed(2)} W/kg)` : ""}${analysis.powerProfile.bestMaxRpm ? ` · ${analysis.powerProfile.bestMaxRpm} RPM` : ""}${analysis.powerProfile.aprWatt ? ` · <span title="Anaerob Effektreserve (APR) = Peak Sprint Watt minus 5-min All-Out MAP Watt." style="text-decoration:underline dotted;cursor:help;">APR: +${Math.round(analysis.powerProfile.aprWatt)} W</span>` : ""}
+                ${analysis.powerProfile.bestAvgSprintWatt ? `Bedste ${analysis.powerProfile.bestDurationSec || 6}s Gns: <strong>${Math.round(analysis.powerProfile.bestAvgSprintWatt)} W</strong> (${analysis.powerProfile.bestAvgSprintWkg ? analysis.powerProfile.bestAvgSprintWkg.toFixed(2) + " W/kg" : "–"}) · ` : ""}Peak (${(test.srmPeakSummary?.sampleIntervalSec || 0.5) >= 1 ? `${test.srmPeakSummary.sampleIntervalSec}s` : "0,5s"}): <strong>${analysis.powerProfile.bestPeakWatt ? Math.round(analysis.powerProfile.bestPeakWatt) + " W" : "–"}</strong>${analysis.powerProfile.bestPeakWkg ? ` (${analysis.powerProfile.bestPeakWkg.toFixed(2)} W/kg)` : ""}${analysis.powerProfile.bestMaxRpm ? ` · ${analysis.powerProfile.bestMaxRpm} RPM` : ""}${analysis.powerProfile.aprWatt ? ` · <span title="Anaerob Effektreserve (APR) = Peak Sprint Watt minus 5-min All-Out MAP Watt." style="text-decoration:underline dotted;cursor:help;">APR: +${Math.round(analysis.powerProfile.aprWatt)} W</span>` : ""}
               </span>` : ""}
             <div class="btn-group">
-              <label class="btn btn-secondary btn-xs" style="cursor:pointer;border-color:#d8b4fe;background:#fff;color:#6b21a8;">
-                📂 Upload SRM Peak (.txt)
-                <input id="srmPeakFileInput" type="file" accept=".txt,.csv,.tsv,*/*" multiple hidden />
-              </label>
-              <button type="button" id="openPasteSrmPeakBtn" class="btn btn-ghost btn-xs" style="border:1px solid #e9d5ff;background:#fff;color:#6b21a8;">📋 Indsæt SRM-tekst</button>
-              ${test.srmPeakSummary ? `<button type="button" id="clearSrmPeakBtn" class="btn btn-ghost btn-xs" style="color:#b91c1c;" title="Fjern SRM-data fra Peak Power">✕</button>` : ""}
+              <input id="srmPeakFileInput" type="file" accept=".txt,.csv,.tsv,*/*" multiple hidden />
+              ${test.srmPeakSummary
+                ? `<button type="button" id="viewRawSrmPeakBtn" class="btn btn-secondary btn-xs" style="border-color:#d8b4fe;background:#fff;color:#6b21a8;" title="Se, eksportér, skift eller nulstil SRM-rådata for Peak Power">📋 SRM Rådata${(getSrmRawCount(test.srmPeakRaw) || getSrmRawCount(test.srmRaw) || getSrmRawCount(mp.srmRaw)) ? ` (${getSrmRawCount(test.srmPeakRaw) || getSrmRawCount(test.srmRaw) || getSrmRawCount(mp.srmRaw)})` : ""}</button>`
+                : `
+                  <label class="btn btn-secondary btn-xs" style="cursor:pointer;border-color:#d8b4fe;background:#fff;color:#6b21a8;" onclick="document.getElementById('srmPeakFileInput')?.click(); return false;">
+                    📂 Upload SRM Peak (.txt)
+                  </label>
+                  <button type="button" id="openPasteSrmPeakBtn" class="btn btn-ghost btn-xs" style="border:1px solid #e9d5ff;background:#fff;color:#6b21a8;">📋 Indsæt SRM-tekst</button>
+                `
+              }
             </div>
           </div>
         </div>
         <div class="card-body">
-          ${test.srmPeakSummary ? `
-            <div class="srm-peak-loaded-bar mb-10">
-              <span>⚡ <strong>SRM Peak:</strong> <code>${esc(test.srmPeakSummary.fileName || "SRM Peak")}</code> · ${test.srmPeakSummary.detectedSprintsCount || 1} spurt(er) fundet (${test.srmPeakSummary.sampleIntervalSec || 0.5}s opløsning)${test.srmPeakSummary.maxHr ? ` · SRM Maxpuls: <strong>${test.srmPeakSummary.maxHr} bpm</strong>` : ""}</span>
-              <span class="help-text">Ændrer du <strong>Sek</strong> herunder, genberegnes <strong>Gns. Watt</strong>, <strong>Gns. W/kg</strong> og <strong>Gns. RPM</strong> automatisk!</span>
-            </div>
-          ` : ""}
+          ${(() => {
+            const detectedSprintDt = Number(
+              test.srmPeakSummary?.sampleIntervalSec ??
+              test.peakPowerAttempts?.find((a) => a?.srmBurst?.dt)?.srmBurst?.dt ??
+              0
+            );
+            const isCoarseSprintDt = detectedSprintDt > 1.0;
+            const dtDisplay = detectedSprintDt > 0 ? `${String(detectedSprintDt).replace(".", ",")} sek` : "0,5 sek";
+            return `
+              ${test.srmPeakSummary ? `
+                <div class="srm-peak-loaded-bar mb-10">
+                  <span>⚡ <strong>SRM Peak:</strong> <code>${esc(test.srmPeakSummary.fileName || "SRM Peak")}</code> · ${test.srmPeakSummary.detectedSprintsCount || 1} spurt(er) fundet (${esc(dtDisplay)} opløsning)${test.srmPeakSummary.maxHr ? ` · SRM Maxpuls: <strong>${test.srmPeakSummary.maxHr} bpm</strong>` : ""}</span>
+                  <span class="help-text">Ændrer du <strong>Sek</strong> herunder, genberegnes <strong>Gns. Watt</strong>, <strong>Gns. W/kg</strong> og <strong>Gns. RPM</strong> automatisk!</span>
+                </div>
+              ` : ""}
+              ${isCoarseSprintDt ? `
+                <div class="srm-coarse-sprint-warning mb-10" role="alert">
+                  <div class="scsw-icon">⚠️</div>
+                  <div class="scsw-body">
+                    <strong>Lav tidsopløsning på sprintdata (${esc(dtDisplay)} interval i SRM-filen)</strong>
+                    <div>En kort eksplosiv spurt udjævnes kraftigt ved måleintervaller over 1 sekund, så både Peak Watt og 6-sekunders Gns. Watt undervurderes. <strong>Anbefaling:</strong> Optag sprint-/peak-testen separat på SRM med <strong>0,5 sekunders opløsning</strong> (eller højst 1,0 sek) for valide sprintdata.</div>
+                  </div>
+                </div>
+              ` : ""}
+            `;
+          })()}
           <div class="grid-2col">
             ${[0, 1].map((i) => {
               const att = test.peakPowerAttempts?.[i] || { label: `Sprint #${i + 1}`, maxWatt: null, avgWatt: null, durationSec: 6, maxRpm: null, avgRpm: null };
@@ -526,7 +549,7 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
                     </div>
 
                     <div class="compact-field">
-                      <label title="Højeste 0,5s målepunkt i spurten">Peak (0,5s)</label>
+                      <label title="Højeste enkeltmåling i spurten">Peak (${(att.srmBurst?.dt || test.srmPeakSummary?.sampleIntervalSec || 0.5) >= 1 ? `${att.srmBurst?.dt || test.srmPeakSummary?.sampleIntervalSec}s` : "0,5s"})</label>
                       <input type="text" inputmode="numeric" class="compact-input pw-max" style="font-weight:700;" data-pwi="${i}" placeholder="f.eks. 810" value="${att.maxWatt ?? ""}" />
                     </div>
 
@@ -1417,8 +1440,8 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
         const maxStartPt = innObj.series.find((p) => p.seqRow >= maxStart);
         const minValidTimelineSec = (maxStartPt?.sec ?? 0) - 35;
 
-        // Only keep existing Del 2 endTimes in 1-file mode if they actually lie on the post-pause timeline (not relative 01:00..05:00 stopwatch times!)
-        const preserveMaxPhaseTimings = hasUserEnteredStepTimings(test.maxPhase.steps, false) &&
+        // Only keep existing Del 2 endTimes in 1-file mode if the user/iPad explicitly entered them AND they lie on the post-pause timeline!
+        const preserveMaxPhaseTimings = (test.maxPhase.steps || []).some((ms) => Boolean(ms?.timeEnteredByUser || ms?.fromIpad)) &&
           (test.maxPhase.steps || []).some((ms) => {
             const m = String(ms?.endTime || "").trim().match(/^(\d{1,3})[:.](\d{2})$/);
             if (!m) return false;
@@ -3708,24 +3731,15 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
   });
 
   if (isCycling) {
-    const applySrmAllOutParsed = (parsed) => {
-      if (!parsed?.ok) return alert(parsed?.error || "Kunne ikke læse SRM-filen.");
-      flushVisibleMaxInputsToState();
+    const parseMmSsToSecLocal = (s) => {
+      if (!s) return null;
+      const p = String(s).split(":").map(Number);
+      if (p.some((x) => !Number.isFinite(x))) return null;
+      return p.length === 3 ? p[0] * 3600 + p[1] * 60 + p[2] : p[0] * 60 + (p[1] || 0);
+    };
 
-      if (parsed.detectedKind === "peak" && parsed.rows.length > 10) {
-        const proceed = confirm(
-          `Denne SRM-fil ligner en Peak/Sprint-optagelse (peak ${parsed.peakWatt} W med hvilerul imellem).\n\n` +
-          `Klik OK hvis du alligevel vil indlæse den på 5-min All-Out — eller klik Annullér for i stedet at overføre den til Del 3 (Peak Power)!`
-        );
-        if (!proceed) {
-          applySrmPeakParsedList([parsed]);
-          return;
-        }
-      }
-
-      const aoRes = analyzeSrmAllOut(parsed);
-      if (!aoRes) return alert("Kunne ikke beregne 5-min All-Out fra SRM-data.");
-
+    const populateAllOutFieldsFromAnalysis = (aoRes, rawPack) => {
+      if (!aoRes) return false;
       const curMeasHr = numOrNull(test.sessionMetrics?.measuredMaxHr) || 0;
       if (aoRes.maxHr && aoRes.maxHr > curMeasHr) {
         test.sessionMetrics.measuredMaxHr = aoRes.maxHr;
@@ -3736,12 +3750,13 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
       if (isCombined) {
         ensureMaxPhaseOnTest(test);
         test.maxPhase.srmAllOut = aoRes;
+        if (rawPack) test.maxPhase.srmRaw = rawPack;
         test.maxPhase.allOutWatt = aoRes.avgWatt;
         test.maxPhase.allOutWattCleared = false;
         test.maxPhase.allOutDurationSec = Math.round(aoRes.durationSec) || 300;
 
         const existingSteps = Array.isArray(test.maxPhase.steps) ? test.maxPhase.steps : [];
-        const splitCount = Math.max(aoRes.minuteSplits.length, existingSteps.length);
+        const splitCount = Math.min(5, Math.max(aoRes.minuteSplits.length, existingSteps.length || 5));
         const mergedMinSteps = [];
 
         for (let idx = 0; idx < splitCount; idx++) {
@@ -3757,8 +3772,8 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
           mergedMinSteps.push({
             id: prev?.id || `ms_${Date.now()}_${idx + 1}`,
             name: prev?.name || sp?.label || `Min ${idx}–${idx + 1}`,
-            startTime: prev?.startTime || (isSeparateMaxFile || !hasInnocorSeries ? `${String(idx).padStart(2, "0")}:00` : ""),
-            endTime: prev?.endTime || (isSeparateMaxFile || !hasInnocorSeries ? `${String(idx + 1).padStart(2, "0")}:00` : ""),
+            startTime: prev?.startTime || (isSeparateMaxFile || !hasInnocorSeries ? (sp?.startTimeStr || `${String(idx).padStart(2, "0")}:00`) : ""),
+            endTime: prev?.endTime || (isSeparateMaxFile || !hasInnocorSeries ? (sp?.endTimeStr || `${String(idx + 1).padStart(2, "0")}:00`) : ""),
             intensity: minW,
             userEnteredIntensity: Boolean(minW !== null),
             intensityCleared: false,
@@ -3781,13 +3796,14 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
         }
       } else {
         test.srmAllOut = aoRes;
+        if (rawPack) test.srmRaw = rawPack;
         if (!test.maxData) test.maxData = {};
         test.maxData.intensity = aoRes.avgWatt;
         test.maxData.userEnteredMaxInt = true;
         test.maxData.intensityCleared = false;
 
         const existingSteps = Array.isArray(test.steps) ? test.steps : [];
-        const splitCount = Math.max(aoRes.minuteSplits.length, existingSteps.length);
+        const splitCount = Math.min(5, Math.max(aoRes.minuteSplits.length, existingSteps.length || 5));
         const mergedSteps = [];
         for (let idx = 0; idx < splitCount; idx++) {
           const sp = aoRes.minuteSplits[idx];
@@ -3802,8 +3818,8 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
           mergedSteps.push({
             id: prev?.id || `s_${Date.now()}_${idx + 1}`,
             name: prev?.name || sp?.label || `Min ${idx}–${idx + 1}`,
-            startTime: prev?.startTime || (!hasInnocorSeries ? `${String(idx).padStart(2, "0")}:00` : ""),
-            endTime: prev?.endTime || (!hasInnocorSeries ? `${String(idx + 1).padStart(2, "0")}:00` : ""),
+            startTime: prev?.startTime || (!hasInnocorSeries ? (sp?.startTimeStr || `${String(idx).padStart(2, "0")}:00`) : ""),
+            endTime: prev?.endTime || (!hasInnocorSeries ? (sp?.endTimeStr || `${String(idx + 1).padStart(2, "0")}:00`) : ""),
             intensity: minW,
             userEnteredIntensity: Boolean(minW !== null),
             cadence: sp?.avgCadence ?? prev?.cadence ?? null,
@@ -3824,11 +3840,100 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
           test.steps = mergedSteps;
         }
       }
+      return true;
+    };
 
+    const populatePeakSprintsFromAnalysis = (peakRes, rawPack) => {
+      if (!peakRes || !peakRes.sprints?.length) return false;
+      if (!Array.isArray(test.peakPowerAttempts) || test.peakPowerAttempts.length < 2) {
+        test.peakPowerAttempts = [
+          { label: "Sprint #1 (uden maske)", maxWatt: null, avgWatt: null, durationSec: 6, maxRpm: null, avgRpm: null },
+          { label: "Sprint #2 (uden maske)", maxWatt: null, avgWatt: null, durationSec: 6, maxRpm: null, avgRpm: null }
+        ];
+      }
+      const durs = [
+        Number(test.peakPowerAttempts[0]?.durationSec) || 6,
+        Number(test.peakPowerAttempts[1]?.durationSec) || 6
+      ];
+
+      if (peakRes.sprints.length >= 2) {
+        peakRes.sprints.slice(0, 2).forEach((sp, idx) => {
+          test.peakPowerAttempts[idx] = {
+            ...test.peakPowerAttempts[idx],
+            maxWatt: sp.maxWatt,
+            avgWatt: sp.avgWatt,
+            durationSec: durs[idx],
+            maxRpm: sp.maxRpm,
+            avgRpm: sp.avgRpm,
+            srmBurst: sp.srmBurst
+          };
+        });
+      } else {
+        const sp = peakRes.sprints[0];
+        const targetIdx = (test.peakPowerAttempts[0]?.maxWatt && !test.peakPowerAttempts[1]?.maxWatt) ? 1 : 0;
+        const recalc = computeBestRollingSprintWindow(sp.srmBurst.watts, sp.srmBurst.cads, sp.srmBurst.dt, durs[targetIdx]);
+        test.peakPowerAttempts[targetIdx] = {
+          ...test.peakPowerAttempts[targetIdx],
+          maxWatt: recalc.peakWatt,
+          avgWatt: recalc.avgWatt,
+          durationSec: durs[targetIdx],
+          maxRpm: recalc.maxRpm,
+          avgRpm: recalc.avgRpm,
+          srmBurst: sp.srmBurst
+        };
+      }
+
+      test.srmPeakSummary = peakRes.summary;
+      if (rawPack) test.srmPeakRaw = rawPack;
+
+      const curMeasHr = numOrNull(test.sessionMetrics?.measuredMaxHr) || 0;
+      if (peakRes.summary?.maxHr && peakRes.summary.maxHr > curMeasHr) {
+        test.sessionMetrics.measuredMaxHr = peakRes.summary.maxHr;
+      }
+      return true;
+    };
+
+    const applySrmAllOutParsed = (parsed) => {
+      document.getElementById("rawInnocorModal")?.classList.add("hidden");
+      if (!parsed?.ok) return alert(parsed?.error || "Kunne ikke læse SRM-filen.");
+      flushVisibleMaxInputsToState();
+
+      const rawPack = packCompactSrmRaw(parsed);
+
+      // Whole-session Combined SRM file (contains BOTH 5-min All-Out AND Peak Sprints in one recording, like `_050626.txt`!):
+      // Extract BOTH automatically in one go!
+      if (parsed.detectedKind === "combined") {
+        const aoRes = analyzeSrmAllOut(parsed);
+        const durs = [
+          Number(test.peakPowerAttempts?.[0]?.durationSec) || 6,
+          Number(test.peakPowerAttempts?.[1]?.durationSec) || 6
+        ];
+        const peakRes = analyzeSrmPeakSprints(parsed, durs);
+        if (aoRes) populateAllOutFieldsFromAnalysis(aoRes, rawPack);
+        if (peakRes?.sprints?.length) populatePeakSprintsFromAnalysis(peakRes, rawPack);
+        saveAndRender();
+        return;
+      }
+
+      if (parsed.detectedKind === "peak" && parsed.rows.length > 10) {
+        const proceed = confirm(
+          `Denne SRM-fil ligner en ren Peak/Sprint-optagelse (peak ${parsed.peakWatt} W med hvilerul imellem).\n\n` +
+          `Klik OK hvis du alligevel vil indlæse den på 5-min All-Out — eller klik Annullér for i stedet at overføre den til Del 3 (Peak Power)!`
+        );
+        if (!proceed) {
+          applySrmPeakParsedList([parsed]);
+          return;
+        }
+      }
+
+      const aoRes = analyzeSrmAllOut(parsed);
+      if (!aoRes) return alert("Kunne ikke beregne 5-min All-Out fra SRM-data.");
+      populateAllOutFieldsFromAnalysis(aoRes, rawPack);
       saveAndRender();
     };
 
     const applySrmPeakParsedList = (parsedList) => {
+      document.getElementById("rawInnocorModal")?.classList.add("hidden");
       const validParsed = (parsedList || []).filter((p) => p?.ok);
       if (!validParsed.length) {
         const firstErr = parsedList?.[0]?.error;
@@ -3836,6 +3941,24 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
       }
 
       flushVisibleMaxInputsToState();
+
+      // Whole-session Combined SRM file dropped onto Del 3 Peak Power: extract Peak Sprints AND also populate 5-min All-Out if empty (or on Combined/PureMax)!
+      if (validParsed.length === 1 && validParsed[0].detectedKind === "combined") {
+        const p0 = validParsed[0];
+        const rawPack = packCompactSrmRaw(p0);
+        const durs = [
+          Number(test.peakPowerAttempts?.[0]?.durationSec) || 6,
+          Number(test.peakPowerAttempts?.[1]?.durationSec) || 6
+        ];
+        const peakRes = analyzeSrmPeakSprints(p0, durs);
+        const aoRes = analyzeSrmAllOut(p0);
+        if (peakRes?.sprints?.length) populatePeakSprintsFromAnalysis(peakRes, rawPack);
+        if (aoRes && (isCombined || isPureMax)) {
+          populateAllOutFieldsFromAnalysis(aoRes, rawPack);
+        }
+        saveAndRender();
+        return;
+      }
 
       if (validParsed.length === 1 && validParsed[0].detectedKind === "allout" && (isCombined || isPureMax)) {
         const move = confirm(
@@ -3860,9 +3983,10 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
         Number(test.peakPowerAttempts[1]?.durationSec) || 6
       ];
 
-      let highestSrmHr = 0;
-
       if (validParsed.length >= 2) {
+        let highestSrmHr = 0;
+        const combinedRowsEncoded = [];
+        let timeOffset = 0;
         validParsed.slice(0, 2).forEach((p, idx) => {
           const res = analyzeSrmPeakSprints(p, [durs[idx], durs[idx]]);
           if (res?.summary?.maxHr > highestSrmHr) highestSrmHr = res.summary.maxHr;
@@ -3878,54 +4002,166 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
               srmBurst: bestSp.srmBurst
             };
           }
+          const pk = packCompactSrmRaw(p, 750);
+          if (pk?.rowsEncoded?.length) {
+            for (const entry of pk.rowsEncoded) {
+              const t = decodeSrmTupleEntry(entry);
+              combinedRowsEncoded.push(encodeSrmTupleString(t[0] + timeOffset, t[1], t[2], t[3], t[4]));
+            }
+            timeOffset += (p.totalDurationSec || 0) + 10;
+          }
         });
+        const namesJoined = validParsed.slice(0, 2).map((p) => p.fileName).join(" + ");
         test.srmPeakSummary = {
-          fileName: validParsed.slice(0, 2).map((p) => p.fileName).join(" + "),
+          fileName: namesJoined,
           importedAt: new Date().toISOString(),
           sampleIntervalSec: validParsed[0].sampleIntervalSec || 0.5,
           detectedSprintsCount: 2,
           maxHr: highestSrmHr || null
         };
+        test.srmPeakRaw = {
+          fileName: namesJoined,
+          dt: validParsed[0].sampleIntervalSec || 0.5,
+          origCount: combinedRowsEncoded.length,
+          totalDurationSec: timeOffset,
+          hasHrColumn: highestSrmHr > 0,
+          rowsEncoded: combinedRowsEncoded
+        };
+        const curMeasHr = numOrNull(test.sessionMetrics?.measuredMaxHr) || 0;
+        if (highestSrmHr > curMeasHr) test.sessionMetrics.measuredMaxHr = highestSrmHr;
       } else {
+        const rawPack = packCompactSrmRaw(validParsed[0]);
         const res = analyzeSrmPeakSprints(validParsed[0], durs);
         if (!res || !res.sprints.length) return alert("Ingen spurter fundet i SRM-filen.");
-        if (res.summary?.maxHr > highestSrmHr) highestSrmHr = res.summary.maxHr;
-
-        if (res.sprints.length >= 2) {
-          res.sprints.slice(0, 2).forEach((sp, idx) => {
-            test.peakPowerAttempts[idx] = {
-              ...test.peakPowerAttempts[idx],
-              maxWatt: sp.maxWatt,
-              avgWatt: sp.avgWatt,
-              durationSec: durs[idx],
-              maxRpm: sp.maxRpm,
-              avgRpm: sp.avgRpm,
-              srmBurst: sp.srmBurst
-            };
-          });
-        } else {
-          const sp = res.sprints[0];
-          const targetIdx = (test.peakPowerAttempts[0]?.maxWatt && !test.peakPowerAttempts[1]?.maxWatt) ? 1 : 0;
-          const recalc = computeBestRollingSprintWindow(sp.srmBurst.watts, sp.srmBurst.cads, sp.srmBurst.dt, durs[targetIdx]);
-          test.peakPowerAttempts[targetIdx] = {
-            ...test.peakPowerAttempts[targetIdx],
-            maxWatt: recalc.peakWatt,
-            avgWatt: recalc.avgWatt,
-            durationSec: durs[targetIdx],
-            maxRpm: recalc.maxRpm,
-            avgRpm: recalc.avgRpm,
-            srmBurst: sp.srmBurst
-          };
-        }
-        test.srmPeakSummary = res.summary;
-      }
-
-      const curMeasHr = numOrNull(test.sessionMetrics?.measuredMaxHr) || 0;
-      if (highestSrmHr > curMeasHr) {
-        test.sessionMetrics.measuredMaxHr = highestSrmHr;
+        populatePeakSprintsFromAnalysis(res, rawPack);
       }
 
       saveAndRender();
+    };
+
+    const resetSrmAllOutData = (clearExtractedWatts = true) => {
+      if (isCombined && test.maxPhase) {
+        delete test.maxPhase.srmAllOut;
+        delete test.maxPhase.srmRaw;
+        if (clearExtractedWatts) {
+          test.maxPhase.allOutWatt = null;
+          test.maxPhase.allOutWattCleared = true;
+          for (const ms of test.maxPhase.steps || []) {
+            ms.intensity = null;
+            ms.userEnteredIntensity = false;
+            ms.intensityCleared = true;
+            ms.inclineOrWkg = null;
+            ms.cadence = null;
+          }
+        }
+      } else {
+        delete test.srmAllOut;
+        delete test.srmRaw;
+        if (clearExtractedWatts) {
+          if (test.maxData) {
+            test.maxData.intensity = null;
+            test.maxData.userEnteredMaxInt = false;
+            test.maxData.intensityCleared = true;
+          }
+          for (const st of test.steps || []) {
+            st.intensity = null;
+            st.userEnteredIntensity = false;
+            st.inclineOrWkg = null;
+            st.cadence = null;
+          }
+        }
+      }
+      saveAndRender();
+    };
+
+    const resetSrmPeakData = (clearExtractedWatts = true) => {
+      delete test.srmPeakSummary;
+      delete test.srmPeakRaw;
+      if (Array.isArray(test.peakPowerAttempts)) {
+        for (const att of test.peakPowerAttempts) {
+          if (!att) continue;
+          delete att.srmBurst;
+          if (clearExtractedWatts) {
+            att.maxWatt = null;
+            att.avgWatt = null;
+            att.maxRpm = null;
+            att.avgRpm = null;
+          }
+        }
+      }
+      saveAndRender();
+    };
+
+    const openSrmRawModalForSlot = (slot = "allout") => {
+      if (!onOpenRawInnocor) return;
+      const aoObj = isCombined ? test.maxPhase?.srmAllOut : test.srmAllOut;
+      let rawPack = slot === "peak"
+        ? (test.srmPeakRaw || test.maxPhase?.srmRaw || test.srmRaw)
+        : (isCombined ? (test.maxPhase?.srmRaw || test.srmPeakRaw) : (test.srmRaw || test.srmPeakRaw));
+
+      // Fallback synthesized rawPack if test was imported in v98/v99 before srmRaw was stored!
+      if (!rawPack) {
+        if (slot === "peak" && Array.isArray(test.peakPowerAttempts)) {
+          const synthRows = [];
+          let tOff = 0;
+          for (const att of test.peakPowerAttempts) {
+            const b = att?.srmBurst;
+            if (b?.watts?.length) {
+              const dt = b.dt || 0.5;
+              b.watts.forEach((w, idx) => {
+                synthRows.push(encodeSrmTupleString(tOff + idx * dt, w, 0, b.cads?.[idx] || 0, 0));
+              });
+              tOff += b.watts.length * dt + 15;
+            }
+          }
+          if (synthRows.length) {
+            rawPack = {
+              fileName: test.srmPeakSummary?.fileName || "SRM Peak",
+              dt: test.srmPeakSummary?.sampleIntervalSec || 0.5,
+              origCount: synthRows.length,
+              totalDurationSec: tOff,
+              hasHrColumn: false,
+              rowsEncoded: synthRows
+            };
+          }
+        } else if (aoObj?.sparkWatts?.length) {
+          const synthRows = aoObj.sparkWatts.map((w, idx) => encodeSrmTupleString(idx * 5, w, 0, aoObj.avgCadence || 0, 0));
+          rawPack = {
+            fileName: aoObj.fileName || "SRM All-Out",
+            dt: 5,
+            origCount: aoObj.sampleCount || synthRows.length,
+            totalDurationSec: aoObj.durationSec || synthRows.length * 5,
+            hasHrColumn: false,
+            rowsEncoded: synthRows
+          };
+        }
+      }
+      if (!rawPack) return;
+
+      const sprintTimes = (test.peakPowerAttempts || [])
+        .map((a) => a?.srmBurst?.startTime)
+        .filter(Boolean);
+
+      onOpenRawInnocor({
+        rawKind: "srm",
+        srmRaw: rawPack,
+        slotLabel: slot === "peak" ? "SRM Rådata — Peak Power / Sprint" : "SRM Rådata — 5 min All-Out",
+        athleteName: prof.name || "udoever",
+        testDate: test.date || "",
+        testLabel: slot === "peak" ? `${test.label || "test"}-peak` : `${test.label || "test"}-allout`,
+        allOutStartSec: parseMmSsToSecLocal(aoObj?.startTimeStr),
+        allOutEndSec: parseMmSsToSecLocal(aoObj?.endTimeStr),
+        sprintStartTimes: sprintTimes,
+        clearValuesCheckboxLabel: slot === "peak"
+          ? "Ryd samtidig de overførte Peak Watt-, Gns. Watt- og RPM-tal fra Sprint #1 & #2"
+          : "Ryd samtidig de overførte SRM Watt- og RPM-tal fra 5 min All-Out",
+        onTriggerFileReplace: () => document.getElementById(slot === "peak" ? "srmPeakFileInput" : "srmAllOutFileInput")?.click(),
+        onOpenPasteReplace: () => openPasteSrmModal(slot),
+        onResetRawData: (clearVals) => {
+          if (slot === "peak") resetSrmPeakData(clearVals);
+          else resetSrmAllOutData(clearVals);
+        }
+      });
     };
 
     const openPasteSrmModal = (targetMode = "allout") => {
@@ -3940,12 +4176,12 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
 
       if (titleEl) {
         titleEl.textContent = targetMode === "peak"
-          ? "⚡ Indsæt SRM-tekst til Peak Power / Sprint"
-          : "⚡ Indsæt SRM-tekst til 5 min All-Out";
+          ? "⚡ Indsæt SRM-tekst (Peak Power eller samlet SRM-fil)"
+          : "⚡ Indsæt SRM-tekst (5 min All-Out eller samlet SRM-fil)";
       }
       ta.value = "";
       if (prevBox) {
-        prevBox.innerHTML = `<span class="help-text">Sæt SRM-data ind ovenfor (<code>Ctrl+V</code>) for straks at se beregnet Watt, Kadence (RPM) og Maxpuls.</span>`;
+        prevBox.innerHTML = `<span class="help-text">Sæt SRM-data ind ovenfor (<code>Ctrl+V</code>) for straks at se beregnet Watt, Kadence (RPM) og evt. både All-Out + Sprints ved samlet fil.</span>`;
       }
       modal.classList.remove("hidden");
       setTimeout(() => ta.focus(), 35);
@@ -3965,17 +4201,34 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
           if (prevBox) prevBox.innerHTML = `<span style="color:#b91c1c;font-weight:700;">⚠️ ${esc(parsed.error)}</span>`;
           return null;
         }
-        if (targetMode === "peak") {
-          const d0 = Number(test.peakPowerAttempts?.[0]?.durationSec) || 6;
-          const d1 = Number(test.peakPowerAttempts?.[1]?.durationSec) || 6;
+        const d0 = Number(test.peakPowerAttempts?.[0]?.durationSec) || 6;
+        const d1 = Number(test.peakPowerAttempts?.[1]?.durationSec) || 6;
+
+        if (parsed.detectedKind === "combined") {
+          const ao = analyzeSrmAllOut(parsed);
+          const pk = analyzeSrmPeakSprints(parsed, [d0, d1]);
+          if (prevBox) {
+            prevBox.innerHTML = `
+              <div style="color:#0f1d2d;">
+                <strong>✅ Samlet SRM-session genkendt (${Math.round(parsed.totalDurationSec / 60)} min · ${parsed.sampleIntervalSec}s interval) — overfører både All-Out og Peak Sprints:</strong>
+                <div class="mt-4 mono" style="font-size:12px;">
+                  ${ao ? `<div>• <strong>5 min All-Out (${esc(ao.startTimeStr)}–${esc(ao.endTimeStr)}):</strong> Gns. <strong>${ao.avgWatt} W</strong> (Peak ${ao.peakWatt} W)${ao.avgCadence ? ` · ${ao.avgCadence} RPM` : ""}</div>
+                  <div style="padding-left:12px;color:#475569;">Pacing: ${ao.minuteSplits.map((m) => `${m.label}: <strong>${m.avgWatt}W</strong>`).join(" · ")}</div>` : ""}
+                  ${pk?.sprints?.length ? pk.sprints.map((sp, idx) => `<div class="mt-4">• <strong>Sprint #${idx + 1} (@${esc(sp.startTimeStr)}):</strong> Peak = <strong>${sp.maxWatt} W</strong> · Gns = <strong>${sp.avgWatt} W</strong>${sp.maxRpm ? ` · ${sp.maxRpm} RPM` : ""}</div>`).join("") : ""}
+                  ${parsed.sampleIntervalSec > 1.0 && pk?.sprints?.length ? `<div class="mt-8" style="color:#9a3412;background:#fff7ed;border:1px solid #fdba74;border-radius:6px;padding:6px 8px;font-family:var(--font-sans);">⚠️ <strong>OBS (${String(parsed.sampleIntervalSec).replace(".", ",")}s opløsning):</strong> Måleinterval over 1 sek udjævner korte spurter kraftigt — optag helst Peak Sprint med <strong>0,5 sek</strong> opløsning på SRM for bedre sprintdata.</div>` : ""}
+                </div>
+              </div>`;
+          }
+        } else if (targetMode === "peak") {
           const res = analyzeSrmPeakSprints(parsed, [d0, d1]);
           if (prevBox && res) {
             prevBox.innerHTML = `
               <div style="color:#0f1d2d;">
                 <strong>✅ Fandt ${res.sprints.length} spurt(er) (${parsed.sampleIntervalSec}s opløsning):</strong>
                 <div class="mt-4 mono" style="font-size:12px;">
-                  ${res.sprints.map((sp, idx) => `<div>• <strong>Sprint #${idx + 1}</strong> (@${esc(sp.startTimeStr)}): Peak 0,5s = <strong>${sp.maxWatt} W</strong> · Bedste ${sp.durationSec}s gns = <strong>${sp.avgWatt} W</strong>${sp.maxRpm ? ` · Max <strong>${sp.maxRpm} RPM</strong> (${sp.durationSec}s: ${sp.avgRpm || "–"} RPM)` : ""}</div>`).join("")}
+                  ${res.sprints.map((sp, idx) => `<div>• <strong>Sprint #${idx + 1}</strong> (@${esc(sp.startTimeStr)}): Peak = <strong>${sp.maxWatt} W</strong> · Bedste ${sp.durationSec}s gns = <strong>${sp.avgWatt} W</strong>${sp.maxRpm ? ` · Max <strong>${sp.maxRpm} RPM</strong> (${sp.durationSec}s: ${sp.avgRpm || "–"} RPM)` : ""}</div>`).join("")}
                   ${res.summary.maxHr ? `<div class="mt-4">❤️ Højeste puls i filen: <strong>${res.summary.maxHr} bpm</strong></div>` : ""}
+                  ${parsed.sampleIntervalSec > 1.0 ? `<div class="mt-8" style="color:#9a3412;background:#fff7ed;border:1px solid #fdba74;border-radius:6px;padding:6px 8px;font-family:var(--font-sans);">⚠️ <strong>OBS (${String(parsed.sampleIntervalSec).replace(".", ",")}s opløsning):</strong> Måleinterval over 1 sek udjævner korte spurter kraftigt — optag helst Peak Sprint med <strong>0,5 sek</strong> opløsning på SRM for bedre sprintdata.</div>` : ""}
                 </div>
               </div>`;
           }
@@ -3986,7 +4239,7 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
               <div style="color:#0f1d2d;">
                 <strong>✅ SRM All-Out klar (${ao.durationSec}s aktivt arbejde):</strong>
                 <div class="mt-4 mono" style="font-size:12px;">
-                  <div>• 5-min Gns. Effekt: <strong>${ao.avgWatt} W</strong> (0,5s Peak: ${ao.peakWatt} W)${ao.avgCadence ? ` · Kadence: <strong>${ao.avgCadence} RPM</strong> (max ${ao.maxCadence} RPM)` : ""}${ao.maxHr ? ` · Maxpuls: <strong>${ao.maxHr} bpm</strong>` : ""}</div>
+                  <div>• 5-min Gns. Effekt: <strong>${ao.avgWatt} W</strong> (Peak: ${ao.peakWatt} W)${ao.avgCadence ? ` · Kadence: <strong>${ao.avgCadence} RPM</strong> (max ${ao.maxCadence} RPM)` : ""}${ao.maxHr ? ` · Maxpuls: <strong>${ao.maxHr} bpm</strong>` : ""}</div>
                   <div class="mt-4">• Minut-pacing: ${ao.minuteSplits.map((m) => `${m.label}: <strong>${m.avgWatt}W</strong>${m.avgCadence ? ` (${m.avgCadence}rpm)` : ""}`).join(" · ")}</div>
                 </div>
               </div>`;
@@ -4036,11 +4289,7 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
     });
 
     document.getElementById("openPasteSrmAllOutBtn")?.addEventListener("click", () => openPasteSrmModal("allout"));
-    document.getElementById("clearSrmAllOutBtn")?.addEventListener("click", () => {
-      if (isCombined && test.maxPhase) delete test.maxPhase.srmAllOut;
-      else delete test.srmAllOut;
-      saveAndRender();
-    });
+    document.getElementById("viewRawSrmAllOutBtn")?.addEventListener("click", () => openSrmRawModalForSlot("allout"));
 
     document.getElementById("srmPeakFileInput")?.addEventListener("change", async (e) => {
       const files = Array.from(e.target.files || []);
@@ -4071,15 +4320,7 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
     });
 
     document.getElementById("openPasteSrmPeakBtn")?.addEventListener("click", () => openPasteSrmModal("peak"));
-    document.getElementById("clearSrmPeakBtn")?.addEventListener("click", () => {
-      delete test.srmPeakSummary;
-      if (Array.isArray(test.peakPowerAttempts)) {
-        for (const att of test.peakPowerAttempts) {
-          if (att) delete att.srmBurst;
-        }
-      }
-      saveAndRender();
-    });
+    document.getElementById("viewRawSrmPeakBtn")?.addEventListener("click", () => openSrmRawModalForSlot("peak"));
   }
 
   restorePendingFocus(container);
