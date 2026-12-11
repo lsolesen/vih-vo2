@@ -1,9 +1,9 @@
-import { areTestsSameProtocolKind } from "../storage.js?v=128";
+import { areTestsSameProtocolKind } from "../storage.js?v=139";
 // js/views/overview-report-view.js — Tab 4: Clean Overview & Athlete Feedback Report (Photo / PNG / PDF)
-import { analyzeTest, calcTheoreticalMaxHr } from "../physiology.js?v=128";
-import { svgLactateAndHrChart, svgFatChoAreaChart, svgHrAndVo2Chart, buildTaylorTrafficLightsHtml, svgHighResMaxGasChart, svgCyclingPowerProfileChart } from "../charts-svg.js?v=128";
-import { buildZonesTablesHtml } from "./zones-view.js?v=128";
-import { buildAnomalyAlertsHtml, bindAnomalyAlertEvents } from "../anomaly-banner.js?v=128";
+import { analyzeTest, calcTheoreticalMaxHr } from "../physiology.js?v=139";
+import { svgLactateAndHrChart, svgFatChoAreaChart, svgHrAndVo2Chart, buildTaylorTrafficLightsHtml, svgHighResMaxGasChart, svgCyclingPowerProfileChart } from "../charts-svg.js?v=139";
+import { buildZonesTablesHtml } from "./zones-view.js?v=139";
+import { buildAnomalyAlertsHtml, bindAnomalyAlertEvents } from "../anomaly-banner.js?v=139";
 
 const KOND_NORMS_MALE = [
   { ageGroup: "5-14", minAge: 5, maxAge: 14, cuts: [38, 43, 51, 56] },
@@ -175,7 +175,7 @@ export function renderOverviewReportPage({ athlete, test, logoSrc = "", logoFall
   const unit = isRunning ? "km/t" : "Watt";
   const steps = analysis.enrichedSteps || [];
 
-  const otherSameModTests = (athlete?.tests || []).filter((t) => t.id !== test.id && areTestsSameProtocolKind(t, test));
+  const otherSameModTests = (athlete?.tests || []).filter((t) => t.id !== test.id && !t.isInvalidTest && areTestsSameProtocolKind(t, test));
   const compareEnabled = Boolean(test.reportCompareEnabled) && otherSameModTests.length > 0;
 
   const defaultRef = otherSameModTests[otherSameModTests.length - 1] || null;
@@ -427,7 +427,7 @@ export function renderOverviewReportPage({ athlete, test, logoSrc = "", logoFall
     const dispVo2Max = analysis.isMaxTest ? analysis.vo2MaxLmin : subExt?.extrapolatedVo2MaxLmin;
     const dispKond = analysis.isMaxTest ? analysis.kondital : subExt?.extrapolatedKondital;
     const dispVvo2 = analysis.estVvo2Max;
-    const stepMaxTitle = analysis.isMaxStepTest ? "VO2peak & Max-resultater" : (isSubmaxCutoff ? `Ekstrapoleret kapacitet (${esc(subExt.confidenceLabel)})` : "Maksimale resultater");
+    const stepMaxTitle = analysis.isMaxStepTest ? "VO2peak & Max-resultater" : (isSubmaxCutoff ? (subExt?.confidenceLabel ? `Ekstrapoleret kapacitet (${esc(subExt?.confidenceLabel)})` : "Ekstrapoleret kapacitet") : "Maksimale resultater");
 
     const maxBoxHtml = showMaxBox
       ? `
@@ -585,7 +585,7 @@ export function renderOverviewReportPage({ athlete, test, logoSrc = "", logoFall
       ${peakPowerSummary}
     `;
 
-    const stepHeroHighlight = (analysis.isMaxStepTest || isCombined)
+    const stepHeroHighlight = ((analysis.isMaxStepTest || isCombined) && !analysis.stoppedBeforeMax)
       ? `
         <div class="rep-hero-kpis" style="grid-template-columns: repeat(2, minmax(0, 1fr));margin-bottom:8px;">
           <div class="rep-hero-kpi kpi-kond">
@@ -601,7 +601,7 @@ export function renderOverviewReportPage({ athlete, test, logoSrc = "", logoFall
         </div>`
       : "";
 
-    const stepCriteriaAndNormRow = (analysis.isMaxStepTest || isCombined)
+    const stepCriteriaAndNormRow = ((analysis.isMaxStepTest || isCombined) && !analysis.stoppedBeforeMax)
       ? `
         <div class="step-criteria-and-norm-row">
           ${buildCompactCriteriaColumnHtml(analysis.taylorCriteria)}
@@ -667,7 +667,7 @@ export function renderOverviewReportPage({ athlete, test, logoSrc = "", logoFall
           <div class="rep-meta-pairs">
             <span><strong>Dato:</strong></span><span>${esc(test.date || "–")}</span>
             <span><strong>Højde / Vægt:</strong></span><span class="rep-hw-inline">${hwText}</span>
-            <span><strong>Protokol:</strong></span><span>${isCombined ? (isRunning ? "Kombineret (Submax + Max-Rampe)" : "Kombineret (Submax → 5 min All-Out → Peak Power)") : (isPureMax ? "Maksimal Rampetest" : (analysis.isMaxTest ? "Submax → Max" : "Submax trappetest"))}${isRunning && !isPureMax && test.fixedInclinePct ? ` (${test.fixedInclinePct}% submax hældning)` : ""}</span>
+            <span><strong>Protokol:</strong></span><span>${analysis.stoppedBeforeMax ? (isCombined ? "Kombineret (Stoppet før max)" : "Submax → Max (Stoppet før max)") : (isCombined ? (isRunning ? "Kombineret (Submax + Max-Rampe)" : "Kombineret (Submax → 5 min All-Out → Peak Power)") : (isPureMax ? "Maksimal Rampetest" : (analysis.isMaxTest ? "Submax → Max" : "Submax trappetest")))}${isRunning && !isPureMax && test.fixedInclinePct ? ` (${test.fixedInclinePct}% submax hældning)` : ""}</span>
           </div>
         </div>
         <div id="repCommentBlock" class="${String(test.coachFeedback || "").trim() ? "" : "hidden"}">

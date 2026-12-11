@@ -2,10 +2,10 @@
 // Includes: zero-flash boot, compact connection icon, toggleable standalone stopwatch with 30s pre-end warning,
 // default-closed HR column toggle, instant touch Time Quick-Picker, highlighted Submax incline,
 // non-overwriting auto-EndTime, locked Start-Now when filled, and Running Max-Ramp Incline (%) entry mode.
-import { generateQrSvg } from "./qr-svg.js?v=128";
-import { getFirestoreForLiveCapture, getCloudState } from "./cloud-sync.js?v=128";
-import { findRowRangeByEndTime, extractStepAveragesFromInnocor } from "./innocor-parser.js?v=128";
-import { findProtocolMeta, parseAthleteTags, DEFAULT_CATEGORIES, DEFAULT_LAB_SETTINGS } from "./storage.js?v=128";
+import { generateQrSvg } from "./qr-svg.js?v=139";
+import { getFirestoreForLiveCapture, getCloudState } from "./cloud-sync.js?v=139";
+import { findRowRangeByEndTime, extractStepAveragesFromInnocor } from "./innocor-parser.js?v=139";
+import { findProtocolMeta, parseAthleteTags, DEFAULT_CATEGORIES, DEFAULT_LAB_SETTINGS } from "./storage.js?v=139";
 
 const LIVE_COLLECTION = "vo2_live_captures";
 const IPAD_BACKUPS_KEY = "vo2_ipad_local_backups_v1";
@@ -213,7 +213,7 @@ export function evaluateLiveSubmaxLt2Guide(steps, { isCycling = false, isCombine
         bsln
       };
     }
-    if (lastLac >= 2.5) {
+    if (lastLac >= 2.9) {
       return {
         state: "yellow",
         dotLabel: "Obs start",
@@ -238,14 +238,14 @@ export function evaluateLiveSubmaxLt2Guide(steps, { isCycling = false, isCombine
   }
 
   const prevLac = lacs[n - 2];
-  const dLast = lastLac - prevLac;
-  const dPrev = n >= 3 ? prevLac - lacs[n - 3] : 0;
-  const riseOverBsln = lastLac - bsln;
-  const hasFlatStart = (lacs[1] - lacs[0]) <= 0.35 && bsln <= 2.5;
+  const dLast = +(lastLac - prevLac).toFixed(2);
+  const dPrev = n >= 3 ? +(prevLac - lacs[n - 3]).toFixed(2) : 0;
+  const riseOverBsln = +(lastLac - bsln).toFixed(2);
+  const hasFlatStart = +(lacs[1] - lacs[0]).toFixed(2) <= 0.35 && bsln <= 2.9;
 
   // --- SWEAT / SINGLE-DROP SPIKE GUARD (any step n >= 2) ---
   // Protects against a sudden huge jump directly from a flat baseline without any preceding rise!
-  if (dLast >= 2.1 && (prevLac - bsln) <= 0.45 && (n === 2 || dPrev <= 0.30)) {
+  if (dLast >= 2.1 && +(prevLac - bsln).toFixed(2) <= 0.45 && (n === 2 || dPrev <= 0.30)) {
     return {
       state: "orange",
       dotLabel: "Tjek dråbe",
@@ -288,7 +288,7 @@ export function evaluateLiveSubmaxLt2Guide(steps, { isCycling = false, isCombine
         bsln
       };
     }
-    if (bsln > 2.6) {
+    if (bsln > 2.9) {
       return {
         state: "yellow",
         dotLabel: "Høj Bsln",
@@ -316,7 +316,7 @@ export function evaluateLiveSubmaxLt2Guide(steps, { isCycling = false, isCombine
 
   // --- 3+ STEPS MEASURED ---
   // Unexpected mid/late drop check
-  if (dLast <= -0.45 && (prevLac - bsln) >= 1.0) {
+  if (dLast <= -0.45 && +(prevLac - bsln).toFixed(2) >= 1.0) {
     return {
       state: "yellow",
       dotLabel: "Fald på trin",
@@ -336,7 +336,7 @@ export function evaluateLiveSubmaxLt2Guide(steps, { isCycling = false, isCombine
   // 4) Clear exponential knee / acceleration (`dLast >= dPrev + 0.20`, OR steep sustained climb, OR >= +2.6 mM above Bsln)
   const hasTwoStepClimb = dPrev >= 0.25 && dLast >= 0.85;
   const hasExponentialKnee =
-    dLast >= dPrev + 0.20 ||
+    dLast >= +(dPrev + 0.20).toFixed(2) ||
     (dLast >= 1.25 && dPrev >= 0.60) ||
     (riseOverBsln >= 2.6 && dLast >= 0.75);
 
@@ -389,7 +389,7 @@ export function evaluateLiveSubmaxLt2Guide(steps, { isCycling = false, isCombine
   // YELLOW: Approaching or around LT2 (`Bsln + 1.1` to `+2.0 mM`, or already `>= Bsln + 2.0` without exponential confirmation / <5 points)
   const isAroundLt2Zone =
     riseOverBsln >= 1.10 ||
-    (riseOverBsln >= 0.85 && dLast >= 0.45 && dLast > dPrev + 0.15);
+    (riseOverBsln >= 0.85 && dLast >= 0.45 && dLast > +(dPrev + 0.15).toFixed(2));
 
   if (isAroundLt2Zone) {
     const missingFor5 = Math.max(1, 5 - n);
@@ -1473,6 +1473,12 @@ function formatBackupAsTabSeparatedText(b) {
   const unit = b.unit || (b.modality === "cycling" ? "Watt" : "km/t");
   const isRamp = Boolean(b.isPureRunningMax);
   const lines = [`${b.title} (${new Date(b.savedAt).toLocaleString("da-DK")})`];
+  const ai = b.athleteInfo || {};
+  const bioParts = [];
+  if (ai.activeWeightKg) bioParts.push(`Vægt: ${ai.activeWeightKg} kg`);
+  if (ai.activeHeightCm) bioParts.push(`Højde: ${ai.activeHeightCm} cm`);
+  if (ai.activeDob) bioParts.push(`Fødselsdato: ${formatDobDanish(ai.activeDob)}`);
+  if (bioParts.length) lines.push(bioParts.join(" · "));
   lines.push(["Trin", "Starttid", "Sluttid", `Intensitet (${unit})`, isRamp ? "Hældning (%)" : "Laktat (mM)", "Puls (bpm)"].join("\t"));
   for (const s of b.steps || []) {
     lines.push([
@@ -3167,7 +3173,7 @@ export async function initIpadHelperMode() {
                 ⏱ <span id="ipadTopbarMiniClock">${clockIsActive ? (secToMmSs(getTimerElapsedSec()) || "00:00") : "Ur"}</span>
               </button>
             ` : ""}
-            ${!isLocked && !sessionState.isPureMax && !sessionState.isPureRunningMax && sessionState.protocolType !== "vo2_max" ? `
+            ${isSubmaxLactateGuideApplicable() ? `
               <button type="button" id="ipadToggleLt2GuideBtn" class="ipad-top-toggle ${uiPrefs.showLt2Guide ? "active" : ""}" title="Vis/skjul LT2- og kurve-trafiklys i bunden af skærmen">
                 <span id="ipadTopbarLt2Dot" class="ipad-lt2-top-dot st-${computeCurrentLt2Eval().state}"></span> LT2-guide
               </button>

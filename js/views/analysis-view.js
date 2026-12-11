@@ -1,12 +1,12 @@
-import { areTestsSameProtocolKind } from "../storage.js?v=128";
-import { installGlobalFocusGuard, restorePendingFocus } from "../focus-guard.js?v=128";
+import { areTestsSameProtocolKind } from "../storage.js?v=139";
+import { installGlobalFocusGuard, restorePendingFocus } from "../focus-guard.js?v=139";
 // js/views/analysis-view.js — Tab 2: Visual curves, quick calculation table (NO 2/4 mM), manual LT1/LT2, supporting threshold graphs & protocol-aware diagnostics
-import { analyzeTest, analyzeFatigueAndRecovery, toFiniteNum } from "../physiology.js?v=128";
-import { svgLactateAndHrChart, svgHrAndVo2Chart, svgWassermanChart, svgFatChoAreaChart, svgVentilationRfChart, svgMaxTestMultiDevelopmentChart, svgHighResMaxGasChart, svgCyclingPowerProfileChart, buildCogganBenchmarkCardHtml, buildTaylorTrafficLightsHtml } from "../charts-svg.js?v=128";
+import { analyzeTest, analyzeFatigueAndRecovery, toFiniteNum } from "../physiology.js?v=139";
+import { svgLactateAndHrChart, svgHrAndVo2Chart, svgWassermanChart, svgFatChoAreaChart, svgVentilationRfChart, svgMaxTestMultiDevelopmentChart, svgHighResMaxGasChart, svgCyclingPowerProfileChart, buildCogganBenchmarkCardHtml, buildTaylorTrafficLightsHtml } from "../charts-svg.js?v=139";
 
 let activeCombinedAnalysisSubTab = "submax";
 let visualThresholdClickTarget = null; // null | "lt1" | "lt2"
-import { buildAnomalyAlertsHtml, bindAnomalyAlertEvents } from "../anomaly-banner.js?v=128";
+import { buildAnomalyAlertsHtml, bindAnomalyAlertEvents } from "../anomaly-banner.js?v=139";
 
 export function renderAnalysisPage({ athlete, test, onSave }) {
   installGlobalFocusGuard();
@@ -34,7 +34,10 @@ export function renderAnalysisPage({ athlete, test, onSave }) {
   }
 
   const isCycling = test.modality === "cycling";
-  const combinedSubTabsBarHtml = analysis.isCombinedTest
+  if (analysis.stoppedBeforeMax && activeCombinedAnalysisSubTab === "max") {
+    activeCombinedAnalysisSubTab = "submax";
+  }
+  const combinedSubTabsBarHtml = analysis.isCombinedTest && !analysis.stoppedBeforeMax
     ? `
       <div class="analysis-subtabs-bar">
         <button type="button" class="analysis-subtab-btn ${activeCombinedAnalysisSubTab === "submax" ? "active" : ""}" data-csub="submax">
@@ -49,11 +52,11 @@ export function renderAnalysisPage({ athlete, test, onSave }) {
       </div>`
     : "";
 
-  if (analysis.isCombinedTest && activeCombinedAnalysisSubTab === "max") {
+  if (analysis.isCombinedTest && !analysis.stoppedBeforeMax && activeCombinedAnalysisSubTab === "max") {
     renderCombinedMaxSubTab(container, test, analysis, insights, fatigueReport, unit, combinedSubTabsBarHtml, rerender);
     return;
   }
-  if (analysis.isCombinedTest && activeCombinedAnalysisSubTab === "profile") {
+  if (analysis.isCombinedTest && !analysis.stoppedBeforeMax && activeCombinedAnalysisSubTab === "profile") {
     renderCombinedProfileSubTab(container, athlete, test, analysis, insights, fatigueReport, unit, combinedSubTabsBarHtml, rerender);
     return;
   }
@@ -75,6 +78,7 @@ export function renderAnalysisPage({ athlete, test, onSave }) {
     : "";
 
   container.innerHTML = `
+    ${buildAnalysisInvalidTestBarHtml(test)}
     ${combinedSubTabsBarHtml}
     ${buildAnomalyAlertsHtml(test, analysis)}
     ${buildTopAnalysisWarningsHtml(insights, analysis, fatigueReport)}
@@ -126,14 +130,26 @@ export function renderAnalysisPage({ athlete, test, onSave }) {
           <div>
             <h2 style="margin:0;">Fastlæggelse af LT1 &amp; LT2</h2>
           </div>
-          ${analysis.isCombinedTest ? `
-            <span class="badge badge-neutral">${isCycling ? "Kombineret (Del 1: Submax)" : "Kombineret (Del 1: Submax trappe)"}</span>
-          ` : `
-            <div class="maxtest-inline-switch" role="group" aria-label="Skift mellem Submax og Trappetest til Max (ModDmax)" title="Markér om trappetesten blev kørt til udmattelse/max — ModDmax vises kun på Maxtest">
-              <button type="button" class="maxtest-sw-btn ${!test.isMaxTest ? "active" : ""}" data-set-max="0">Submax</button>
-              <button type="button" class="maxtest-sw-btn ${test.isMaxTest ? "active is-max" : ""}" data-set-max="1">✓ Maxtest (ModDmax)</button>
-            </div>
-          `}
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            ${analysis.isCombinedTest ? `
+              <span class="badge badge-neutral">${isCycling ? "Kombineret (Del 1: Submax)" : "Kombineret (Del 1: Submax trappe)"}</span>
+            ` : `
+              <div class="maxtest-inline-switch" role="group" aria-label="Skift mellem Submax og Trappetest til Max (ModDmax)" title="Markér om trappetesten var planlagt som Submax eller Trappetest til Max">
+                <button type="button" class="maxtest-sw-btn ${!test.isMaxTest ? "active" : ""}" data-set-max="0">Submax</button>
+                <button type="button" class="maxtest-sw-btn ${test.isMaxTest ? "active is-max" : ""}" data-set-max="1">✓ Maxtest${test.stoppedBeforeMax ? "" : " (ModDmax)"}</button>
+              </div>
+            `}
+            ${analysis.isPlannedMaxTest && !analysis.isPureMaxTest ? `
+              <label class="stopped-before-max-pill is-compact ${test.stoppedBeforeMax ? "is-active" : ""}" title="Beholder testtypen til sammenligning af alt før stoppet — men udregner hverken VO2peak, kondital eller ModDmax">
+                <input type="checkbox" id="avStoppedBeforeMax" ${test.stoppedBeforeMax ? "checked" : ""} />
+                <span>⏹ Stoppet før max – udregn ikke kondital</span>
+              </label>
+            ` : ""}
+            <label class="invalid-test-toggle-pill ${test.isInvalidTest ? "is-active" : ""}" title="Markér hele testen som dårlig/ugyldig — fjerner fejlmeldinger og udelader testen fra al statistik, Tværanalyse og Outliers">
+              <input type="checkbox" class="js-av-invalid-chk" ${test.isInvalidTest ? "checked" : ""} />
+              <span>🚫 Dårlig test</span>
+            </label>
+          </div>
         </div>
         <div class="card-body">
           <div style="background:#f0f7fc;border-left:4px solid #0f5c8a;border-radius:6px;padding:9px 12px;margin-bottom:12px;font-size:12.3px;color:#0f1d2d;line-height:1.45;">
@@ -292,7 +308,7 @@ export function renderAnalysisPage({ athlete, test, onSave }) {
     <div class="card">
       <div class="card-header">
         <div>
-          <h2>Data-analyse &amp; Kvalitetstjek (${analysis.isMaxTest ? (test.protocolType === "vo2_max" ? "Maksimal Rampetest / All-Out" : "Trappetest til Max") : "Submax Trappetest"})</h2>
+          <h2>Data-analyse &amp; Kvalitetstjek (${analysis.stoppedBeforeMax ? "Stoppet før max — kun submax-trin vurderes" : (analysis.isMaxTest ? (test.protocolType === "vo2_max" ? "Maksimal Rampetest / All-Out" : "Trappetest til Max") : "Submax Trappetest")})</h2>
           <p class="card-sub">Automatisk kontrol af steady-state (CV% VO2), linearitet, dataplauibilitet og VO2max-kriterier.</p>
         </div>
       </div>
@@ -311,23 +327,30 @@ export function renderAnalysisPage({ athlete, test, onSave }) {
   `;
 
   bindAnomalyAlertEvents(container, { test, analysis, onSaveAndRerender: rerender });
+  bindInvalidTestToggleEvents(container, test, rerender);
   container.querySelectorAll(".analysis-subtab-btn").forEach((b) => b.addEventListener("click", () => { activeCombinedAnalysisSubTab = b.dataset.csub; rerender(); }));
 
   // Direct Submax vs Maxtest (ModDmax) switcher right inside Fastlæggelse af LT1 & LT2!
   container.querySelectorAll(".maxtest-sw-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
       const wantMax = btn.dataset.setMax === "1";
-      if (Boolean(test.isMaxTest) === wantMax) return;
+      if (Boolean(test.isMaxTest) === wantMax && !test.stoppedBeforeMax) return;
       test.isMaxTest = wantMax;
-      if (wantMax) {
-        test.protocolType = "vo2_submax_to_max";
-        test.templateKey = isCycling ? "cycle_step_to_max" : "run_submax_to_max";
-      } else {
+      if (!wantMax) {
+        test.stoppedBeforeMax = false;
         test.protocolType = "submax_vo2";
         test.templateKey = isCycling ? "cycle_submax_step" : "run_submax_cutoff";
+      } else {
+        test.protocolType = "vo2_submax_to_max";
+        test.templateKey = isCycling ? "cycle_step_to_max" : "run_submax_to_max";
       }
       rerender();
     });
+  });
+
+  document.getElementById("avStoppedBeforeMax")?.addEventListener("change", (e) => {
+    test.stoppedBeforeMax = Boolean(e.target.checked);
+    rerender();
   });
 
   // Toggle visual click-to-place LT1 / LT2 buttons
@@ -478,7 +501,37 @@ export function renderAnalysisPage({ athlete, test, onSave }) {
   restorePendingFocus(container);
 }
 
+function bindInvalidTestToggleEvents(container, test, rerender) {
+  container.querySelectorAll(".js-av-invalid-chk").forEach((chk) => {
+    chk.addEventListener("change", (e) => {
+      test.isInvalidTest = Boolean(e.target.checked);
+      if (rerender) rerender();
+    });
+  });
+  container.querySelectorAll(".js-av-toggle-invalid-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      test.isInvalidTest = false;
+      if (rerender) rerender();
+    });
+  });
+}
+
+function buildAnalysisInvalidTestBarHtml(test) {
+  if (test?.isInvalidTest) {
+    return `
+      <div class="invalid-test-banner mb-12 no-print">
+        <div>
+          <strong>🚫 Markeret som dårlig / ugyldig test:</strong>
+          <span>Udeladt fra al Tværanalyse, Udstyrsvurdering / Outliers, Sammenligning og fejlmeldinger.</span>
+        </div>
+        <button type="button" class="btn btn-secondary btn-xs js-av-toggle-invalid-btn">Gendan som gyldig test</button>
+      </div>`;
+  }
+  return "";
+}
+
 function buildTopAnalysisWarningsHtml(insights, analysis, fatigueReport) {
+  if (analysis?.isInvalidTest) return "";
   const items = [];
 
   for (const c of (insights?.checks || [])) {
@@ -720,7 +773,13 @@ function buildDeepPhysiologyCardHtml(test, analysis, unit) {
   const cards = [];
 
   // 1) Submax cutoff status & scientifically gated vVO2max / Kondital extrapolation
-  if (!analysis.isMaxTest) {
+  if (analysis.stoppedBeforeMax) {
+    cards.push({
+      title: "Stoppet før max — kondital beregnes ikke",
+      val: "Kun submaksimale data bruges",
+      detail: "VO2peak, kondital og ModDmax er slået fra, så et afbrudt max-forsøg ikke giver misvisende tal — men testprotokollen er bevaret, så laktat, puls, økonomi og LT1/LT2 før stoppet sammenlignes direkte med tilsvarende tests."
+    });
+  } else if (!analysis.isMaxTest) {
     const ext = analysis.submaxExtrapolation;
     if (ext?.isValid) {
       cards.push({
@@ -852,6 +911,7 @@ function renderPureMaxAnalysisPage(container, test, analysis, insights, fatigueR
   }).join("");
 
   container.innerHTML = `
+    ${buildAnalysisInvalidTestBarHtml(test)}
     ${buildAnomalyAlertsHtml(test, analysis)}
     ${buildTopAnalysisWarningsHtml(insights, analysis, fatigueReport)}
     <!-- TOP ROW ON PURE MAXTEST: High-Res VO2/VCO2/R continuous curve + Taylor Traffic-Light Lyskryds -->
@@ -862,10 +922,16 @@ function renderPureMaxAnalysisPage(container, test, analysis, insights, fatigueR
             <h2 class="chart-title">Detaljeret VO2, VCO2 &amp; R-værdi forløb${rawCount ? ` (${rawCount} målepunkter)` : ""}</h2>
             <span class="help-text">Viser hele kurveforløbet, RER = 1,00 krydsning (VCO2 overhaler VO2) samt 30s MAX-vinduet.</span>
           </div>
-          <div class="chart-legend">
-            <span class="legend-item"><span class="legend-swatch" style="background:#0f5c8a"></span>VO2 (L/min)</span>
-            <span class="legend-item"><span class="legend-swatch" style="background:#0d9488"></span>VCO2 (L/min)</span>
-            <span class="legend-item"><span class="legend-swatch" style="background:#d97706"></span>R-værdi (RER)</span>
+          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+            <div class="chart-legend">
+              <span class="legend-item"><span class="legend-swatch" style="background:#0f5c8a"></span>VO2 (L/min)</span>
+              <span class="legend-item"><span class="legend-swatch" style="background:#0d9488"></span>VCO2 (L/min)</span>
+              <span class="legend-item"><span class="legend-swatch" style="background:#d97706"></span>R-værdi (RER)</span>
+            </div>
+            <label class="invalid-test-toggle-pill ${test.isInvalidTest ? "is-active" : ""} no-print" title="Markér hele testen som dårlig/ugyldig — fjerner fejlmeldinger og udelader testen fra al statistik, Tværanalyse og Outliers">
+              <input type="checkbox" class="js-av-invalid-chk" ${test.isInvalidTest ? "checked" : ""} />
+              <span>🚫 Dårlig test</span>
+            </label>
           </div>
         </div>
         ${svgHighResMaxGasChart(test, mr, { width: 640, height: 300 })}
@@ -939,6 +1005,7 @@ function renderPureMaxAnalysisPage(container, test, analysis, insights, fatigueR
 
   if (rerender) {
     bindAnomalyAlertEvents(container, { test, analysis, onSaveAndRerender: rerender });
+  bindInvalidTestToggleEvents(container, test, rerender);
   }
 }
 
@@ -975,6 +1042,7 @@ function renderCombinedMaxSubTab(container, test, analysis, insights, fatigueRep
   }).join("");
 
   container.innerHTML = `
+    ${buildAnalysisInvalidTestBarHtml(test)}
     ${subTabsBarHtml}
     ${buildAnomalyAlertsHtml(test, analysis)}
     ${buildTopAnalysisWarningsHtml(insights, analysis, fatigueReport)}
@@ -1075,6 +1143,7 @@ function renderCombinedMaxSubTab(container, test, analysis, insights, fatigueRep
 
   bindCombinedSubTabClicks(container, rerender);
   bindAnomalyAlertEvents(container, { test, analysis, onSaveAndRerender: rerender });
+  bindInvalidTestToggleEvents(container, test, rerender);
 }
 
 function calcAthleteAgeForProfile(prof, testDate) {
@@ -1253,4 +1322,5 @@ function renderCombinedProfileSubTab(container, athlete, test, analysis, insight
 
   bindCombinedSubTabClicks(container, rerender);
   bindAnomalyAlertEvents(container, { test, analysis, onSaveAndRerender: rerender });
+  bindInvalidTestToggleEvents(container, test, rerender);
 }

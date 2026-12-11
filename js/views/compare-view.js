@@ -1,7 +1,7 @@
 // js/views/compare-view.js — Like-for-Like Protocol Curve Comparison + Bottom Cross-Protocol VO2max & Kondital Section across all Max Tests
-import { analyzeTest, toFiniteNum, speedToPaceMmSs } from "../physiology.js?v=128";
-import { getCanonicalTestKind } from "../storage.js?v=128";
-import { svgCogganProfileCompareChart, svgRiderProfileShiftChart } from "../charts-svg.js?v=128";
+import { analyzeTest, toFiniteNum, speedToPaceMmSs } from "../physiology.js?v=139";
+import { getCanonicalTestKind } from "../storage.js?v=139";
+import { svgCogganProfileCompareChart, svgRiderProfileShiftChart } from "../charts-svg.js?v=139";
 
 const PALETTE = [
   "#0f5c8a", // Primary active test (Deep Ocean Blue)
@@ -64,7 +64,7 @@ function getAthleteCompareUiState(athlete, activeTestId) {
   const defaultKind = activeTest ? getCanonicalTestKind(activeTest) : `${defaultModality}:vo2_submax_to_max`;
 
   if (!uiStateByAthlete.has(aid)) {
-    const initialSameKind = allTests.filter((t) => getCanonicalTestKind(t) === defaultKind);
+    const initialSameKind = allTests.filter((t) => getCanonicalTestKind(t) === defaultKind && !t.isInvalidTest);
     uiStateByAthlete.set(aid, {
       modality: defaultModality,
       protocolKind: defaultKind,
@@ -85,7 +85,7 @@ function getAthleteCompareUiState(athlete, activeTestId) {
     st.lastActiveTestId = activeTestId;
     st.modality = activeTest.modality || "running";
     st.protocolKind = getCanonicalTestKind(activeTest);
-    st.selectedTestIds = new Set(allTests.filter((t) => getCanonicalTestKind(t) === st.protocolKind).map((t) => t.id));
+    st.selectedTestIds = new Set(allTests.filter((t) => getCanonicalTestKind(t) === st.protocolKind && !t.isInvalidTest).map((t) => t.id));
   }
 
   const sameModTests = allTests.filter((t) => t.modality === st.modality);
@@ -108,7 +108,7 @@ function getAthleteCompareUiState(athlete, activeTestId) {
       }
     }
     st.protocolKind = bestKind;
-    st.selectedTestIds = new Set(validModTests.filter((t) => getCanonicalTestKind(t) === st.protocolKind).map((t) => t.id));
+    st.selectedTestIds = new Set(validModTests.filter((t) => getCanonicalTestKind(t) === st.protocolKind && !t.isInvalidTest).map((t) => t.id));
   }
 
   // Keep selectedTestIds strictly inside the active protocolKind (NEVER mix test types!)
@@ -118,8 +118,10 @@ function getAthleteCompareUiState(athlete, activeTestId) {
       st.selectedTestIds.delete(id);
     }
   }
-  if (st.selectedTestIds.size === 0) {
-    for (const t of sameKindTests) st.selectedTestIds.add(t.id);
+  if (st.selectedTestIds.size === 0 && sameKindTests.some((t) => !t.isInvalidTest)) {
+    for (const t of sameKindTests) {
+      if (!t.isInvalidTest) st.selectedTestIds.add(t.id);
+    }
   }
 
   return st;
@@ -214,6 +216,8 @@ export function renderComparePage({ athlete, activeTestId, onOpenTest }) {
       <span class="cmp-color-dot" style="background:${item.color};"></span>
       <span>${esc(item.test.label)}</span>
       <span style="font-weight:500;font-size:11px;color:#64748b;">(${esc(item.test.date || "")})</span>
+      ${item.test?.isInvalidTest ? `<span class="badge badge-error" style="font-size:9.5px;padding:1px 6px;" title="Markeret som dårlig test — slået fra som standard">🚫 Dårlig test</span>` : ""}
+      ${item.analysis?.stoppedBeforeMax ? `<span class="badge badge-warning" style="font-size:9.5px;padding:1px 6px;" title="Stoppet før max — kurver, tærskler og økonomi sammenlignes, men kondital udregnes ikke">⏹ Før max</span>` : ""}
       ${item.isCurrent ? `<span class="badge badge-success" style="font-size:9.5px;padding:1px 6px;">Aktiv</span>` : ""}
     </button>
   `).join("");
@@ -229,7 +233,7 @@ export function renderComparePage({ athlete, activeTestId, onOpenTest }) {
       isCurrent: t.id === activeTestId,
       fallbackOrder: idx
     }))
-    .filter((x) => Boolean(x.analysis.isMaxTest))
+    .filter((x) => Boolean(x.analysis.isMaxTest) && !x.test.isInvalidTest)
     .sort((a, b) => compareTestsByDateAndName(a.test, b.test));
 
   const bottomMaxComparisonHtml = allMaxTestsInModality.length >= 2
@@ -347,13 +351,28 @@ export function renderComparePage({ athlete, activeTestId, onOpenTest }) {
             <tr><td><strong>Dato</strong></td>${visibleAnalyzed.map(({ test }) => `<td>${esc(test.date || "–")}</td>`).join("")}</tr>
             <tr><td><strong>Vægt / Højde</strong></td>${visibleAnalyzed.map(({ test }) => `<td><strong>${test.sessionMetrics?.weightKg ?? "–"} kg</strong> · ${test.sessionMetrics?.heightCm ?? "–"} cm</td>`).join("")}</tr>
             <tr><td><strong>Kondital</strong></td>${visibleAnalyzed.map(({ analysis }, idx) => {
-              const prevA = idx > 0 ? visibleAnalyzed[idx - 1].analysis : null;
+              if (analysis.stoppedBeforeMax) {
+                return `<td><span class="badge badge-warning" title="Stoppet før max — kondital beregnes ikke">⏹ Stoppet før max</span></td>`;
+              }
+              let prevKond = null;
+              for (let p = idx - 1; p >= 0; p--) {
+                const pa = visibleAnalyzed[p].analysis;
+                const pv = pa.kondital ?? pa.deepPhysiology?.projectedKondital ?? null;
+                if (typeof pv === "number" && Number.isFinite(pv)) { prevKond = pv; break; }
+              }
               const val = analysis.kondital ?? analysis.deepPhysiology?.projectedKondital ?? null;
-              return `<td><strong>${analysis.kondital ? `${analysis.kondital.toFixed(1)} ml/kg/min` : (analysis.deepPhysiology?.projectedKondital ? `~${analysis.deepPhysiology.projectedKondital.toFixed(1)} ml/kg/min (est)` : "–")}</strong>${prevA ? fmtSignedDeltaBadge(val, prevA.kondital ?? prevA.deepPhysiology?.projectedKondital ?? null, 1, "") : ""}</td>`;
+              return `<td><strong>${analysis.kondital ? `${analysis.kondital.toFixed(1)} ml/kg/min` : (analysis.deepPhysiology?.projectedKondital ? `~${analysis.deepPhysiology.projectedKondital.toFixed(1)} ml/kg/min (est)` : "–")}</strong>${prevKond !== null ? fmtSignedDeltaBadge(val, prevKond, 1, "") : ""}</td>`;
             }).join("")}</tr>
             <tr><td><strong>VO2max (absolut)</strong></td>${visibleAnalyzed.map(({ analysis }, idx) => {
-              const prevA = idx > 0 ? visibleAnalyzed[idx - 1].analysis : null;
-              return `<td>${analysis.vo2MaxLmin ? `${analysis.vo2MaxLmin.toFixed(2)} L/min` : "–"}${prevA ? fmtSignedDeltaBadge(analysis.vo2MaxLmin, prevA.vo2MaxLmin, 2, " L") : ""}</td>`;
+              if (analysis.stoppedBeforeMax) {
+                return `<td class="help-text">Stoppet før max</td>`;
+              }
+              let prevVo2 = null;
+              for (let p = idx - 1; p >= 0; p--) {
+                const pv = visibleAnalyzed[p].analysis.vo2MaxLmin;
+                if (typeof pv === "number" && Number.isFinite(pv)) { prevVo2 = pv; break; }
+              }
+              return `<td>${analysis.vo2MaxLmin ? `${analysis.vo2MaxLmin.toFixed(2)} L/min` : "–"}${prevVo2 !== null ? fmtSignedDeltaBadge(analysis.vo2MaxLmin, prevVo2, 2, " L") : ""}</td>`;
             }).join("")}</tr>
             ${!isPureMaxKind ? `
               <tr><td><strong>LT1</strong></td>${visibleAnalyzed.map(({ analysis }, idx) => {

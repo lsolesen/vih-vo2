@@ -1,7 +1,7 @@
-import { installGlobalFocusGuard, restorePendingFocus } from "../focus-guard.js?v=128";
-import { parseAthleteTags, isArchivedAthlete } from "../storage.js?v=128";
+import { installGlobalFocusGuard, restorePendingFocus } from "../focus-guard.js?v=139";
+import { parseAthleteTags, isArchivedAthlete } from "../storage.js?v=139";
 
-// js/views/users-view.js — Streamlined Users & Archive page: Name + Category + Tag on left, ONE compact "X aktive tests ▾" popover button + Archive/Edit/Delete on right
+// js/views/users-view.js — Sticky Unified Filter Deck (matching Tværanalyse & Tests) + Streamlined Users & Archive page
 let openTestsMenuUid = null;
 
 export function renderUsersPage({
@@ -10,6 +10,7 @@ export function renderUsersPage({
   showExamples = true,
   viewArchive = false,
   searchQuery = "",
+  sexFilter = "all",
   categoryFilter = "all",
   groupFilter = "all",
   onToggleArchiveView,
@@ -46,17 +47,40 @@ export function renderUsersPage({
     )
   );
 
+  const effectiveGroupFilter = (groupFilter !== "all" && !activeTagsOnly.includes(groupFilter)) ? "all" : groupFilter;
+
   const q = (searchQuery || "").trim().toLowerCase();
   const filtered = pool.filter((a) => {
     const p = a.profile || {};
-    if (categoryFilter !== "all" && (p.category || "") !== categoryFilter) return false;
-    if (groupFilter !== "all" && !parseAthleteTags(p).includes(groupFilter)) return false;
+    const sex = p.sex === "Kvinde" ? "Kvinde" : "Mand";
+    if (sexFilter !== "all" && sex !== sexFilter) return false;
+    if (categoryFilter !== "all") {
+      if (categoryFilter === "__none__") {
+        if (p.category) return false;
+      } else if ((p.category || "") !== categoryFilter) {
+        return false;
+      }
+    }
+    if (effectiveGroupFilter !== "all" && !parseAthleteTags(p).includes(effectiveGroupFilter)) return false;
     if (q) {
       const hay = `${p.name || ""} ${p.email || ""} ${p.category || ""} ${p.groupTag || ""}`.toLowerCase();
       if (!hay.includes(q)) return false;
     }
     return true;
   });
+
+  // Update Topbar title & count pill (right next to VO2 + "+ Ny udøver" button!)
+  const topNameEl = document.querySelector("#topbarHubTitleBox .tht-name");
+  if (topNameEl) {
+    topNameEl.textContent = viewArchive ? "📦 Arkiv · Udøvere" : "👤 Udøvere";
+  }
+  const topCountEl = document.getElementById("topbarHubCountPill");
+  if (topCountEl) {
+    topCountEl.textContent = filtered.length !== pool.length
+      ? `${filtered.length} af ${pool.length}`
+      : `${filtered.length} ${viewArchive ? "arkiverede" : (filtered.length === 1 ? "aktiv" : "aktive")}`;
+    topCountEl.classList.remove("hidden");
+  }
 
   const listHtml = filtered.length
     ? filtered.map((ath) => {
@@ -91,11 +115,11 @@ export function renderUsersPage({
               </button>
               <div class="user-tests-dd-menu ${isMenuOpen ? "" : "hidden"}" role="menu">
                 ${sortedTests.map((t, idx) => {
-                  const ic = t.modality === "cycling" ? "🚴" : "🏃";
+                  const ic = t.isInvalidTest ? "🚫" : (t.modality === "cycling" ? "🚴" : "🏃");
                   const lbl = t.label || `Test #${t.testNumber || idx + 1}`;
                   return `
                     <button type="button" class="user-tests-dd-item jump-test-btn" data-uid="${ath.id}" data-tid="${t.id}">
-                      <span class="utd-title">${ic} ${esc(lbl)}</span>
+                      <span class="utd-title" style="${t.isInvalidTest ? "opacity:0.55;text-decoration:line-through;" : ""}">${ic} ${esc(lbl)}</span>
                       <span class="utd-date mono">${esc(t.date || "")}</span>
                     </button>`;
                 }).join("")}
@@ -146,54 +170,70 @@ export function renderUsersPage({
             </div>
           </div>`;
       }).join("")
-    : `<div class="help-text" style="padding:18px 8px;text-align:center;">
+    : `<div class="help-text" style="padding:22px 10px;text-align:center;">
          ${viewArchive
-           ? "Arkivet er tomt (eller ingen arkiverede udøvere matcher din søgning). Klik <strong>📦 Arkivér</strong> på tidligere udøvere for at rydde op i den øverste skifteboks."
-           : "Ingen aktive udøvere matcher dit filter."}
+           ? "Arkivet er tomt (eller ingen arkiverede udøvere matcher dit filter). Klik <strong>📦 Arkivér</strong> på tidligere udøvere for at rydde op i den øverste skifteboks."
+           : "Ingen aktive udøvere matcher de valgte filtre."}
        </div>`;
 
+  const hasAnyFilterActive = Boolean(
+    q ||
+    sexFilter !== "all" ||
+    categoryFilter !== "all" ||
+    effectiveGroupFilter !== "all"
+  );
+  const hasUnassignedCat = pool.some((a) => !a.profile?.category);
+
   container.innerHTML = `
-    <div class="card">
-      <div class="card-header">
-        <div>
-          <h2 style="margin:0;">${viewArchive ? `📦 Arkiverede udøvere (${filtered.length})` : `Aktive udøvere (${filtered.length})`}</h2>
-          <p class="card-sub">
-            ${viewArchive
-              ? "Arkiverede personer gemmes sikkert, men fylder ikke i den øverste skifteboks under testning."
-              : "Klik på test-knappen til højre for at hoppe direkte ind på en test, eller sæt tidligere udøvere i arkiv."}
-          </p>
-        </div>
-        <div class="btn-group" style="align-items:center;">
-          <div class="archive-mode-switch" role="group" aria-label="Skift mellem aktive og arkiv">
-            <button type="button" class="archive-mode-btn ${!viewArchive ? "active" : ""}" data-arch="0">Aktive (${activePool.length})</button>
-            <button type="button" class="archive-mode-btn ${viewArchive ? "active" : ""}" data-arch="1">📦 Arkiv (${archivedPool.length})</button>
+    <!-- Single-Row Sticky Unified Filter Bar (matches Tværanalyse, Udstyrsvurdering & Tests!) -->
+    <div class="sticky-hub-deck mb-12">
+      <div class="hub-filter-bar-card">
+        <div class="hub-filter-row">
+          <input
+            id="usersPageSearchInput"
+            type="text"
+            class="compact-input hub-search-inp"
+            value="${esc(searchQuery)}"
+            placeholder="Søg på navn, kategori, tag..."
+            aria-label="Søg i udøveroversigt"
+          />
+
+          <div class="filter-chip-bar" role="group" aria-label="Skift mellem aktive og arkiverede udøvere">
+            <button type="button" class="filter-chip archive-mode-chip ${!viewArchive ? "active" : ""}" data-arch="0">Aktive (${activePool.length})</button>
+            <button type="button" class="filter-chip archive-mode-chip ${viewArchive ? "active" : ""}" data-arch="1">📦 Arkiv (${archivedPool.length})</button>
           </div>
-          <label class="checkbox-inline" style="font-size:12px;font-weight:700;margin:0 4px;" title="Vis eller skjul eksempel-udøvere">
-            <input type="checkbox" id="usersShowExamplesToggle" ${showExamples !== false ? "checked" : ""} />
-            Vis eksempler
-          </label>
-          <button type="button" id="openCreateUserModalBtn" class="btn btn-primary btn-sm">+ Ny udøver</button>
-          <button type="button" id="closeUsersPageBtn" class="btn btn-ghost btn-sm" title="Luk udøveroversigt" aria-label="Luk">✕</button>
+
+          <select id="usersSexFilterSel" class="compact-input hub-sel-xs" title="Filtrér på køn">
+            <option value="all" ${sexFilter === "all" ? "selected" : ""}>Køn: Alle</option>
+            <option value="Mand" ${sexFilter === "Mand" ? "selected" : ""}>♂ Mand</option>
+            <option value="Kvinde" ${sexFilter === "Kvinde" ? "selected" : ""}>♀ Kvinde</option>
+          </select>
+
+          <select id="usersCatFilterSel" class="compact-input hub-sel-sm" title="Filtrér på kategori">
+            <option value="all" ${categoryFilter === "all" ? "selected" : ""}>Alle kategorier</option>
+            ${categories.map((cat) => `<option value="${esc(cat)}" ${categoryFilter === cat ? "selected" : ""}>${esc(cat)}</option>`).join("")}
+            ${hasUnassignedCat ? `<option value="__none__" ${categoryFilter === "__none__" ? "selected" : ""}>Uden kategori</option>` : ""}
+          </select>
+
+          <select id="usersGroupFilterSel" class="compact-input hub-sel-sm" title="Filtrér på aktivt tag">
+            <option value="all" ${effectiveGroupFilter === "all" ? "selected" : ""}>🏷️ Alle tags${activeTagsOnly.length ? ` (${activeTagsOnly.length})` : ""}</option>
+            ${activeTagsOnly.map((g) => `<option value="${esc(g)}" ${effectiveGroupFilter === g ? "selected" : ""}>🏷️ ${esc(g)}</option>`).join("")}
+          </select>
+
+          <div class="hub-filter-right">
+            <label class="hub-arch-chk" title="Vis eller skjul eksempel-udøvere">
+              <input type="checkbox" id="usersShowExamplesToggle" ${showExamples !== false ? "checked" : ""} />
+              <span>Eksempler</span>
+            </label>
+            ${hasAnyFilterActive ? `<button type="button" id="usersResetFiltersBtn" class="btn btn-ghost btn-xs" title="Nulstil søgning og filtre">↺ Nulstil</button>` : ""}
+            <button type="button" id="closeUsersPageBtn" class="btn btn-ghost btn-xs hub-close-x" title="Luk udøveroversigt" aria-label="Luk">✕</button>
+          </div>
         </div>
       </div>
+    </div>
 
+    <div class="card">
       <div class="card-body">
-        <div class="flex-between mb-12" style="gap:10px;flex-wrap:wrap;">
-          <input id="usersPageSearchInput" type="text" class="text-input" style="max-width:280px;" value="${esc(searchQuery)}" placeholder="Søg på navn, kategori eller tag..." />
-
-          <div class="filter-chip-bar">
-            <button type="button" class="filter-chip cat-f-chip ${categoryFilter === "all" ? "active" : ""}" data-cat="all">Alle</button>
-            ${categories.map((cat) => `<button type="button" class="filter-chip cat-f-chip ${categoryFilter === cat ? "active" : ""}" data-cat="${esc(cat)}">${esc(cat)}</button>`).join("")}
-
-            ${activeTagsOnly.length ? `
-              <select id="usersGroupFilterSel" class="inline-cat-select" style="margin-left:4px;" title="Filtrér på aktivt tag">
-                <option value="all" ${groupFilter === "all" ? "selected" : ""}>Alle aktive tags (${activeTagsOnly.length})</option>
-                ${activeTagsOnly.map((g) => `<option value="${esc(g)}" ${groupFilter === g ? "selected" : ""}>🏷️ ${esc(g)}</option>`).join("")}
-              </select>
-            ` : ""}
-          </div>
-        </div>
-
         <div style="display:flex;flex-direction:column;gap:6px;">${listHtml}</div>
       </div>
     </div>
@@ -239,19 +279,28 @@ export function renderUsersPage({
     onSearchChange(e.target.value, pos);
   });
 
-  container.querySelectorAll(".archive-mode-btn").forEach((btn) => {
+  container.querySelectorAll(".archive-mode-chip").forEach((btn) => {
     btn.addEventListener("click", () => {
       openTestsMenuUid = null;
       if (onToggleArchiveView) onToggleArchiveView(btn.dataset.arch === "1");
     });
   });
 
-  container.querySelectorAll(".cat-f-chip").forEach((btn) => {
-    btn.addEventListener("click", () => onFilterBarChange({ category: btn.dataset.cat, group: groupFilter }));
+  document.getElementById("usersSexFilterSel")?.addEventListener("change", (e) => {
+    onFilterBarChange({ sex: e.target.value, category: categoryFilter, group: effectiveGroupFilter });
+  });
+
+  document.getElementById("usersCatFilterSel")?.addEventListener("change", (e) => {
+    onFilterBarChange({ sex: sexFilter, category: e.target.value, group: effectiveGroupFilter });
   });
 
   document.getElementById("usersGroupFilterSel")?.addEventListener("change", (e) => {
-    onFilterBarChange({ category: categoryFilter, group: e.target.value });
+    onFilterBarChange({ sex: sexFilter, category: categoryFilter, group: e.target.value });
+  });
+
+  document.getElementById("usersResetFiltersBtn")?.addEventListener("click", () => {
+    onSearchChange("", 0);
+    onFilterBarChange({ sex: "all", category: "all", group: "all" });
   });
 
   container.querySelectorAll(".row-cat-sel").forEach((sel) => {

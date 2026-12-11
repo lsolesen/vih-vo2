@@ -1,11 +1,12 @@
 // js/views/lab-analytics-view.js — Cross-athlete & cross-test Lab Analytics with Top-Measurements Leaderboards on Core Metrics, Scatterplots, Progress & Equipment check
-import { analyzeTest, speedToPaceMmSs } from "../physiology.js?v=128";
-import { parseAthleteTags, isArchivedAthlete } from "../storage.js?v=128";
+import { analyzeTest, speedToPaceMmSs } from "../physiology.js?v=139";
+import { parseAthleteTags, isArchivedAthlete } from "../storage.js?v=139";
 
-export function renderLabAnalyticsPage({ state, filters = {}, onFilterChange, onOpenAthleteTest, onCloseLabPage }) {
+export function renderLabAnalyticsPage({ state, filters = {}, onFilterChange, onToggleInvalidTest, onOpenAthleteTest, onCloseLabPage }) {
   const container = document.getElementById("labPageContent");
   if (!container) return;
 
+  const searchQ = String(filters.search || "").trim().toLowerCase();
   const modFilter = filters.modality || "running";
   const sexFilter = filters.sex || "all";
   const rawMeterFilter = filters.lactateMeter || "all";
@@ -17,8 +18,16 @@ export function renderLabAnalyticsPage({ state, filters = {}, onFilterChange, on
   const bestPerPersonOnly = filters.bestPerPerson !== false; // default true: show each person's best measurement in top lists
   const tableSortBy = filters.sortBy || "kondital"; // 'kondital' | 'vo2max' | 'lt2' | 'lt1' | 'economy' | 'date'
   const labSubTab = filters.subTab === "equipment" ? "equipment" : "cohort";
+  const showInvalidDrawer = Boolean(filters.showInvalidDrawer);
+
+  // Active outlier flag pills (null = all enabled by default; array of enabled keys when user toggles pills on/off!)
+  const ALL_OUTLIER_FLAG_KEYS = ["calibration", "economy", "lac_hop", "hr", "rq"];
+  const activeOutlierFlags = Array.isArray(filters.outlierFlags)
+    ? filters.outlierFlags
+    : ALL_OUTLIER_FLAG_KEYS;
 
   const allRecords = [];
+  const invalidTestsInModality = [];
   const metersSet = new Set();
   const machinesSet = new Set();
   const testersSet = new Set();
@@ -32,6 +41,19 @@ export function renderLabAnalyticsPage({ state, filters = {}, onFilterChange, on
     const pTags = parseAthleteTags(prof);
     for (const t of ath.tests || []) {
       const eq = t.equipment || {};
+      if (t.isInvalidTest) {
+        if (t.modality === modFilter) {
+          invalidTestsInModality.push({
+            athleteId: ath.id,
+            athleteName: prof.name || "Udøver",
+            test: t,
+            gasAnalyzer: String(eq.gasAnalyzer || "").trim() || "Ikke angivet",
+            lactateMeter: String(eq.lactateMeter || "").trim() || "Ikke angivet",
+            tester: String(eq.tester || "").trim() || "Ikke angivet"
+          });
+        }
+        continue; // Strictly excluded from ALL statistics, leaderboards, scatterplots, QC & outliers!
+      }
       const cleanGas = String(eq.gasAnalyzer || "").trim();
       const cleanMeter = String(eq.lactateMeter || "").trim();
       const cleanTester = String(eq.tester || "").trim();
@@ -102,6 +124,9 @@ export function renderLabAnalyticsPage({ state, filters = {}, onFilterChange, on
   const categoryFilter = rawCategoryFilter !== "all" && !categoriesSet.has(rawCategoryFilter) ? "all" : rawCategoryFilter;
   const groupFilter = rawGroupFilter !== "all" && !groupsSet.has(rawGroupFilter) ? "all" : rawGroupFilter;
 
+  const runCountAll = allRecords.filter((r) => r.test.modality === "running").length;
+  const cycCountAll = allRecords.filter((r) => r.test.modality === "cycling").length;
+
   const filtered = allRecords.filter((r) => {
     if (r.test.modality !== modFilter) return false;
     if (sexFilter !== "all" && r.sex !== sexFilter) return false;
@@ -110,6 +135,10 @@ export function renderLabAnalyticsPage({ state, filters = {}, onFilterChange, on
     if (testerFilter !== "all" && r.tester !== testerFilter) return false;
     if (categoryFilter !== "all" && r.category !== categoryFilter) return false;
     if (groupFilter !== "all" && !(r.tagsList || []).includes(groupFilter)) return false;
+    if (searchQ) {
+      const hay = `${r.athleteName} ${r.test.label || ""} ${r.category} ${(r.tagsList || []).join(" ")} ${r.gasAnalyzer} ${r.lactateMeter} ${r.tester} ${r.test.date || ""}`.toLowerCase();
+      if (!hay.includes(searchQ)) return false;
+    }
     return true;
   });
 
@@ -150,7 +179,7 @@ export function renderLabAnalyticsPage({ state, filters = {}, onFilterChange, on
     return deduped;
   };
 
-  // Build core metric leaderboards tailored to Running vs. Cycling!
+  // Build core metric leaderboards tailored to Running vs. Cycling (natural physiological order: LT1 -> LT2!)
   const leaderboardDefs = isCycling
     ? [
         {
@@ -166,7 +195,13 @@ export function renderLabAnalyticsPage({ state, filters = {}, onFilterChange, on
           fmt: (val, r) => `${val.toFixed(2)} L${r.isProjected ? "*" : ""}`
         },
         {
-          title: "Højeste FTP / LT2 (Watt)",
+          title: "Højeste LT1 (Aerob)",
+          unitLbl: "Watt",
+          items: getTopRecords((r) => r.lt1Int, true),
+          fmt: (val) => `${Math.round(val)} W`
+        },
+        {
+          title: "Højeste FTP / LT2",
           unitLbl: "Watt",
           items: getTopRecords((r) => r.lt2Int, true),
           fmt: (val) => `${Math.round(val)} W`
@@ -176,12 +211,6 @@ export function renderLabAnalyticsPage({ state, filters = {}, onFilterChange, on
           unitLbl: "W/kg",
           items: getTopRecords((r) => r.ftpWkg, true),
           fmt: (val) => `${val.toFixed(2)} W/kg`
-        },
-        {
-          title: "Højeste LT1",
-          unitLbl: "Watt",
-          items: getTopRecords((r) => r.lt1Int, true),
-          fmt: (val) => `${Math.round(val)} W`
         }
       ]
     : [
@@ -198,16 +227,18 @@ export function renderLabAnalyticsPage({ state, filters = {}, onFilterChange, on
           fmt: (val, r) => `${val.toFixed(2)} L${r.isProjected ? "*" : ""}`
         },
         {
-          title: "Højeste LT2 (Tærskel)",
-          unitLbl: "km/t · pace",
-          items: getTopRecords((r) => r.lt2Int, true),
-          fmt: (val) => `${val.toFixed(1)} (${speedToPaceMmSs(val)})`
+          title: "Højeste LT1 (Aerob)",
+          unitLbl: "km/t",
+          items: getTopRecords((r) => r.lt1Int, true),
+          fmt: (val) => `${val.toFixed(1)}`,
+          subFmt: (val) => `${speedToPaceMmSs(val)}/km`
         },
         {
-          title: "Højeste LT1 (Aerob)",
-          unitLbl: "km/t · pace",
-          items: getTopRecords((r) => r.lt1Int, true),
-          fmt: (val) => `${val.toFixed(1)} (${speedToPaceMmSs(val)})`
+          title: "Højeste LT2 (Tærskel)",
+          unitLbl: "km/t",
+          items: getTopRecords((r) => r.lt2Int, true),
+          fmt: (val) => `${val.toFixed(1)}`,
+          subFmt: (val) => `${speedToPaceMmSs(val)}/km`
         },
         {
           title: "Bedste Løbeøkonomi",
@@ -226,15 +257,18 @@ export function renderLabAnalyticsPage({ state, filters = {}, onFilterChange, on
       <div class="toplist-rows">
         ${lb.items.length
           ? lb.items.map(({ r, val }, idx) => `
-              <div class="toplist-row jump-test-btn" data-aid="${r.athleteId}" data-tid="${r.test.id}" title="Klik for at åbne ${esc(r.athleteName)} (${esc(r.test.date || "")})">
-                <div style="display:flex;align-items:center;gap:7px;min-width:0;">
+              <div class="toplist-row jump-test-btn" data-aid="${r.athleteId}" data-tid="${r.test.id}" title="Klik for at åbne ${esc(r.athleteName)} (${esc(r.test.date || "")})${lb.subFmt ? ` · Pace ${lb.subFmt(val)}` : ""}">
+                <div style="display:flex;align-items:center;gap:7px;min-width:0;flex:1;">
                   <span class="toplist-rank ${idx === 0 ? "r1" : idx === 1 ? "r2" : idx === 2 ? "r3" : ""}">${idx + 1}</span>
-                  <div style="min-width:0;">
+                  <div style="min-width:0;flex:1;">
                     <div class="toplist-name">${esc(r.athleteName)}</div>
-                    <div class="help-text" style="font-size:10px;">${esc(r.test.date || "")}${r.groupTag ? ` · ${esc(r.groupTag)}` : ""}</div>
+                    <div class="help-text" style="font-size:10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(r.test.date || "")}${r.groupTag ? ` · ${esc(r.groupTag)}` : ""}</div>
                   </div>
                 </div>
-                <span class="toplist-val">${esc(lb.fmt(val, r))}</span>
+                <div class="toplist-val-stack">
+                  <span class="toplist-val">${esc(lb.fmt(val, r))}</span>
+                  ${lb.subFmt ? `<span class="toplist-subval">${esc(lb.subFmt(val))}</span>` : ""}
+                </div>
               </div>`).join("")
           : `<span class="help-text">Ingen målinger endnu</span>`}
       </div>
@@ -307,95 +341,108 @@ export function renderLabAnalyticsPage({ state, filters = {}, onFilterChange, on
     return (b.effKondital ?? -1) - (a.effKondital ?? -1); // default: highest Kondital first
   });
 
+  const hasLabActiveFilters = Boolean(
+    searchQ ||
+    sexFilter !== "all" ||
+    categoryFilter !== "all" ||
+    groupFilter !== "all" ||
+    machineFilter !== "all" ||
+    meterFilter !== "all" ||
+    testerFilter !== "all"
+  );
+
   container.innerHTML = `
-    <div class="card mb-16">
-      <div class="card-header">
-        <div>
-          <h2>📊 Tværgående Laboratorie- &amp; Holdanalyse</h2>
-          <p class="card-sub">Top-målinger på kernemetrics, normtal, scatterplots, træningsfremgang og udstyrstjek ud fra din aktuelle filtrering.</p>
+    <!-- Single-Row Sticky Unified Filter Bar (docks cleanly below sticky topbar!) -->
+    <div class="sticky-hub-deck mb-12">
+      <div class="hub-filter-bar-card">
+        <div class="hub-filter-row">
+          <input
+            id="labSearchInput"
+            type="text"
+            class="compact-input hub-search-inp"
+            value="${esc(filters.search || "")}"
+            placeholder="Søg udøver, test, tag..."
+            aria-label="Søg i tværanalyse"
+          />
+
+          <div class="filter-chip-bar" role="group" aria-label="Vælg disciplin">
+            <button type="button" class="filter-chip lab-mod-chip ${modFilter === "running" ? "active" : ""}" data-mod="running">🏃 Løb (${runCountAll})</button>
+            <button type="button" class="filter-chip lab-mod-chip ${modFilter === "cycling" ? "active" : ""}" data-mod="cycling">🚴 Cykel (${cycCountAll})</button>
+          </div>
+
+          <select id="labSexSelect" class="compact-input hub-sel-xs" title="Filtrér på køn">
+            <option value="all" ${sexFilter === "all" ? "selected" : ""}>Køn: Alle</option>
+            <option value="Mand" ${sexFilter === "Mand" ? "selected" : ""}>♂ Mand</option>
+            <option value="Kvinde" ${sexFilter === "Kvinde" ? "selected" : ""}>♀ Kvinde</option>
+          </select>
+
+          <select id="labCatSelect" class="compact-input hub-sel-sm" title="Filtrér på kategori">
+            <option value="all">Alle kategorier</option>
+            ${Array.from(categoriesSet).filter(Boolean).map((c) => `<option value="${esc(c)}" ${categoryFilter === c ? "selected" : ""}>${esc(c)}</option>`).join("")}
+          </select>
+
+          <select id="labGroupSelect" class="compact-input hub-sel-sm" title="Filtrér på tag / gruppe">
+            <option value="all">🏷️ Alle tags</option>
+            ${Array.from(groupsSet).filter(Boolean).map((g) => `<option value="${esc(g)}" ${groupFilter === g ? "selected" : ""}>🏷️ ${esc(g)}</option>`).join("")}
+          </select>
+
+          <select id="labMachineSelect" class="compact-input hub-sel-sm" title="Filtrér på iltmaskine">
+            <option value="all">🫁 Alle iltmaskiner</option>
+            ${Array.from(machinesSet).map((m) => `<option value="${esc(m)}" ${machineFilter === m ? "selected" : ""}>🫁 ${esc(m)}</option>`).join("")}
+          </select>
+
+          <select id="labMeterSelect" class="compact-input hub-sel-sm" title="Filtrér på laktatmåler">
+            <option value="all">🩸 Alle laktatmålere</option>
+            ${Array.from(metersSet).map((m) => `<option value="${esc(m)}" ${meterFilter === m ? "selected" : ""}>🩸 ${esc(m)}</option>`).join("")}
+          </select>
+
+          <select id="labTesterSelect" class="compact-input hub-sel-sm" title="Filtrér på tester">
+            <option value="all">👤 Alle testere</option>
+            ${Array.from(testersSet).map((t) => `<option value="${esc(t)}" ${testerFilter === t ? "selected" : ""}>👤 ${esc(t)}</option>`).join("")}
+          </select>
+
+          <div class="hub-filter-right">
+            ${archivedCount > 0 ? `
+              <label class="hub-arch-chk" title="Inkludér arkiverede udøvere">
+                <input type="checkbox" id="labIncludeArchivedToggle" ${includeArchived ? "checked" : ""} />
+                <span>Arkiv (${archivedCount})</span>
+              </label>` : ""}
+            ${invalidTestsInModality.length > 0 ? `
+              <button type="button" id="labToggleInvalidDrawerBtn" class="invalid-excluded-count-pill ${showInvalidDrawer ? "active" : ""}" title="Vis/administrér tests markeret som dårlige">
+                🚫 ${invalidTestsInModality.length} udeladt ${showInvalidDrawer ? "▴" : "▾"}
+              </button>` : ""}
+            ${hasLabActiveFilters ? `<button type="button" id="labResetFiltersBtn" class="btn btn-ghost btn-xs" title="Nulstil søgning og filtre">↺ Nulstil</button>` : ""}
+            <button type="button" id="closeLabPageBtn" class="btn btn-ghost btn-xs hub-close-x" title="Luk og gå tilbage til udøver">✕</button>
+          </div>
         </div>
-        <button type="button" id="closeLabPageBtn" class="btn btn-ghost btn-sm" title="Luk tværanalyse">✕</button>
       </div>
+    </div>
+
+    ${showInvalidDrawer && invalidTestsInModality.length > 0 ? `
+      <div class="invalid-drawer-card mb-12">
+        <div class="flex-between mb-6" style="gap:8px;flex-wrap:wrap;">
+          <strong style="font-size:12.5px;color:#7f1d1d;">🚫 Udeladte dårlige tests i ${isCycling ? "Cykling" : "Løb"} (${invalidTestsInModality.length}) — tæller ikke med i statistik, grafer eller outliers</strong>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:5px;">
+          ${invalidTestsInModality.map((it) => `
+            <div class="invalid-drawer-row">
+              <div style="font-size:12px;">
+                <strong>${esc(it.athleteName)}</strong> · <span style="color:#0f5c8a;font-weight:600;">${esc(it.test.label || "Test")}</span>
+                <span class="help-text mono">(${esc(it.test.date || "–")}) · ${esc(it.gasAnalyzer)} · ${esc(it.tester)}</span>
+              </div>
+              <div class="btn-group">
+                <button type="button" class="btn btn-ghost btn-xs jump-test-btn" data-aid="${esc(it.athleteId)}" data-tid="${esc(it.test.id)}">Åbn test</button>
+                ${typeof onToggleInvalidTest === "function" ? `<button type="button" class="btn btn-secondary btn-xs lab-restore-invalid-btn" data-aid="${esc(it.athleteId)}" data-tid="${esc(it.test.id)}">↺ Gendan som gyldig</button>` : ""}
+              </div>
+            </div>
+          `).join("")}
+        </div>
+      </div>
+    ` : ""}
+
+    <div class="card mb-16">
       <div class="card-body">
-        <!-- Filter Bar -->
-        <div class="field-group-row mb-16" style="background:#f8fafc;padding:10px 12px;border-radius:8px;border:1px solid var(--border-color);">
-          <div class="compact-field">
-            <label for="labModSelect">Disciplin</label>
-            <select id="labModSelect" class="compact-input compact-input-med">
-              <option value="running" ${modFilter === "running" ? "selected" : ""}>🏃 Løb (km/t)</option>
-              <option value="cycling" ${modFilter === "cycling" ? "selected" : ""}>🚴 Cykling (Watt)</option>
-            </select>
-          </div>
-          <div class="compact-field">
-            <label for="labSexSelect">Køn</label>
-            <select id="labSexSelect" class="compact-input">
-              <option value="all" ${sexFilter === "all" ? "selected" : ""}>Alle</option>
-              <option value="Mand" ${sexFilter === "Mand" ? "selected" : ""}>Mand</option>
-              <option value="Kvinde" ${sexFilter === "Kvinde" ? "selected" : ""}>Kvinde</option>
-            </select>
-          </div>
-          <div class="compact-field">
-            <label for="labCatSelect">Kategori</label>
-            <select id="labCatSelect" class="compact-input compact-input-med">
-              <option value="all">Alle kategorier</option>
-              ${Array.from(categoriesSet).filter(Boolean).map((c) => `<option value="${esc(c)}" ${categoryFilter === c ? "selected" : ""}>${esc(c)}</option>`).join("")}
-            </select>
-          </div>
-          <div class="compact-field">
-            <label for="labGroupSelect">Gruppe / Tag</label>
-            <select id="labGroupSelect" class="compact-input compact-input-med">
-              <option value="all">Alle grupper/tags</option>
-              ${Array.from(groupsSet).filter(Boolean).map((g) => `<option value="${esc(g)}" ${groupFilter === g ? "selected" : ""}>🏷️ ${esc(g)}</option>`).join("")}
-            </select>
-          </div>
-          <div class="compact-field">
-            <label for="labMachineSelect">Iltmaskine</label>
-            <select id="labMachineSelect" class="compact-input compact-input-med">
-              <option value="all">Alle maskiner</option>
-              ${Array.from(machinesSet).map((m) => `<option value="${esc(m)}" ${machineFilter === m ? "selected" : ""}>${esc(m)}</option>`).join("")}
-            </select>
-          </div>
-          <div class="compact-field">
-            <label for="labMeterSelect">Laktatmåler</label>
-            <select id="labMeterSelect" class="compact-input compact-input-med">
-              <option value="all">Alle laktatmålere</option>
-              ${Array.from(metersSet).map((m) => `<option value="${esc(m)}" ${meterFilter === m ? "selected" : ""}>${esc(m)}</option>`).join("")}
-            </select>
-          </div>
-          <div class="compact-field">
-            <label for="labTesterSelect">Tester</label>
-            <select id="labTesterSelect" class="compact-input compact-input-med">
-              <option value="all">Alle testere</option>
-              ${Array.from(testersSet).map((t) => `<option value="${esc(t)}" ${testerFilter === t ? "selected" : ""}>${esc(t)}</option>`).join("")}
-            </select>
-          </div>
-          ${archivedCount > 0 ? `
-            <label style="display:inline-flex;align-items:center;gap:5px;font-size:12px;font-weight:600;color:#475569;cursor:pointer;align-self:flex-end;padding-bottom:6px;">
-              <input type="checkbox" id="labIncludeArchivedToggle" ${includeArchived ? "checked" : ""} />
-              <span>Inkl. arkiverede (${archivedCount})</span>
-            </label>` : ""}
-        </div>
-
-        <div class="analysis-subtabs-bar mb-12" role="tablist" aria-label="Tværanalyse visning">
-          <button type="button" class="analysis-subtab-btn lab-subtab-btn ${labSubTab === "cohort" ? "active" : ""}" data-labtab="cohort">
-            <span>📊 Kohorte, Ranglister &amp; Fremgang</span>
-          </button>
-          <button type="button" class="analysis-subtab-btn lab-subtab-btn ${labSubTab === "equipment" ? "active" : ""}" data-labtab="equipment">
-            <span>🔬 Udstyrsvurdering &amp; Lab QC</span>
-          </button>
-        </div>
-
-        ${Array.from(groupsSet).filter(Boolean).length ? `
-          <div class="filter-chip-bar mb-12" style="align-items:center;">
-            <span class="help-text" style="font-weight:700;margin-right:4px;">Klik tag:</span>
-            <button type="button" class="filter-chip lab-tag-chip ${groupFilter === "all" ? "active" : ""}" data-tag="all">Alle tags</button>
-            ${Array.from(groupsSet).filter(Boolean).map((g) => `
-              <button type="button" class="filter-chip lab-tag-chip ${groupFilter === g ? "active" : ""}" data-tag="${esc(g)}">🏷️ ${esc(g)}</button>
-            `).join("")}
-          </div>
-        ` : ""}
-
-        ${labSubTab === "equipment" ? buildEquipmentQcViewHtml(filtered, { isCycling, modFilter }) : `
+        ${labSubTab === "equipment" ? buildEquipmentQcViewHtml(filtered, { isCycling, modFilter, activeOutlierFlags, canToggleInvalid: typeof onToggleInvalidTest === "function" }) : `
         <!-- Cohort KPI Summary -->
         <div class="grid-4col mb-16">
           <div class="field-group-box">
@@ -549,16 +596,23 @@ export function renderLabAnalyticsPage({ state, filters = {}, onFilterChange, on
             <tbody>${equipRowsHtml || `<tr><td colspan="6" class="help-text">Ingen data endnu.</td></tr>`}</tbody>
           </table>
         </div>
+        `}
       </div>
     </div>
-        `}
   `;
+
+  const topCountEl = document.getElementById("topbarHubCountPill");
+  if (topCountEl) {
+    topCountEl.textContent = `${filtered.length} ${filtered.length === 1 ? "test" : "tests"}`;
+    topCountEl.classList.remove("hidden");
+  }
 
   document.getElementById("closeLabPageBtn")?.addEventListener("click", onCloseLabPage);
 
-  const emitFilter = (extra = {}) => {
+  const emitFilter = (extra = {}, caretPos = null) => {
     onFilterChange({
-      modality: document.getElementById("labModSelect")?.value || "running",
+      search: document.getElementById("labSearchInput")?.value ?? (filters.search || ""),
+      modality: modFilter,
       sex: document.getElementById("labSexSelect")?.value || "all",
       gasAnalyzer: document.getElementById("labMachineSelect")?.value || "all",
       lactateMeter: document.getElementById("labMeterSelect")?.value || "all",
@@ -566,14 +620,40 @@ export function renderLabAnalyticsPage({ state, filters = {}, onFilterChange, on
       category: document.getElementById("labCatSelect")?.value || "all",
       groupTag: document.getElementById("labGroupSelect")?.value || "all",
       includeArchived: document.getElementById("labIncludeArchivedToggle")?.checked ?? includeArchived,
-      bestPerPerson: document.getElementById("labBestPerPersonToggle")?.checked ?? true,
+      bestPerPerson: document.getElementById("labBestPerPersonToggle")?.checked ?? bestPerPersonOnly,
       sortBy: tableSortBy,
       subTab: labSubTab,
+      outlierFlags: activeOutlierFlags,
+      showInvalidDrawer,
       ...extra
-    });
+    }, caretPos);
   };
 
-  ["labModSelect", "labSexSelect", "labCatSelect", "labGroupSelect", "labMachineSelect", "labMeterSelect", "labTesterSelect", "labBestPerPersonToggle", "labIncludeArchivedToggle"].forEach((id) => {
+  document.getElementById("labSearchInput")?.addEventListener("input", (e) => {
+    emitFilter({ search: e.target.value }, e.target.selectionStart);
+  });
+
+  container.querySelectorAll(".lab-mod-chip").forEach((chip) => {
+    chip.addEventListener("click", () => {
+      const nextMod = chip.dataset.mod === "cycling" ? "cycling" : "running";
+      if (nextMod === modFilter) return;
+      emitFilter({ modality: nextMod });
+    });
+  });
+
+  document.getElementById("labResetFiltersBtn")?.addEventListener("click", () => {
+    emitFilter({
+      search: "",
+      sex: "all",
+      category: "all",
+      groupTag: "all",
+      gasAnalyzer: "all",
+      lactateMeter: "all",
+      tester: "all"
+    });
+  });
+
+  ["labSexSelect", "labCatSelect", "labGroupSelect", "labMachineSelect", "labMeterSelect", "labTesterSelect", "labBestPerPersonToggle", "labIncludeArchivedToggle"].forEach((id) => {
     document.getElementById(id)?.addEventListener("change", () => emitFilter());
   });
 
@@ -597,6 +677,73 @@ export function renderLabAnalyticsPage({ state, filters = {}, onFilterChange, on
     btn.addEventListener("click", () => emitFilter({ sortBy: btn.dataset.sort }));
   });
 
+  document.getElementById("labToggleInvalidDrawerBtn")?.addEventListener("click", () => {
+    emitFilter({ showInvalidDrawer: !showInvalidDrawer });
+  });
+
+  if (typeof onToggleInvalidTest === "function") {
+    container.querySelectorAll(".lab-restore-invalid-btn").forEach((btn) => {
+      btn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        onToggleInvalidTest(btn.dataset.aid, btn.dataset.tid, false);
+      });
+    });
+    container.querySelectorAll(".lab-mark-invalid-btn").forEach((btn) => {
+      btn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        onToggleInvalidTest(btn.dataset.aid, btn.dataset.tid, true);
+      });
+    });
+  }
+
+  container.querySelectorAll(".outlier-flag-pill").forEach((pill) => {
+    pill.addEventListener("click", () => {
+      const fk = pill.dataset.fkey;
+      if (fk === "all") {
+        emitFilter({ outlierFlags: ALL_OUTLIER_FLAG_KEYS });
+        return;
+      }
+      // If all 5 were active and user clicks one specific pill, solo-focus that pill first?
+      // Wait: user asked "filtrere på fejlmeddelelserne, så man kan slå dem til og fra med en lille pill"!
+      // Let's support true toggle ON/OFF per pill (with an "Alle" reset pill alongside)!
+      const setNow = new Set(activeOutlierFlags);
+      if (setNow.has(fk)) {
+        setNow.delete(fk);
+      } else {
+        setNow.add(fk);
+      }
+      emitFilter({ outlierFlags: Array.from(setNow) });
+    });
+  });
+
+  // Floating instant hover tooltip & click-to-open on Scatterplot dots!
+  container.querySelectorAll(".cohort-scatter-wrap").forEach((wrap) => {
+    const tip = wrap.querySelector(".scatter-hover-tooltip");
+    wrap.querySelectorAll(".scatter-dot-hit").forEach((dot) => {
+      dot.addEventListener("pointerenter", () => {
+        if (!tip) return;
+        tip.innerHTML = `<strong>${esc(dot.dataset.name || "")}</strong><div class="mono" style="font-size:10.5px;opacity:0.92;">${esc(dot.dataset.sub || "")}</div>`;
+        tip.classList.remove("hidden");
+      });
+      dot.addEventListener("pointermove", (e) => {
+        if (!tip) return;
+        const rect = wrap.getBoundingClientRect();
+        const x = Math.min(rect.width - 150, Math.max(8, e.clientX - rect.left + 12));
+        const y = Math.max(6, e.clientY - rect.top - 42);
+        tip.style.left = `${x}px`;
+        tip.style.top = `${y}px`;
+      });
+      dot.addEventListener("pointerleave", () => {
+        tip?.classList.add("hidden");
+      });
+      dot.addEventListener("click", () => {
+        if (dot.dataset.aid && dot.dataset.tid) {
+          onOpenAthleteTest(dot.dataset.aid, dot.dataset.tid);
+        }
+      });
+    });
+  });
+
   container.querySelectorAll(".jump-test-btn").forEach((btn) => {
     btn.addEventListener("click", () => onOpenAthleteTest(btn.dataset.aid, btn.dataset.tid));
   });
@@ -604,7 +751,14 @@ export function renderLabAnalyticsPage({ state, filters = {}, onFilterChange, on
 
 function buildCohortScatterSvg(records, { xFn, yFn, xLabel, yLabel, color }) {
   const pts = records
-    .map((r) => ({ x: xFn(r), y: yFn(r), label: `${r.athleteName} (${r.test.date?.slice(5) || ""})` }))
+    .map((r) => ({
+      x: xFn(r),
+      y: yFn(r),
+      athleteId: r.athleteId,
+      testId: r.test.id,
+      name: `${r.athleteName}${r.test.date ? ` (${r.test.date})` : ""}`,
+      sub: `${xLabel.split(" ")[0]}: ${typeof xFn(r) === "number" ? xFn(r).toFixed(1) : "–"} · ${yLabel}: ${typeof yFn(r) === "number" ? yFn(r).toFixed(1) : "–"}`
+    }))
     .filter((p) => typeof p.x === "number" && Number.isFinite(p.x) && typeof p.y === "number" && Number.isFinite(p.y));
 
   if (pts.length < 2) {
@@ -630,7 +784,7 @@ function buildCohortScatterSvg(records, { xFn, yFn, xLabel, yLabel, color }) {
     const slope = (n * sxy - sx * sy) / denom;
     const inter = (sy - slope * sx) / n;
     const xA = Math.min(...xs), xB = Math.max(...xs);
-    trendSvg = `<line x1="${xPos(xA).toFixed(1)}" y1="${yPos(slope * xA + inter).toFixed(1)}" x2="${xPos(xB).toFixed(1)}" y2="${yPos(slope * xB + inter).toFixed(1)}" stroke="${color}" stroke-width="1.5" stroke-dasharray="4 3" opacity="0.55" />`;
+    trendSvg = `<line x1="${xPos(xA).toFixed(1)}" y1="${yPos(slope * xA + inter).toFixed(1)}" x2="${xPos(xB).toFixed(1)}" y2="${yPos(slope * xB + inter).toFixed(1)}" stroke="${color}" stroke-width="1.6" stroke-dasharray="4 3" opacity="0.55" />`;
   }
 
   const grid = [0, 0.5, 1].map((f) => {
@@ -643,26 +797,30 @@ function buildCohortScatterSvg(records, { xFn, yFn, xLabel, yLabel, color }) {
     `;
   }).join("");
 
+  // Clean dots ONLY (no permanent text clutter!) — hover reveals crisp tooltip & click opens test!
   const dots = pts.map((p) => {
     const cx = xPos(p.x), cy = yPos(p.y);
     return `
-      <g>
-        <circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="4.5" fill="${color}" fill-opacity="0.82" stroke="#fff" stroke-width="1.2">
-          <title>${esc(p.label)}: ${p.x.toFixed(1)} / ${p.y.toFixed(1)}</title>
+      <g class="scatter-dot-hit" data-aid="${esc(p.athleteId)}" data-tid="${esc(p.testId)}" data-name="${esc(p.name)}" data-sub="${esc(p.sub)}" style="cursor:pointer;">
+        <circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="10" fill="transparent" />
+        <circle class="scatter-dot-vis" cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="4.8" fill="${color}" fill-opacity="0.84" stroke="#ffffff" stroke-width="1.4">
+          <title>${esc(p.name)} — ${esc(p.sub)}</title>
         </circle>
-        <text x="${cx.toFixed(1)}" y="${(cy - 6.5).toFixed(1)}" text-anchor="middle" font-size="8.5" fill="#334155">${esc(p.label)}</text>
       </g>`;
   }).join("");
 
   return `
-    <svg viewBox="0 0 ${w} ${h}" class="svg-chart">
-      ${grid}
-      <line x1="${padL}" y1="${padT + ph}" x2="${w - padR}" y2="${padT + ph}" stroke="#94a3b8" />
-      <line x1="${padL}" y1="${padT}" x2="${padL}" y2="${padT + ph}" stroke="#94a3b8" />
-      ${trendSvg}
-      ${dots}
-      <text x="${padL + pw / 2}" y="${h - 1}" text-anchor="middle" font-size="9" font-weight="600" fill="#475569">${esc(xLabel)}</text>
-    </svg>`;
+    <div class="cohort-scatter-wrap" style="position:relative;">
+      <svg viewBox="0 0 ${w} ${h}" class="svg-chart">
+        ${grid}
+        <line x1="${padL}" y1="${padT + ph}" x2="${w - padR}" y2="${padT + ph}" stroke="#94a3b8" />
+        <line x1="${padL}" y1="${padT}" x2="${padL}" y2="${padT + ph}" stroke="#94a3b8" />
+        ${trendSvg}
+        ${dots}
+        <text x="${padL + pw / 2}" y="${h - 1}" text-anchor="middle" font-size="9" font-weight="600" fill="#475569">${esc(xLabel)}</text>
+      </svg>
+      <div class="scatter-hover-tooltip hidden" role="tooltip"></div>
+    </div>`;
 }
 
 function medianNum(arr) {
@@ -689,7 +847,7 @@ function computeLactateStepStats(analysis) {
       break;
     }
   }
-  const hasHighBase = !analysis?.isPureMaxTest && steps.length >= 3 && minLac > 2.6;
+  const hasHighBase = !analysis?.isPureMaxTest && steps.length >= 3 && minLac > 2.9;
   return {
     firstLac,
     minLac,
@@ -705,7 +863,7 @@ function computeSteadyStateHighCv(analysis) {
   return steps.some((s) => !s.isIncomplete && typeof s.vo2CvPct === "number" && s.vo2CvPct > 5.0);
 }
 
-function buildEquipmentQcViewHtml(filtered, { isCycling }) {
+function buildEquipmentQcViewHtml(filtered, { isCycling, activeOutlierFlags = ["calibration", "economy", "lac_hop", "hr", "rq"], canToggleInvalid = false }) {
   if (!filtered.length) {
     return `<div class="help-text" style="padding:18px 8px;">Ingen tests matcher den aktuelle filtrering.</div>`;
   }
@@ -863,7 +1021,7 @@ function buildEquipmentQcViewHtml(filtered, { isCycling }) {
             <strong class="mono" style="font-size:15px;color:${midDropCnt > 0 ? "#d97706" : "#059669"};">${midDropCnt} / ${recs.length}</strong>
           </div>
           <div>
-            <div class="help-text" style="font-size:10.5px;" title="Tests hvor laveste laktat på trappetesten ligger >2,6 mmol/L">Høj bund (&gt;2,6 mM)</div>
+            <div class="help-text" style="font-size:10.5px;" title="Tests hvor laveste laktat på trappetesten ligger >2,9 mmol/L">Høj bund (&gt;2,9 mM)</div>
             <strong class="mono" style="font-size:15px;color:${highBaseCnt > 0 ? "#d97706" : "#059669"};">${highBaseCnt} / ${recs.length}</strong>
           </div>
         </div>
@@ -953,41 +1111,78 @@ function buildEquipmentQcViewHtml(filtered, { isCycling }) {
     }).join("");
 
   // --------------------------------------------------------------------------
-  // 5. OUTLIERS & FLAGGED TESTS LIST
+  // 5. OUTLIERS & FLAGGED TESTS LIST (with toggleable error-type filter pills + 1-click Mark Bad Test!)
   // --------------------------------------------------------------------------
-  const flaggedRows = qcRecords
+  const activeFlagSet = new Set(activeOutlierFlags || []);
+  const flagTypeCounts = { calibration: 0, economy: 0, lac_hop: 0, hr: 0, rq: 0 };
+
+  const allFlaggedRows = qcRecords
     .map((r) => {
       const diag = r.analysis?.dataDiagnostics || {};
       const flags = [];
       if (diag.calibrationAnomaly?.hasAnomaly) {
         flags.push({
+          key: "calibration",
           cls: diag.calibrationAnomaly.severity === "error" ? "badge-error" : "badge-warning",
           txt: isCycling ? "Kalibrering" : (r.economy >= 238 ? "Høj løbeøkon. / VO2" : "Kalibrering")
         });
       }
-      if (diag.hrAnomaly?.hasAnomaly) flags.push({ cls: "badge-error", txt: "Puls-udfald" });
+      if (diag.hrAnomaly?.hasAnomaly) {
+        flags.push({ key: "hr", cls: "badge-error", txt: "Puls-udfald" });
+      }
       if (diag.rqAnomaly?.hasAnomaly && diag.rqAnomaly.severity === "error") {
         const prq = r.analysis?.peakRq;
-        flags.push({ cls: "badge-error", txt: typeof prq === "number" ? `RQ ${prq.toFixed(2)}` : "RQ-fejl" });
+        flags.push({ key: "rq", cls: "badge-error", txt: typeof prq === "number" ? `RQ ${prq.toFixed(2)}` : "RQ-fejl" });
       }
       if (r.lacStats.hasMidDrop) {
-        flags.push({ cls: "badge-warning", txt: "Laktat-hop" });
+        flags.push({ key: "lac_hop", cls: "badge-warning", txt: "Laktat-hop" });
       }
       if (typeof r.economy === "number") {
         if (isCycling && (r.economy < 18.8 || r.economy > 25.5)) {
-          flags.push({ cls: r.economy < 17.8 ? "badge-error" : "badge-warning", txt: `GE ${r.economy.toFixed(1)}%` });
+          flags.push({ key: "economy", cls: r.economy < 17.8 ? "badge-error" : "badge-warning", txt: `GE ${r.economy.toFixed(1)}%` });
         }
         if (!isCycling && (r.economy < 168 || r.economy >= 238)) {
-          flags.push({ cls: (r.economy >= 252 || r.economy <= 158) ? "badge-error" : "badge-warning", txt: `Økon. ${Math.round(r.economy)}` });
+          flags.push({ key: "economy", cls: (r.economy >= 252 || r.economy <= 158) ? "badge-error" : "badge-warning", txt: `Økon. ${Math.round(r.economy)}` });
         }
+      }
+      for (const f of flags) {
+        if (flagTypeCounts[f.key] !== undefined) flagTypeCounts[f.key]++;
       }
       return { r, flags };
     })
     .filter((x) => x.flags.length > 0)
     .sort((a, b) => b.flags.length - a.flags.length || String(b.r.test.date || "").localeCompare(String(a.r.test.date || "")));
 
-  const flaggedHtml = flaggedRows.length
-    ? flaggedRows.map(({ r, flags }) => `
+  const pillDefs = [
+    { key: "calibration", label: "Kalibrering", cnt: flagTypeCounts.calibration },
+    { key: "economy", label: isCycling ? "GE%-afvigelse" : "Økon.-outlier", cnt: flagTypeCounts.economy },
+    { key: "lac_hop", label: "Laktat-hop", cnt: flagTypeCounts.lac_hop },
+    { key: "hr", label: "Puls-udfald", cnt: flagTypeCounts.hr },
+    { key: "rq", label: "RQ-fejl", cnt: flagTypeCounts.rq }
+  ];
+  const allPillsEnabled = pillDefs.every((p) => activeFlagSet.has(p.key));
+
+  const visibleFlaggedRows = allFlaggedRows.filter(({ flags }) => flags.some((f) => activeFlagSet.has(f.key)));
+
+  const outlierFilterPillsHtml = `
+    <div class="outlier-pill-filter-bar" role="group" aria-label="Slå fejlmeddelelser til og fra">
+      <span class="help-text" style="font-weight:700;margin-right:2px;">Vis fejltyper:</span>
+      <button type="button" class="outlier-flag-pill is-all-pill ${allPillsEnabled ? "active" : ""}" data-fkey="all" title="Slå alle fejltyper til">
+        Alle (${allFlaggedRows.length})
+      </button>
+      ${pillDefs.map((p) => {
+        const isOn = activeFlagSet.has(p.key);
+        return `
+          <button type="button" class="outlier-flag-pill ${isOn ? "active" : "is-muted"}" data-fkey="${p.key}" title="Klik for at slå '${esc(p.label)}' ${isOn ? "fra" : "til"} i tabellen">
+            <span class="ofp-check">${isOn ? "✓" : "+"}</span>
+            <span>${esc(p.label)}</span>
+            <span class="ofp-cnt">${p.cnt}</span>
+          </button>`;
+      }).join("")}
+    </div>`;
+
+  const flaggedHtml = visibleFlaggedRows.length
+    ? visibleFlaggedRows.map(({ r, flags }) => `
         <tr class="jump-test-btn" data-aid="${r.athleteId}" data-tid="${r.test.id}" style="cursor:pointer;" title="Klik for at åbne ${esc(r.athleteName)} — ${esc(r.test.label || "Test")}">
           <td><strong>${esc(r.athleteName)}</strong></td>
           <td><span style="font-weight:600;color:#0f5c8a;">${esc(r.test.label || `Test #${r.test.testNumber || 1}`)}</span></td>
@@ -995,9 +1190,13 @@ function buildEquipmentQcViewHtml(filtered, { isCycling }) {
           <td class="help-text">${esc(r.gasAnalyzer)} · ${esc(r.lactateMeter)}</td>
           <td class="help-text">${esc(r.tester)}</td>
           <td class="mono">${typeof r.economy === "number" ? (isCycling ? `${r.economy.toFixed(1)} % GE` : `${Math.round(r.economy)} ml/kg/km`) : "–"}</td>
-          <td>${flags.map((f) => `<span class="badge ${f.cls}" style="margin-right:4px;">${esc(f.txt)}</span>`).join("")}</td>
+          <td>${flags.map((f) => `<span class="badge ${f.cls}" style="margin-right:4px;${!activeFlagSet.has(f.key) ? "opacity:0.42;" : ""}">${esc(f.txt)}</span>`).join("")}</td>
+          ${canToggleInvalid ? `
+            <td style="text-align:right;white-space:nowrap;">
+              <button type="button" class="btn btn-ghost btn-xs lab-mark-invalid-btn" data-aid="${esc(r.athleteId)}" data-tid="${esc(r.test.id)}" title="Markér hele testen som dårlig/ugyldig, så den fjernes fra statistik, grafer og fejlmeldinger">🚫 Dårlig test</button>
+            </td>` : ""}
         </tr>`).join("")
-    : `<tr><td colspan="7" class="help-text">✅ Ingen udstyrs- eller kvalitets-outliers fundet i den aktuelle filtrering.</td></tr>`;
+    : `<tr><td colspan="${canToggleInvalid ? 8 : 7}" class="help-text">${allFlaggedRows.length > 0 ? "Ingen outliers matcher de valgte fejltype-pills ovenfor (klik 'Alle' for at vise alle)." : "✅ Ingen udstyrs- eller kvalitets-outliers fundet i den aktuelle filtrering."}</td></tr>`;
 
   return `
     <div class="mb-6"><strong style="font-size:13px;color:#334155;text-transform:uppercase;letter-spacing:0.03em;">1. Iltmaskiner &amp; Ergometer / Løbebånd</strong></div>
@@ -1038,16 +1237,19 @@ function buildEquipmentQcViewHtml(filtered, { isCycling }) {
     </div>
 
     <div class="card mb-16">
-      <div class="card-header">
-        <div>
-          <h3>⚠️ 4. Outliers &amp; tests med kvalitets- eller kalibreringsflag (${flaggedRows.length})</h3>
-          <p class="card-sub">Klik på en række for at hoppe direkte ind til testen og eftertjekke målinger, udstyr eller tester.</p>
+      <div class="card-header" style="flex-direction:column;align-items:stretch;gap:10px;">
+        <div class="flex-between" style="gap:10px;flex-wrap:wrap;">
+          <div>
+            <h3>⚠️ 4. Outliers &amp; tests med kvalitets- eller kalibreringsflag (${visibleFlaggedRows.length}${visibleFlaggedRows.length !== allFlaggedRows.length ? ` af ${allFlaggedRows.length}` : ""})</h3>
+            <p class="card-sub">Slå fejltyper til og fra på pills herunder — klik på en række for at åbne testen, eller markér ubrugelige målinger som <strong>🚫 Dårlig test</strong>.</p>
+          </div>
         </div>
+        ${outlierFilterPillsHtml}
       </div>
       <div class="card-body table-responsive">
         <table class="data-table">
           <thead>
-            <tr><th>Udøver</th><th>Testnavn</th><th>Dato</th><th>Udstyr (Ilt · Laktat)</th><th>Tester</th><th>${isCycling ? "Gns. GE %" : "Løbeøkonomi"}</th><th>Flag / Bemærkninger</th></tr>
+            <tr><th>Udøver</th><th>Testnavn</th><th>Dato</th><th>Udstyr (Ilt · Laktat)</th><th>Tester</th><th>${isCycling ? "Gns. GE %" : "Løbeøkonomi"}</th><th>Flag / Bemærkninger</th>${canToggleInvalid ? `<th></th>` : ""}</tr>
           </thead>
           <tbody>${flaggedHtml}</tbody>
         </table>

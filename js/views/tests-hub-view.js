@@ -1,5 +1,5 @@
-// js/views/tests-hub-view.js — Simple, fast Recent Tests list: Search by name + Filter by tester + Inline Assign Tester when missing + Newest tests on top
-import { parseAthleteTags, isArchivedAthlete, findProtocolMeta } from "../storage.js?v=128";
+// js/views/tests-hub-view.js — Sticky Unified Filter Deck (matching Tværanalyse) + Fast Recent Tests Overview + Inline Assign Tester
+import { parseAthleteTags, isArchivedAthlete, findProtocolMeta } from "../storage.js?v=139";
 
 let openAssignTesterKey = null; // `${athleteId}__${testId}`
 
@@ -22,6 +22,7 @@ export function renderTestsHubPage({
   filters = {},
   onFilterChange,
   onAssignTesterToTest,
+  onToggleInvalidTest,
   onOpenTestAtSubTab,
   onCloseTestsHub
 }) {
@@ -29,38 +30,68 @@ export function renderTestsHubPage({
   if (!container) return;
 
   const q = String(filters.search || "").trim().toLowerCase();
+  const rawModFilter = filters.modality || "all";
+  const sexFilter = filters.sex || "all";
+  const rawCategoryFilter = filters.category || "all";
+  const rawGroupFilter = filters.groupTag || "all";
+  const rawGasFilter = filters.gasAnalyzer || "all";
+  const rawMeterFilter = filters.lactateMeter || "all";
   const testerFilter = filters.tester || "all";
   const includeArchived = Boolean(filters.includeArchived);
 
+  const archivedCount = (state.athletes || []).filter((a) => isArchivedAthlete(a)).length;
   const athletesPool = (state.athletes || []).filter((a) => includeArchived || !isArchivedAthlete(a));
 
   const allEntries = [];
-  const testerCounts = new Map();
-  let unassignedTesterCount = 0;
+  const allKnownTesterSet = new Set();
+  const gasMachinesSet = new Set();
+  const lactateMetersSet = new Set();
+  const categoriesSet = new Set();
+  const groupsSet = new Set();
+  let runTotal = 0;
+  let cycTotal = 0;
 
   for (const ath of athletesPool) {
     const prof = ath.profile || {};
     const tags = parseAthleteTags(prof);
     const isArch = isArchivedAthlete(ath);
+    const cat = String(prof.category || "").trim();
+    const sex = prof.sex === "Kvinde" ? "Kvinde" : "Mand";
 
     for (const t of ath.tests || []) {
       const tester = String(t.equipment?.tester || "").trim();
-      if (tester) testerCounts.set(tester, (testerCounts.get(tester) || 0) + 1);
-      else unassignedTesterCount++;
+      const gasAnalyzer = String(t.equipment?.gasAnalyzer || "").trim();
+      const lactateMeter = String(t.equipment?.lactateMeter || "").trim();
+      const mod = t.modality === "cycling" ? "cycling" : "running";
 
-      const tpl = findProtocolMeta(t.modality, t.templateKey);
+      if (mod === "cycling") cycTotal++;
+      else runTotal++;
+
+      if (tester) allKnownTesterSet.add(tester);
+      if (gasAnalyzer) gasMachinesSet.add(gasAnalyzer);
+      if (lactateMeter) lactateMetersSet.add(lactateMeter);
+      if (cat) categoriesSet.add(cat);
+      for (const tg of tags) {
+        if (tg) groupsSet.add(tg);
+      }
+
+      const tpl = findProtocolMeta(mod, t.templateKey);
       allEntries.push({
         athleteId: ath.id,
         athleteName: prof.name || "Udøver",
-        category: prof.category || "",
+        sex,
+        category: cat,
         tags,
         isArch,
         test: t,
         testId: t.id,
+        isInvalid: Boolean(t.isInvalidTest),
         date: String(t.date || "").trim(),
         updatedAt: Number(t.updatedAt) || Number(ath.updatedAt) || 0,
-        modality: t.modality || "running",
+        modality: mod,
         protocolLabel: tpl?.label || t.label || "Test",
+        gasAnalyzer,
+        lactateMeter,
         tester
       });
     }
@@ -74,14 +105,43 @@ export function renderTestsHubPage({
     return (b.updatedAt || 0) - (a.updatedAt || 0);
   });
 
-  // Strictly only testers actually present on >= 1 test in the pool!
-  const activeTesterNames = Array.from(testerCounts.keys());
-  const knownTesters = activeTesterNames;
-  const effectiveTesterFilter = (testerFilter !== "all" && testerFilter !== "__none__" && !testerCounts.has(testerFilter))
+  const modFilter = (rawModFilter === "running" || rawModFilter === "cycling") ? rawModFilter : "all";
+  const categoryFilter = (rawCategoryFilter !== "all" && !categoriesSet.has(rawCategoryFilter)) ? "all" : rawCategoryFilter;
+  const groupFilter = (rawGroupFilter !== "all" && !groupsSet.has(rawGroupFilter)) ? "all" : rawGroupFilter;
+  const gasFilter = (rawGasFilter !== "all" && rawGasFilter !== "__none__" && !gasMachinesSet.has(rawGasFilter)) ? "all" : rawGasFilter;
+  const meterFilter = (rawMeterFilter !== "all" && rawMeterFilter !== "__none__" && !lactateMetersSet.has(rawMeterFilter)) ? "all" : rawMeterFilter;
+
+  // Apply non-tester filters first so Tester chip counts & Tester dropdown reflect the active filter context!
+  const afterBaseFilters = allEntries.filter((e) => {
+    if (modFilter !== "all" && e.modality !== modFilter) return false;
+    if (sexFilter !== "all" && e.sex !== sexFilter) return false;
+    if (categoryFilter !== "all" && e.category !== categoryFilter) return false;
+    if (groupFilter !== "all" && !e.tags.includes(groupFilter)) return false;
+    if (gasFilter !== "all") {
+      if (gasFilter === "__none__") { if (e.gasAnalyzer) return false; }
+      else if (e.gasAnalyzer !== gasFilter) return false;
+    }
+    if (meterFilter !== "all") {
+      if (meterFilter === "__none__") { if (e.lactateMeter) return false; }
+      else if (e.lactateMeter !== meterFilter) return false;
+    }
+    return true;
+  });
+
+  const testerCounts = new Map();
+  let unassignedTesterCount = 0;
+  for (const e of afterBaseFilters) {
+    if (e.tester) testerCounts.set(e.tester, (testerCounts.get(e.tester) || 0) + 1);
+    else unassignedTesterCount++;
+  }
+
+  const activeTesterChips = Array.from(testerCounts.keys());
+  const allAssignableTesters = Array.from(allKnownTesterSet);
+  const effectiveTesterFilter = (testerFilter !== "all" && testerFilter !== "__none__" && !allKnownTesterSet.has(testerFilter))
     ? "all"
     : testerFilter;
 
-  const filtered = allEntries.filter((e) => {
+  const filtered = afterBaseFilters.filter((e) => {
     if (effectiveTesterFilter !== "all") {
       if (effectiveTesterFilter === "__none__") {
         if (e.tester) return false;
@@ -90,7 +150,7 @@ export function renderTestsHubPage({
       }
     }
     if (q) {
-      const hay = `${e.athleteName} ${e.test.label || ""} ${e.protocolLabel} ${e.category} ${e.tags.join(" ")} ${e.tester} ${e.date}`.toLowerCase();
+      const hay = `${e.athleteName} ${e.test.label || ""} ${e.protocolLabel} ${e.category} ${e.tags.join(" ")} ${e.tester} ${e.gasAnalyzer} ${e.lactateMeter} ${e.date}`.toLowerCase();
       if (!hay.includes(q)) return false;
     }
     return true;
@@ -99,9 +159,10 @@ export function renderTestsHubPage({
   const rowsHtml = filtered.length
     ? filtered.map((e) => {
         const isCyc = e.modality === "cycling";
-        const ic = isCyc ? "🚴" : "🏃";
+        const ic = e.isInvalid ? "🚫" : (isCyc ? "🚴" : "🏃");
         const rowKey = `${e.athleteId}__${e.testId}`;
         const isAssignOpen = openAssignTesterKey === rowKey;
+        const equipSummary = [e.gasAnalyzer, e.lactateMeter].filter(Boolean).join(" · ");
 
         const testerColHtml = e.tester
           ? `<span class="badge badge-neutral">👤 ${esc(e.tester)}</span>`
@@ -111,7 +172,7 @@ export function renderTestsHubPage({
                 + Tilføj tester ▾
               </button>
               <div class="thub-tester-popover ${isAssignOpen ? "" : "hidden"}">
-                ${knownTesters.map((tName) => `
+                ${allAssignableTesters.map((tName) => `
                   <button type="button" class="tester-combo-option thub-assign-tester-opt" data-uid="${esc(e.athleteId)}" data-tid="${esc(e.testId)}" data-tname="${esc(tName)}">
                     <span>👤 ${esc(tName)}</span>
                   </button>
@@ -124,18 +185,20 @@ export function renderTestsHubPage({
             </div>`;
 
         return `
-          <div class="tests-hub-row tests-hub-row-simple">
+          <div class="tests-hub-row tests-hub-row-simple ${e.isInvalid ? "is-invalid-row" : ""}">
             <div class="thub-col-date mono">
               <strong>${esc(formatIsoDateDk(e.date))}</strong>
             </div>
 
             <div class="thub-col-who">
-              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap;">
                 <button type="button" class="user-name-link thub-go-btn" data-uid="${e.athleteId}" data-tid="${e.testId}" data-sub="data" style="min-width:0;">
                   ${esc(e.athleteName)}
                 </button>
-                <span class="thub-test-pill">${ic} ${esc(e.test.label || "Test")}</span>
+                <span class="thub-test-pill" style="${e.isInvalid ? "text-decoration:line-through;opacity:0.75;" : ""}">${ic} ${esc(e.test.label || "Test")}</span>
+                ${e.isInvalid ? `<span class="badge badge-error" title="Udeladt fra al statistik & fejlmeldinger">🚫 Dårlig test</span>` : ""}
                 <span class="help-text">${esc(e.protocolLabel)}</span>
+                ${equipSummary ? `<span class="badge badge-neutral" style="font-size:10.5px;background:#f1f5f9;color:#475569;">🫁 ${esc(equipSummary)}</span>` : ""}
                 ${e.category ? `<span class="badge badge-cat-pill" style="font-size:10.5px;">${esc(e.category)}</span>` : ""}
                 ${e.tags.map((tg) => `<span class="badge badge-tag-pill" style="font-size:10.5px;">🏷️ ${esc(tg)}</span>`).join("")}
                 ${e.isArch ? `<span class="badge badge-neutral" style="font-size:10px;">📦 Arkiv</span>` : ""}
@@ -149,47 +212,111 @@ export function renderTestsHubPage({
             <div class="thub-col-actions">
               <button type="button" class="btn btn-secondary btn-xs thub-go-btn" data-uid="${e.athleteId}" data-tid="${e.testId}" data-sub="data">Åbn test</button>
               <button type="button" class="btn btn-ghost btn-xs thub-go-btn" data-uid="${e.athleteId}" data-tid="${e.testId}" data-sub="overview">Testrapport</button>
+              ${typeof onToggleInvalidTest === "function" ? `
+                <button type="button" class="btn btn-ghost btn-xs thub-toggle-invalid-btn" data-uid="${esc(e.athleteId)}" data-tid="${esc(e.testId)}" title="${e.isInvalid ? "Gendan som gyldig test" : "Markér hele testen som dårlig/ugyldig (udelader fra statistik & fejlmeldinger)"}">
+                  ${e.isInvalid ? "↺ Gendan" : "🚫"}
+                </button>` : ""}
             </div>
           </div>`;
       }).join("")
-    : `<div class="help-text" style="padding:22px 10px;text-align:center;">Ingen tests fundet.</div>`;
+    : `<div class="help-text" style="padding:22px 10px;text-align:center;">Ingen tests matcher de valgte filtre.</div>`;
+
+  const hasAnyFilterActive = Boolean(
+    modFilter !== "all" ||
+    sexFilter !== "all" ||
+    categoryFilter !== "all" ||
+    groupFilter !== "all" ||
+    gasFilter !== "all" ||
+    meterFilter !== "all" ||
+    effectiveTesterFilter !== "all" ||
+    q
+  );
 
   container.innerHTML = `
-    <div class="card">
-      <div class="card-header">
-        <div>
-          <h2 style="margin:0;">📋 Tests (${filtered.length})</h2>
-          <p class="card-sub">Nyeste tests øverst — søg på udøverens navn eller filtrér på tester.</p>
-        </div>
-        <div class="btn-group" style="align-items:center;">
-          <label class="checkbox-inline" style="font-size:12px;font-weight:700;margin-right:6px;">
-            <input type="checkbox" id="thubIncludeArchivedChk" ${includeArchived ? "checked" : ""} />
-            Vis også arkiverede
-          </label>
-          <button type="button" id="closeTestsHubBtn" class="btn btn-ghost btn-sm" title="Luk testoversigt">✕</button>
-        </div>
-      </div>
+    <!-- Sticky Unified Filter Deck (matches Tværanalyse & docks right below sticky topbar!) -->
+    <div class="sticky-hub-deck mb-12">
+      <div class="hub-filter-bar-card">
+        <div class="hub-filter-row">
+          <input
+            id="thubSearchInput"
+            type="text"
+            class="compact-input hub-search-inp"
+            value="${esc(filters.search || "")}"
+            placeholder="Søg udøver, test, tag..."
+            aria-label="Søg i testoversigt"
+          />
 
-      <div class="card-body">
-        <div class="flex-between mb-12" style="gap:10px;flex-wrap:wrap;">
-          <input id="thubSearchInput" type="text" class="text-input" style="max-width:290px;" value="${esc(filters.search || "")}" placeholder="Søg på navn..." />
+          <div class="filter-chip-bar" role="group" aria-label="Filtrér på disciplin">
+            <button type="button" class="filter-chip thub-mod-chip ${modFilter === "all" ? "active" : ""}" data-mod="all">Alle (${allEntries.length})</button>
+            <button type="button" class="filter-chip thub-mod-chip ${modFilter === "running" ? "active" : ""}" data-mod="running">🏃 Løb (${runTotal})</button>
+            <button type="button" class="filter-chip thub-mod-chip ${modFilter === "cycling" ? "active" : ""}" data-mod="cycling">🚴 Cykel (${cycTotal})</button>
+          </div>
 
-          <div class="filter-chip-bar">
-            <button type="button" class="filter-chip thub-tester-chip ${effectiveTesterFilter === "all" ? "active" : ""}" data-tester="all">Alle testere (${allEntries.length})</button>
-            ${knownTesters.map((tName) => {
-              const cnt = testerCounts.get(tName) || 0;
-              return `<button type="button" class="filter-chip thub-tester-chip ${effectiveTesterFilter === tName ? "active" : ""}" data-tester="${esc(tName)}">👤 ${esc(tName)} (${cnt})</button>`;
-            }).join("")}
-            ${unassignedTesterCount > 0 ? `<button type="button" class="filter-chip thub-tester-chip ${effectiveTesterFilter === "__none__" ? "active" : ""}" data-tester="__none__">Uden tester (${unassignedTesterCount})</button>` : ""}
+          <select id="thubSexSelect" class="compact-input hub-sel-xs" title="Filtrér på køn">
+            <option value="all" ${sexFilter === "all" ? "selected" : ""}>Køn: Alle</option>
+            <option value="Mand" ${sexFilter === "Mand" ? "selected" : ""}>♂ Mand</option>
+            <option value="Kvinde" ${sexFilter === "Kvinde" ? "selected" : ""}>♀ Kvinde</option>
+          </select>
+
+          <select id="thubCatSelect" class="compact-input hub-sel-sm" title="Filtrér på kategori">
+            <option value="all">Alle kategorier</option>
+            ${Array.from(categoriesSet).map((c) => `<option value="${esc(c)}" ${categoryFilter === c ? "selected" : ""}>${esc(c)}</option>`).join("")}
+          </select>
+
+          <select id="thubGroupSelect" class="compact-input hub-sel-sm" title="Filtrér på tag / gruppe">
+            <option value="all">🏷️ Alle tags</option>
+            ${Array.from(groupsSet).map((g) => `<option value="${esc(g)}" ${groupFilter === g ? "selected" : ""}>🏷️ ${esc(g)}</option>`).join("")}
+          </select>
+
+          <select id="thubGasSelect" class="compact-input hub-sel-sm" title="Filtrér på iltmaskine">
+            <option value="all" ${gasFilter === "all" ? "selected" : ""}>🫁 Alle iltmaskiner</option>
+            ${Array.from(gasMachinesSet).map((g) => `<option value="${esc(g)}" ${gasFilter === g ? "selected" : ""}>🫁 ${esc(g)}</option>`).join("")}
+            ${allEntries.some((e) => !e.gasAnalyzer) ? `<option value="__none__" ${gasFilter === "__none__" ? "selected" : ""}>Uden iltmaskine</option>` : ""}
+          </select>
+
+          <select id="thubMeterSelect" class="compact-input hub-sel-sm" title="Filtrér på laktatmåler">
+            <option value="all" ${meterFilter === "all" ? "selected" : ""}>🩸 Alle laktatmålere</option>
+            ${Array.from(lactateMetersSet).map((m) => `<option value="${esc(m)}" ${meterFilter === m ? "selected" : ""}>🩸 ${esc(m)}</option>`).join("")}
+            ${allEntries.some((e) => !e.lactateMeter) ? `<option value="__none__" ${meterFilter === "__none__" ? "selected" : ""}>Uden laktatmåler</option>` : ""}
+          </select>
+
+          <select id="thubTesterSelect" class="compact-input hub-sel-sm" title="Filtrér på tester">
+            <option value="all" ${effectiveTesterFilter === "all" ? "selected" : ""}>👤 Alle testere (${afterBaseFilters.length})</option>
+            ${activeTesterChips.map((t) => `<option value="${esc(t)}" ${effectiveTesterFilter === t ? "selected" : ""}>👤 ${esc(t)} (${testerCounts.get(t) || 0})</option>`).join("")}
+            ${unassignedTesterCount > 0 ? `<option value="__none__" ${effectiveTesterFilter === "__none__" ? "selected" : ""}>Uden tester (${unassignedTesterCount})</option>` : ""}
+          </select>
+
+          <div class="hub-filter-right">
+            ${archivedCount > 0 || includeArchived ? `
+              <label class="hub-arch-chk" title="Inkludér arkiverede udøvere">
+                <input type="checkbox" id="thubIncludeArchivedChk" ${includeArchived ? "checked" : ""} />
+                <span>Arkiv${archivedCount > 0 ? ` (${archivedCount})` : ""}</span>
+              </label>` : ""}
+            ${hasAnyFilterActive ? `<button type="button" id="thubResetFiltersBtn" class="btn btn-ghost btn-xs" title="Nulstil søgning og filtre">↺ Nulstil</button>` : ""}
+            <button type="button" id="closeTestsHubBtn" class="btn btn-ghost btn-xs hub-close-x" title="Luk testoversigt">✕</button>
           </div>
         </div>
 
+
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-body">
         <div class="thub-list">
           ${rowsHtml}
         </div>
       </div>
     </div>
   `;
+
+  const topCountEl = document.getElementById("topbarHubCountPill");
+  if (topCountEl) {
+    topCountEl.textContent = filtered.length !== allEntries.length
+      ? `${filtered.length} af ${allEntries.length} tests`
+      : `${filtered.length} ${filtered.length === 1 ? "test" : "tests"}`;
+    topCountEl.classList.remove("hidden");
+  }
 
   if (!window.__vo2TestsHubDocClickBound) {
     window.__vo2TestsHubDocClickBound = true;
@@ -264,13 +391,56 @@ export function renderTestsHubPage({
     if (onFilterChange) onFilterChange({ ...filters, ...patch }, caretPos);
   };
 
-  const sInp = document.getElementById("thubSearchInput");
-  sInp?.addEventListener("input", (e) => {
+  document.getElementById("thubSearchInput")?.addEventListener("input", (e) => {
     emitFilter({ search: e.target.value }, e.target.selectionStart);
   });
 
   document.getElementById("thubIncludeArchivedChk")?.addEventListener("change", (e) => {
     emitFilter({ includeArchived: Boolean(e.target.checked) });
+  });
+
+  document.getElementById("thubSexSelect")?.addEventListener("change", (e) => {
+    emitFilter({ sex: e.target.value });
+  });
+
+  document.getElementById("thubCatSelect")?.addEventListener("change", (e) => {
+    emitFilter({ category: e.target.value });
+  });
+
+  document.getElementById("thubGroupSelect")?.addEventListener("change", (e) => {
+    emitFilter({ groupTag: e.target.value });
+  });
+
+  document.getElementById("thubGasSelect")?.addEventListener("change", (e) => {
+    emitFilter({ gasAnalyzer: e.target.value });
+  });
+
+  document.getElementById("thubMeterSelect")?.addEventListener("change", (e) => {
+    emitFilter({ lactateMeter: e.target.value });
+  });
+
+  document.getElementById("thubTesterSelect")?.addEventListener("change", (e) => {
+    emitFilter({ tester: e.target.value });
+  });
+
+  document.getElementById("thubResetFiltersBtn")?.addEventListener("click", () => {
+    emitFilter({
+      search: "",
+      modality: "all",
+      sex: "all",
+      category: "all",
+      groupTag: "all",
+      gasAnalyzer: "all",
+      lactateMeter: "all",
+      tester: "all"
+    });
+  });
+
+  container.querySelectorAll(".thub-mod-chip").forEach((chip) => {
+    chip.addEventListener("click", () => {
+      openAssignTesterKey = null;
+      emitFilter({ modality: chip.dataset.mod });
+    });
   });
 
   document.getElementById("closeTestsHubBtn")?.addEventListener("click", () => {
@@ -283,6 +453,15 @@ export function renderTestsHubPage({
       emitFilter({ tester: chip.dataset.tester });
     });
   });
+
+  if (typeof onToggleInvalidTest === "function") {
+    container.querySelectorAll(".thub-toggle-invalid-btn").forEach((btn) => {
+      btn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        onToggleInvalidTest(btn.dataset.uid, btn.dataset.tid);
+      });
+    });
+  }
 
   container.querySelectorAll(".thub-go-btn").forEach((btn) => {
     btn.addEventListener("click", () => {

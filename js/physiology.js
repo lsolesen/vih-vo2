@@ -282,10 +282,10 @@ function computeStepPlateauStatus(step, rawSeries, isPureMaxTest) {
     }
   }
 
-  // Steady-state plateau on submax / long intervals: >= 60s (>= 6 samples), CV% <= 5.0%, and |drift| <= 135 mL/min
+  // Steady-state plateau on submax / long intervals: >= 50s (>= 5 samples), CV% <= 5.0%, and |drift| <= 135 mL/min
   const isSteadyPlateau = Boolean(
-    sampleCount >= 6 &&
-    (durationSec === null || durationSec >= 55) &&
+    sampleCount >= 5 &&
+    (durationSec === null || durationSec >= 45) &&
     cv !== null &&
     cv <= 5.0 &&
     (vo2DriftMl === null || Math.abs(vo2DriftMl) <= 135)
@@ -628,9 +628,11 @@ export function analyzeTest(test, athleteProfile = {}) {
     test.templateKey === "cycle_combined"
   );
   const isPureMaxTest = !isCombinedTest && test.protocolType === "vo2_max";
-  const isMaxTest = isCombinedTest || isPureMaxTest
+  const isPlannedMaxTest = isCombinedTest || isPureMaxTest
     ? true
     : (test.isMaxTest !== undefined ? Boolean(test.isMaxTest) : (test.protocolType !== "submax_vo2" && test.protocolType !== "peak_watt"));
+  const stoppedBeforeMax = Boolean(isPlannedMaxTest && !isPureMaxTest && test.stoppedBeforeMax);
+  const isMaxTest = isPlannedMaxTest && !stoppedBeforeMax;
   const steps = Array.isArray(test.steps) ? test.steps : [];
   const rawSeries = Array.isArray(test.innocor?.series) ? test.innocor.series : [];
 
@@ -680,8 +682,10 @@ export function analyzeTest(test, athleteProfile = {}) {
   const peakMaxPhaseVo2 = maxPhaseStepVo2s.length ? Math.max(...maxPhaseStepVo2s) : null;
   const peakStepVo2 = [...subStepVo2s, ...maxPhaseStepVo2s].length ? Math.max(...subStepVo2s, ...maxPhaseStepVo2s) : null;
   const maxRowVo2 = typeof test.maxData?.vo2Lmin === "number" && test.maxData.vo2Lmin > 0 ? test.maxData.vo2Lmin : null;
-  const vo2MaxLmin = isCombinedTest ? (maxRowVo2 || peakMaxPhaseVo2 || peakStepVo2) : (maxRowVo2 || peakStepVo2);
-  const kondital = vo2MaxLmin !== null && weightKg > 0 ? (vo2MaxLmin * 1000) / weightKg : null;
+  const rawVo2PeakLmin = isCombinedTest ? (maxRowVo2 || peakMaxPhaseVo2 || peakStepVo2) : (maxRowVo2 || peakStepVo2);
+  // Strictly do NOT compute VO2max / VO2peak or Kondital on Pure Submax OR when "Stoppet før max – udregn ikke kondital" is checked!
+  const vo2MaxLmin = isMaxTest ? rawVo2PeakLmin : null;
+  const kondital = isMaxTest && vo2MaxLmin !== null && weightKg > 0 ? (vo2MaxLmin * 1000) / weightKg : null;
 
   let vo2DiffLastTwoMl = null;
   if (allRelevantVo2s.length >= 2) {
@@ -739,7 +743,7 @@ export function analyzeTest(test, athleteProfile = {}) {
 
   const isMaxStepTest = Boolean(isMaxTest && !isPureMaxTest && !isCombinedTest && test.protocolType !== "peak_watt");
   const submaxPeakLac = enrichedSteps.reduce((m, s) => Math.max(m, toFiniteNum(s.lactate) || 0), 0);
-  const showModDmaxInTable = isMaxStepTest || (isCombinedTest && submaxPeakLac >= 6.0);
+  const showModDmaxInTable = !stoppedBeforeMax && (isMaxStepTest || (isCombinedTest && submaxPeakLac >= 6.0));
   const calcTable = isPureMaxTest ? [] : computeLactateCalculationsTable(enrichedSteps, hrReg, vo2Reg, showModDmaxInTable);
 
   const hrAtInt = (x) => (hrReg && typeof x === "number" && Number.isFinite(x) ? hrReg.slope * x + hrReg.intercept : null);
@@ -900,7 +904,9 @@ export function analyzeTest(test, athleteProfile = {}) {
   const peakWatt = test.modality === "cycling" ? peakIntensity : null;
 
   const hasKnownMeasuredMaxHr = Boolean(Number(test.sessionMetrics?.measuredMaxHr) > 100);
-  const submaxExtrapolation = !isMaxTest ? evaluateSubmaxExtrapolation({ test, enrichedSteps, weightKg, maxHr, hasKnownMeasuredMaxHr, lt2 }) : null;
+  const submaxExtrapolation = (!isMaxTest && !stoppedBeforeMax)
+    ? evaluateSubmaxExtrapolation({ test, enrichedSteps, weightKg, maxHr, hasKnownMeasuredMaxHr, lt2 })
+    : null;
 
   let estVvo2Max = null, estVvo2MaxSource = null;
   if (isPureMaxTest) {
@@ -983,14 +989,24 @@ export function analyzeTest(test, athleteProfile = {}) {
       }
     : null;
 
-  const dataDiagnostics = detectDataAnomaliesAndBaseline({
+  const isInvalidTest = Boolean(test.isInvalidTest);
+  const rawDiagnostics = detectDataAnomaliesAndBaseline({
     test, enrichedSteps, rawSeries, isMaxTest, isPureMaxTest, isMaxStepTest, weightKg, submaxStepIncline, meanEconomy, vo2MaxLmin, kondital,
     maxHr, measMaxHr, explicitSessionMaxHr, maxDataHr, peakStepHr, theoMaxHr, peakRq, peakLactate
   });
+  const dataDiagnostics = isInvalidTest
+    ? {
+        hasAnyAlert: false,
+        hrAnomaly: { hasAnomaly: false, flaggedStepIds: [], flagMaxHr: false },
+        rqAnomaly: { hasAnomaly: false, flaggedStepIds: [] },
+        calibrationAnomaly: { hasAnomaly: false, metrics: rawDiagnostics.calibrationAnomaly?.metrics || null, checklist: [] },
+        lactateBaselineNotice: null
+      }
+    : rawDiagnostics;
 
   return {
     dataDiagnostics, deepPhysiology, powerProfile, allOut5MinSummary, submaxExtrapolation,
-    maxRampAnalysis, taylorCriteria, isMaxTest, isPureMaxTest, isCombinedTest, isMaxStepTest,
+    maxRampAnalysis, taylorCriteria, isInvalidTest, isMaxTest, isPlannedMaxTest, stoppedBeforeMax, isPureMaxTest, isCombinedTest, isMaxStepTest,
     useSeparateMaxFile, maxInnocor, maxPhaseSeries, enrichedMaxSteps,
     hideSpeedAndPaceInZones, maxStepIncline, submaxStepIncline, weightKg, theoMaxHr,
     enrichedSteps, vo2MaxLmin, kondital, estVvo2Max, estVvo2MaxSource, vo2DiffLastTwoMl,
@@ -2291,16 +2307,20 @@ export function detectDataAnomaliesAndBaseline({
       if (isSubstantialCurve) {
         const l0 = lacPts[0].lac;
         const l1 = lacPts[1].lac;
-        const d01 = l1 - l0;
+        const d01 = +(l1 - l0).toFixed(2);
 
         // Flat baseline is confirmed IF:
-        // (a) curve is flat at start (-0.15 < d01 <= 0.35 and l0 < 2.6), OR
-        // (b) moderate initial dip down to a realistic aerobic baseline (d01 <= -0.15, drop <= 1.2 mM, minLac <= 2.6 mM)
+        // (a) curve forms a genuine flat initial shelf (-0.15 < d01 <= 0.35 at normal baseline l0 <= 2.4, OR tight shelf d01 <= 0.30 up to l0 <= 2.9 — e.g. 2.6 -> 2.8 mM — OR very flat d01 <= 0.25 up to l0 <= 3.1 when followed by a large >= 3.0 mM exponential span), OR
+        // (b) moderate initial dip down to a realistic aerobic baseline (d01 <= -0.15, drop <= 1.2 mM, minLac <= 2.9 mM)
         const rawInitialDip = d01 <= -0.15 && minLac < maxLac - 0.5;
-        const initialDropMag = l0 - l1;
-        const hasCleanInitialDip = rawInitialDip && initialDropMag <= 1.2 && minLac <= 2.6;
+        const initialDropMag = +(l0 - l1).toFixed(2);
+        const hasCleanInitialDip = rawInitialDip && initialDropMag <= 1.2 && minLac <= 2.9;
         const hasElevatedInitialDrop = rawInitialDip && !hasCleanInitialDip;
-        const hasFlatStart = d01 > -0.15 && d01 <= 0.35 && l0 < 2.6;
+        const hasFlatStart =
+          d01 > -0.15 &&
+          ((d01 <= 0.40 && l0 <= 2.2) ||
+           (d01 <= 0.30 && l0 <= 2.9) ||
+           (d01 <= 0.25 && l0 <= 3.1 && totalSpan >= 3.0));
 
         if (!hasFlatStart && !hasCleanInitialDip && !hasElevatedInitialDrop) {
           lactateBaselineNotice = {
@@ -2308,9 +2328,9 @@ export function detectDataAnomaliesAndBaseline({
             severity: "warn",
             title: "Ingen flad laktatkurve i starten af testen",
             detail:
-              d01 > 0.35
+              d01 > 0.30
                 ? `Laktat stiger direkte fra 1. til 2. trin (${l0.toFixed(1)} → ${l1.toFixed(1)} mmol/L, +${d01.toFixed(1)} mM ved ${lacPts[0].x}–${lacPts[1].x} ${unit}) uden et indledende fladt plateau eller fald. Da det sande bundniveau under LT1 sandsynligvis ikke er fanget, kan Bsln-beregninger (+0,5 / +1,5 mM) overestimere tærsklerne — støt dig ekstra til visuel aflæsning og ventilatoriske kurver.`
-                : `Laktat starter allerede højt på 1. trin (${l0.toFixed(1)} → ${l1.toFixed(1)} mmol/L ved ${lacPts[0].x} ${unit}) uden at falde ned på et roligt bundniveau først. Startbelastningen har sandsynligvis ligget over LT1, så Bsln-beregninger bør tolkes med forsigtighed.`
+                : `Laktat starter allerede meget højt på 1. trin (${l0.toFixed(1)} → ${l1.toFixed(1)} mmol/L ved ${lacPts[0].x} ${unit}) uden at falde ned på et roligt bundniveau først. Startbelastningen har sandsynligvis ligget over LT1, så Bsln-beregninger bør tolkes med forsigtighed.`
           };
         } else if (hasElevatedInitialDrop) {
           lactateBaselineNotice = {
@@ -2318,8 +2338,8 @@ export function detectDataAnomaliesAndBaseline({
             severity: "warn",
             title: "Høj startlaktat og markant fald fra 1. til 2. trin",
             detail:
-              minLac > 2.6
-                ? `Laktat starter højt på 1. trin (${l0.toFixed(1)} mmol/L) og falder til ${minLac.toFixed(1)} mmol/L, men bundniveauet ligger stadig relativt højt (${minLac.toFixed(1)} mM). Det peger typisk på for kort eller for hård opvarmning inden testen (eller sved/målefejl i 1. bloddråbe). Overvej længere rolig opvarmning næste gang og støt dig ekstra til visuel aflæsning.`
+              minLac > 2.9
+                ? `Laktat starter højt på 1. trin (${l0.toFixed(1)} mmol/L) og falder til ${minLac.toFixed(1)} mmol/L, men bundniveauet ligger stadig højt (${minLac.toFixed(1)} mM). Det peger typisk på for kort eller for hård opvarmning inden testen (eller sved/målefejl i 1. bloddråbe). Overvej længere rolig opvarmning næste gang og støt dig ekstra til visuel aflæsning.`
                 : `Laktat falder markant fra 1. til 2. trin (${l0.toFixed(1)} → ${l1.toFixed(1)} mmol/L, bundpunkt ${minLac.toFixed(1)} mM). Et fald på over 1,2 mmol/L skyldes ofte for kort eller for intens opvarmning lige før testen — eller sved i 1. bloddråbe.`
           };
         } else if (hasCleanInitialDip) {
@@ -2579,10 +2599,11 @@ export function detectDataAnomaliesAndBaseline({
       stepCount: Math.max(cleanRunSteps.length, aeroEconSteps.length)
     };
 
+    const isNormalRunEcon = aeroRunEcon !== null && aeroRunEcon >= 176 && aeroRunEcon <= 230 + extraGradeAllowance;
     const isHighEcon = aeroRunEcon !== null && aeroRunEcon >= highEconWarn;
     const isLowEcon = aeroRunEcon !== null && aeroRunEcon <= lowEconWarn;
-    const isHighAcsm = medDev !== null && medDev >= 17.0;
-    const isLowAcsm = medDev !== null && medDev <= -17.0;
+    const isHighAcsm = medDev !== null && (isNormalRunEcon ? medDev >= 24.0 : medDev >= 18.0);
+    const isLowAcsm = medDev !== null && (isNormalRunEcon ? medDev <= -24.0 : medDev <= -18.0);
 
     if (isHighEcon || isHighAcsm || isLowEcon || isLowAcsm) {
       const isHigh = isHighEcon || isHighAcsm;

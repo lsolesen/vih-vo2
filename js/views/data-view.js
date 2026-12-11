@@ -1,12 +1,12 @@
-import { openHostIpadQrModal, ensureHostLiveCaptureSync } from "../ipad-helper.js?v=128";
-import { installGlobalFocusGuard, restorePendingFocus, captureCurrentFocusBeforeRender } from "../focus-guard.js?v=128";
+import { openHostIpadQrModal, ensureHostLiveCaptureSync } from "../ipad-helper.js?v=139";
+import { installGlobalFocusGuard, restorePendingFocus, captureCurrentFocusBeforeRender } from "../focus-guard.js?v=139";
 // js/views/data-view.js — Tab 1: Compact session strip, Innocor upload (updates athlete profile & theoretical HRmax), interactive timeline + step & max table
-import { parseInnocorCsv, parseInnocorFile, ensureMonotonicInnocorTimeline, parsePastedStepsFromOldSheet, autoDetectStepIntervals, autoSliceContinuousStepIntervals, autoSliceContinuousRampIntervals, detectPauseSplitInSingleInnocor, extractStepAveragesFromInnocor, findRowRangeByEndTime, findPeakVo2Window } from "../innocor-parser.js?v=128";
-import { ensureMaxPhaseOnTest } from "../storage.js?v=128";
-import { parseSrmText, parseSrmFile, analyzeSrmAllOut, analyzeSrmPeakSprints, computeBestRollingSprintWindow, svgSrmAllOutSparkline, packCompactSrmRaw, getSrmRawCount, encodeSrmTupleString, decodeSrmTupleEntry } from "../srm-parser.js?v=128";
-import { analyzeTest, calcTheoreticalMaxHr } from "../physiology.js?v=128";
-import { svgInnocorTimeline } from "../charts-svg.js?v=128";
-import { buildAnomalyAlertsHtml, bindAnomalyAlertEvents } from "../anomaly-banner.js?v=128";
+import { parseInnocorCsv, parseInnocorFile, ensureMonotonicInnocorTimeline, parsePastedStepsFromOldSheet, autoDetectStepIntervals, autoSliceContinuousStepIntervals, autoSliceContinuousRampIntervals, detectPauseSplitInSingleInnocor, extractStepAveragesFromInnocor, findRowRangeByEndTime, findPeakVo2Window } from "../innocor-parser.js?v=139";
+import { ensureMaxPhaseOnTest } from "../storage.js?v=139";
+import { parseSrmText, parseSrmFile, analyzeSrmAllOut, analyzeSrmPeakSprints, computeBestRollingSprintWindow, svgSrmAllOutSparkline, packCompactSrmRaw, getSrmRawCount, encodeSrmTupleString, decodeSrmTupleEntry } from "../srm-parser.js?v=139";
+import { analyzeTest, calcTheoreticalMaxHr } from "../physiology.js?v=139";
+import { svgInnocorTimeline } from "../charts-svg.js?v=139";
+import { buildAnomalyAlertsHtml, bindAnomalyAlertEvents } from "../anomaly-banner.js?v=139";
 
 let showExtraStepTableCols = false;
 
@@ -149,13 +149,13 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
             <span id="tlGuideReadout" class="mono" style="font-weight:700;color:#0f5c8a;"></span>
           </div>
           <div id="tlSvgContainer">
-            ${svgInnocorTimeline(inn, analysis.enrichedSteps, isCombined && isSeparateMaxFile ? null : test.maxData, { isPureMaxTest: isPureMax, modality: test.modality, maxPhaseSteps: isCombined && !isSeparateMaxFile ? (analysis.enrichedMaxSteps || []) : [] })}
+            ${svgInnocorTimeline(inn, analysis.enrichedSteps, (!analysis.isMaxTest || (isCombined && isSeparateMaxFile)) ? null : test.maxData, { isPureMaxTest: isPureMax, modality: test.modality, maxPhaseSteps: isCombined && !isSeparateMaxFile && analysis.isMaxTest ? (analysis.enrichedMaxSteps || []) : [] })}
           </div>
         </div>
       </div>`
     : "";
 
-  // Compact Max-detection KPI strip on Max tests (includes entered Målt maxpuls & Borg RPE!)
+  // Compact Max-detection KPI strip on completed Max tests
   const maxDetectCardsHtml = analysis.isMaxTest
     ? `
       <div class="max-detect-strip mb-12">
@@ -202,8 +202,17 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
     const isHrBad = flaggedHrIds.has(s.id);
     const isRqBad = flaggedRqIds.has(s.id);
     const m = s.metrics;
+    const nonPlatReason = !m.isSteadyPlateau && typeof m.cvVo2Pct === "number"
+      ? (m.cvVo2Pct > 5.0
+          ? `CV% over 5% (${m.cvVo2Pct.toFixed(1)}%)`
+          : (m.sampleCount && m.sampleCount < 5
+              ? `Kun ${m.sampleCount} målepunkter (${m.durationSec || m.sampleCount * 10}s — kræver min. 50s for plateau)`
+              : (typeof m.vo2DriftMl === "number" && Math.abs(m.vo2DriftMl) > 135
+                  ? `VO2 ændrer sig ${m.vo2DriftMl > 0 ? "+" : ""}${Math.round(m.vo2DriftMl)} mL/min i vinduet (grænse ±135 mL)`
+                  : "Variation i VO2")))
+      : "";
     const cvBadge = typeof m.cvVo2Pct === "number"
-      ? `${m.isSteadyPlateau ? `<span class="plateau-pill" title="Reelt steady-state VO2-plateau over mindst 1 minut (CV ${m.cvVo2Pct.toFixed(1)}%)">✓ Plateau (${m.cvVo2Pct.toFixed(1)}%)</span>` : `<span class="badge ${m.cvVo2Pct <= 5 ? "badge-success" : "badge-warning"}" title="Variation i VO2">${m.cvVo2Pct.toFixed(1)}%</span>`}`
+      ? `${m.isSteadyPlateau ? `<span class="plateau-pill" title="Reelt steady-state VO2-plateau (${m.durationSec || 60}s · CV ${m.cvVo2Pct.toFixed(1)}%)">✓ Plateau (${m.cvVo2Pct.toFixed(1)}%)</span>` : `<span class="badge ${m.cvVo2Pct <= 5 ? "badge-success" : "badge-warning"}" title="${esc(nonPlatReason)}">${m.cvVo2Pct.toFixed(1)}%</span>`}`
       : "–";
     return `
       <tr data-sid="${s.id}">
@@ -308,7 +317,19 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
     : "";
 
   const combinedMaxModuleHtml = isCombined
-    ? `
+    ? (test.stoppedBeforeMax
+        ? `<div class="card mt-12" style="border:1.5px dashed #f59e0b;background:#fffbeb;">
+             <div class="card-body flex-between" style="padding:10px 14px;gap:10px;flex-wrap:wrap;">
+               <div style="font-size:12.5px;color:#78350f;">
+                 <strong>⏹ Stoppet før max:</strong> Del 2 (${isCycling ? "5 min All-Out" : "Max-Rampe"}) og beregning af kondital / VO2max er sprunget over på denne test, mens hele Del 1 (Submax) stadig sammenlignes med andre kombinerede tests.
+               </div>
+               <label class="stopped-before-max-pill is-compact is-active">
+                 <input type="checkbox" class="js-stopped-before-max-chk" checked />
+                 <span>⏹ Stoppet før max – udregn ikke kondital</span>
+               </label>
+             </div>
+           </div>`
+        : `
       <div class="combined-module-card mod-max mt-12">
         <div class="card-header" style="background:#fffafa;flex-wrap:wrap;gap:10px;">
           <div>
@@ -463,13 +484,21 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
                   <td><input id="mxVco2" type="text" inputmode="decimal" class="cell-input" placeholder="L/min" title="VCO2 (L/min) — R-værdi beregnes automatisk" value="${typeof mx.vco2Lmin === "number" ? mx.vco2Lmin.toFixed(2) : ""}" /></td>
                   ${showExtraCols ? `<td><input id="mxVe" type="text" inputmode="decimal" class="cell-input cell-input-xs" placeholder="L/min" value="${typeof mx.veLmin === "number" ? mx.veLmin.toFixed(1) : ""}" /></td>` : ""}
                   <td id="mxRqCell" class="mono">${typeof mx.rq === "number" ? mx.rq.toFixed(2) : "–"}</td>
-                  <td>${showExtraCols ? `<button type="button" id="fetchMaxRowBtn" class="btn btn-ghost btn-xs">Hent #</button>` : ""}</td>
+                  <td style="white-space:nowrap;">
+                    <div style="display:flex;align-items:center;justify-content:flex-end;gap:6px;">
+                      ${showExtraCols ? `<button type="button" id="fetchMaxRowBtn" class="btn btn-ghost btn-xs">Hent #</button>` : ""}
+                      <label class="stopped-before-max-pill is-compact" title="Stoppet før max — udregn ikke kondital/VO2max, men behold Del 1 Submax i samme protokolgruppe ved sammenligning">
+                        <input type="checkbox" class="js-stopped-before-max-chk" ${test.stoppedBeforeMax ? "checked" : ""} />
+                        <span>⏹ Stoppet før max – udregn ikke kondital</span>
+                      </label>
+                    </div>
+                  </td>
                 </tr>
               </tfoot>
             </table>
           </div>
         </div>
-      </div>`
+      </div>`)
     : "";
 
   const peakWattHtml = isCycling
@@ -581,12 +610,30 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
       </div>`
     : "";
 
+  const invalidBannerHtml = test.isInvalidTest
+    ? `
+      <div class="invalid-test-banner mb-12">
+        <div>
+          <strong>🚫 Markeret som dårlig / ugyldig test:</strong>
+          <span>Testen beholdes som historik på udøveren, men tæller <strong>ikke</strong> med i Tværanalyse, Udstyrsvurdering, Sammenligning eller fejlmeldinger.</span>
+        </div>
+        <button type="button" id="dvUnmarkInvalidTestBtn" class="btn btn-secondary btn-xs">Gendan som gyldig test</button>
+      </div>`
+    : "";
+
   container.innerHTML = `
+    ${invalidBannerHtml}
     <!-- Three clean, compact field-group columns (max 2 rows each): 1. Testindstillinger | 2. Testperson | 3. Udstyr & Tester -->
     <div class="data-meta-groups mb-12">
       <!-- Column 1: Testindstillinger -->
       <div class="field-group-box">
-        <div class="field-group-title">⚙️ Testindstillinger</div>
+        <div class="field-group-title" style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+          <span>⚙️ Testindstillinger</span>
+          <label class="invalid-test-toggle-pill ${test.isInvalidTest ? "is-active" : ""}" title="Markér hele testen som dårlig/ugyldig, hvis målingerne er ubrugelige — udelades fra al tværanalyse, sammenligning, statistik og fejlmeldinger">
+            <input type="checkbox" class="js-invalid-test-chk" ${test.isInvalidTest ? "checked" : ""} />
+            <span>🚫 Dårlig test</span>
+          </label>
+        </div>
         <div class="field-group-row mb-8">
           <div class="compact-field" style="flex:1;min-width:140px;">
             <label for="cmpLabel">Testnavn</label>
@@ -627,6 +674,7 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
             </div>
           ` : ""}
         </div>
+
       </div>
 
       <!-- Column 2: Testperson (Vægt & Højde øverst · Køn & Fødselsdato lækkert nedenunder; redigérbar dato hvis tom!) -->
@@ -782,27 +830,59 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
             </tr>
           </thead>
           <tbody id="dataStepsBody">${stepRowsHtml}</tbody>
-          ${analysis.isMaxTest && !isCombined ? `
-          <tfoot>
-            <tr style="background:#f8fafc;border-top:2px solid #0f1d2d;">
-              <td><strong>${isPureMax ? "Maksimal / Slutnotering" : "Maksimal (30s peak)"}</strong></td>
-              <td class="help-text">${isPureMax ? "Ved afbrydelse" : "Højeste 3 målinger"}</td>
-              <td><input id="mxInt" type="text" inputmode="decimal" class="cell-input" placeholder="${unit}" value="${mx.intensity ?? ""}" /></td>
-              ${showStandaloneCycCadCol ? `<td class="mono">${test.srmAllOut?.avgCadence ? `${test.srmAllOut.avgCadence}` : "–"}</td>` : ""}
-              ${showPerStepLactateCol ? `<td><input id="mxLac" type="text" inputmode="decimal" class="cell-input" placeholder="mmol/L" value="${mx.lactate ?? ""}" /></td>` : ""}
-              <td><input id="mxHr" type="text" inputmode="numeric" class="cell-input ${analysis.dataDiagnostics?.hrAnomaly?.flagMaxHr ? "cell-input-anomaly" : ""}" placeholder="bpm" value="${mx.hr ?? ""}" /></td>
-              ${showPerRowInclineCol ? `<td>${isPureMax ? `<span class="help-text">Slut</span>` : "–"}</td>` : ""}
-              ${showExtraCols ? `<td><input id="mxR1" type="number" step="1" class="cell-input cell-input-xs" value="${mx.fromRow ?? ""}" /></td><td><input id="mxR2" type="number" step="1" class="cell-input cell-input-xs" value="${mx.toRow ?? ""}" /></td>` : ""}
-              <td><input id="mxVo2" type="text" inputmode="decimal" class="cell-input" placeholder="L/min" value="${typeof mx.vo2Lmin === "number" ? mx.vo2Lmin.toFixed(2) : ""}" /></td>
-              <td><input id="mxVco2" type="text" inputmode="decimal" class="cell-input" placeholder="L/min" title="VCO2 (L/min) — R-værdi beregnes automatisk" value="${typeof mx.vco2Lmin === "number" ? mx.vco2Lmin.toFixed(2) : ""}" /></td>
-              ${showExtraCols ? `<td><input id="mxVe" type="text" inputmode="decimal" class="cell-input cell-input-xs" placeholder="L/min" value="${typeof mx.veLmin === "number" ? mx.veLmin.toFixed(1) : ""}" /></td>` : ""}
-              <td id="mxRqCell" class="mono">${typeof mx.rq === "number" ? mx.rq.toFixed(2) : "–"}</td>
-              <td colspan="${1 + (showPlateauCol ? 1 : 0) + (showExtraCols ? 1 : 0)}">
-                ${showExtraCols ? `<button type="button" id="fetchMaxRowBtn" class="btn btn-ghost btn-xs">Hent max fra #</button>` : ""}
-              </td>
-            </tr>
-          </tfoot>
-          ` : ""}
+          ${analysis.isPlannedMaxTest && !isCombined ? (() => {
+            const trailingSpan = 1 + (showPlateauCol ? 1 : 0) + (showExtraCols ? 1 : 0);
+            const middleSpan = 5
+              + (showStandaloneCycCadCol ? 1 : 0)
+              + (showPerStepLactateCol ? 1 : 0)
+              + (showPerRowInclineCol ? 1 : 0)
+              + (showExtraCols ? 3 : 0);
+            if (analysis.stoppedBeforeMax) {
+              return `
+                <tfoot>
+                  <tr style="background:#fffbeb;border-top:2px solid #f59e0b;">
+                    <td><strong style="color:#92400e;">⏹ Maksimal (30s peak)</strong></td>
+                    <td colspan="${middleSpan}" style="font-size:12px;color:#78350f;">
+                      <strong>Stoppet før max</strong> — VO2peak, kondital og ModDmax udregnes ikke (alle trin før stoppet sammenlignes fortsat).
+                    </td>
+                    <td colspan="${trailingSpan}" style="text-align:right;white-space:nowrap;">
+                      <label class="stopped-before-max-pill is-compact is-active" title="Fjern flueben for at genaktivere beregning af VO2peak og kondital">
+                        <input type="checkbox" class="js-stopped-before-max-chk" checked />
+                        <span>⏹ Stoppet før max – udregn ikke kondital</span>
+                      </label>
+                    </td>
+                  </tr>
+                </tfoot>`;
+            }
+            return `
+              <tfoot>
+                <tr style="background:#f8fafc;border-top:2px solid #0f1d2d;">
+                  <td><strong>${isPureMax ? "Maksimal / Slutnotering" : "Maksimal (30s peak)"}</strong></td>
+                  <td class="help-text">${isPureMax ? "Ved afbrydelse" : "Højeste 3 målinger"}</td>
+                  <td><input id="mxInt" type="text" inputmode="decimal" class="cell-input" placeholder="${unit}" value="${mx.intensity ?? ""}" /></td>
+                  ${showStandaloneCycCadCol ? `<td class="mono">${test.srmAllOut?.avgCadence ? `${test.srmAllOut.avgCadence}` : "–"}</td>` : ""}
+                  ${showPerStepLactateCol ? `<td><input id="mxLac" type="text" inputmode="decimal" class="cell-input" placeholder="mmol/L" value="${mx.lactate ?? ""}" /></td>` : ""}
+                  <td><input id="mxHr" type="text" inputmode="numeric" class="cell-input ${analysis.dataDiagnostics?.hrAnomaly?.flagMaxHr ? "cell-input-anomaly" : ""}" placeholder="bpm" value="${mx.hr ?? ""}" /></td>
+                  ${showPerRowInclineCol ? `<td>${isPureMax ? `<span class="help-text">Slut</span>` : "–"}</td>` : ""}
+                  ${showExtraCols ? `<td><input id="mxR1" type="number" step="1" class="cell-input cell-input-xs" value="${mx.fromRow ?? ""}" /></td><td><input id="mxR2" type="number" step="1" class="cell-input cell-input-xs" value="${mx.toRow ?? ""}" /></td>` : ""}
+                  <td><input id="mxVo2" type="text" inputmode="decimal" class="cell-input" placeholder="L/min" value="${typeof mx.vo2Lmin === "number" ? mx.vo2Lmin.toFixed(2) : ""}" /></td>
+                  <td><input id="mxVco2" type="text" inputmode="decimal" class="cell-input" placeholder="L/min" title="VCO2 (L/min) — R-værdi beregnes automatisk" value="${typeof mx.vco2Lmin === "number" ? mx.vco2Lmin.toFixed(2) : ""}" /></td>
+                  ${showExtraCols ? `<td><input id="mxVe" type="text" inputmode="decimal" class="cell-input cell-input-xs" placeholder="L/min" value="${typeof mx.veLmin === "number" ? mx.veLmin.toFixed(1) : ""}" /></td>` : ""}
+                  <td id="mxRqCell" class="mono">${typeof mx.rq === "number" ? mx.rq.toFixed(2) : "–"}</td>
+                  <td colspan="${trailingSpan}" style="white-space:nowrap;">
+                    <div style="display:flex;align-items:center;justify-content:flex-end;gap:6px;flex-wrap:wrap;">
+                      ${showExtraCols ? `<button type="button" id="fetchMaxRowBtn" class="btn btn-ghost btn-xs">Hent max fra #</button>` : ""}
+                      ${!isPureMax ? `
+                        <label class="stopped-before-max-pill is-compact" title="Markér hvis testen blev stoppet før max — beholder protokollen til sammenligning af alt før stoppet, men udregner ikke kondital/VO2peak">
+                          <input type="checkbox" class="js-stopped-before-max-chk" ${test.stoppedBeforeMax ? "checked" : ""} />
+                          <span>⏹ Stoppet før max – udregn ikke kondital</span>
+                        </label>
+                      ` : ""}
+                    </div>
+                  </td>
+                </tr>
+              </tfoot>`;
+          })() : ""}
         </table>
 
         <div class="flex-between mt-12" style="gap:12px;">
@@ -908,6 +988,7 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
       if (!val) return;
       const yr = Number(val.slice(0, 4));
       if (yr >= 1900 && yr <= 2100) {
+        if (val !== initialDate) test.dateManuallyEdited = true;
         test.date = val;
         if (prof.dob) {
           const th = calcTheoreticalMaxHr(prof.dob, test.date);
@@ -932,6 +1013,7 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
         if (th) test.sessionMetrics.estMaxHr = th;
       }
       if ((test.date || "") !== initialDate) {
+        test.dateManuallyEdited = true;
         saveAndRender();
       }
     });
@@ -949,10 +1031,12 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
       }
     } else if (v === "submax_cutoff") {
       test.isMaxTest = false;
+      test.stoppedBeforeMax = false;
       test.protocolType = "submax_vo2";
       test.templateKey = test.modality === "cycling" ? "cycle_submax_step" : "run_submax_cutoff";
     } else if (v === "max_ramp") {
       test.isMaxTest = true;
+      test.stoppedBeforeMax = false;
       test.protocolType = "vo2_max";
       test.templateKey = test.modality === "cycling" ? "cycle_5min_allout" : "run_vo2_ramp";
     } else {
@@ -961,6 +1045,22 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
       test.templateKey = test.modality === "cycling" ? "cycle_step_to_max" : "run_submax_to_max";
     }
     saveAndRender();
+  });
+  container.querySelectorAll(".js-stopped-before-max-chk").forEach((chk) => {
+    chk.addEventListener("change", (e) => {
+      test.stoppedBeforeMax = Boolean(e.target.checked);
+      saveAndRender();
+    });
+  });
+  container.querySelectorAll(".js-invalid-test-chk").forEach((chk) => {
+    chk.addEventListener("change", (e) => {
+      test.isInvalidTest = Boolean(e.target.checked);
+      notifyOwnerUpdated();
+    });
+  });
+  document.getElementById("dvUnmarkInvalidTestBtn")?.addEventListener("click", () => {
+    test.isInvalidTest = false;
+    notifyOwnerUpdated();
   });
   document.getElementById("cmpStepDurMin")?.addEventListener("change", (e) => {
     test.stepDurationMin = Math.max(1, numOrNull(e.target.value) || 4);
@@ -1340,7 +1440,15 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
     }
     test.innocor = parsed;
     const m = parsed.meta || {};
-    if (m.testDato && !test.date) test.date = toIsoDateInputValue(m.testDato) || m.testDato;
+    if (m.testDato) {
+      const parsedIsoDate = toIsoDateInputValue(m.testDato);
+      if (parsedIsoDate && (!test.date || !test.dateManuallyEdited)) {
+        test.date = parsedIsoDate;
+      }
+    }
+    if (m.testTid && (!test.time || !test.dateManuallyEdited)) {
+      test.time = m.testTid;
+    }
 
     // ONLY populate weight & height from Innocor if they are NOT already entered on the test!
     const hasExistingWeight = Number(test.sessionMetrics?.weightKg) > 0;
@@ -1608,7 +1716,7 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
             rq: pk.peakSeriesRq || pk.rq,
             hr: pk.peakSeriesHr || pk.hrAvg || test.maxData?.hr || null
           };
-          if (pk.peakSeriesHr && !test.sessionMetrics.measuredMaxHr && test.isMaxTest) {
+          if (pk.peakSeriesHr && !test.sessionMetrics.measuredMaxHr && test.isMaxTest && !test.stoppedBeforeMax) {
             test.sessionMetrics.measuredMaxHr = pk.peakSeriesHr;
           }
         }
@@ -2281,7 +2389,7 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
           if (ex.hrAvg) st.hr = ex.hrAvg;
 
           // Re-render SVG + update table row live!
-          tlContainer.innerHTML = svgInnocorTimeline(test.innocor, test.steps, isCombined && isSeparateMaxFile ? null : test.maxData, { isPureMaxTest: isPureMax, modality: test.modality, maxPhaseSteps: isCombined && !isSeparateMaxFile ? (test.maxPhase?.steps || []) : [] });
+          tlContainer.innerHTML = svgInnocorTimeline(test.innocor, test.steps, (!analysis.isMaxTest || (isCombined && isSeparateMaxFile)) ? null : test.maxData, { isPureMaxTest: isPureMax, modality: test.modality, maxPhaseSteps: isCombined && !isSeparateMaxFile && analysis.isMaxTest ? (test.maxPhase?.steps || []) : [] });
           syncStepDomRowLive(st, Boolean(dragState.isMaxPhaseStep));
 
           if (guideText && guideReadout) {
@@ -2319,7 +2427,7 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
             rq: ex.rq,
             hr: ex.hrAvg || test.maxData?.hr || null
           };
-          tlContainer.innerHTML = svgInnocorTimeline(test.innocor, test.steps, isCombined && isSeparateMaxFile ? null : test.maxData, { isPureMaxTest: isPureMax, modality: test.modality, maxPhaseSteps: isCombined && !isSeparateMaxFile ? (test.maxPhase?.steps || []) : [] });
+          tlContainer.innerHTML = svgInnocorTimeline(test.innocor, test.steps, (!analysis.isMaxTest || (isCombined && isSeparateMaxFile)) ? null : test.maxData, { isPureMaxTest: isPureMax, modality: test.modality, maxPhaseSteps: isCombined && !isSeparateMaxFile && analysis.isMaxTest ? (test.maxPhase?.steps || []) : [] });
           syncMaxDomRowLive(test.maxData);
 
           if (guideText && guideReadout) {
@@ -3236,6 +3344,10 @@ export function renderDataPage({ athlete, test, labSettings, onUpdateLabEquipmen
       if (!parsed2?.seriesLength) return alert("Ingen tidsserierækker fundet i Fil #2.");
       ensureMaxPhaseOnTest(test);
       const m2 = parsed2.meta || {};
+      if (m2.testDato && (!test.date || !test.dateManuallyEdited)) {
+        const parsedIso2 = toIsoDateInputValue(m2.testDato);
+        if (parsedIso2) test.date = parsedIso2;
+      }
       if (m2.vaegtKg && !(Number(test.sessionMetrics?.weightKg) > 0)) test.sessionMetrics.weightKg = m2.vaegtKg;
       if (m2.hojdeCm && !(Number(test.sessionMetrics?.heightCm) > 0)) test.sessionMetrics.heightCm = m2.hojdeCm;
       test.maxPhase.fileMode = "separate_file";

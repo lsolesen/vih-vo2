@@ -156,13 +156,13 @@ const KNOWN_META_KEYS = new Set([
 ]);
 
 function parseBbbSubjectHeaderLine(lineStr) {
-  // Matches e.g. "VIH E24. Jonas, Thomsen, Jonas" or "Thomsen, Jonas"
+  // Matches e.g. "VIH E24. Jonas, Thomsen, Jonas", "VIH25.William, VIH, William", or "Thomsen, Jonas"
   const s = String(lineStr || "").trim();
   if (!s || s.length > 90 || /\d{1,2}:\d{2}/.test(s) || /^(samples|signals|date|time)\b/i.test(s)) return null;
 
   let groupTag = "";
   let rest = s;
-  const grpMatch = s.match(/^([A-ZÆØÅ]{2,6}\s+[EFV]\d{2,4})[.:\s-]+(.*)$/i);
+  const grpMatch = s.match(/^([A-ZÆØÅ]{2,6}(?:\s*[EFV])?\s*\d{2,4})[.:\s-]+(.*)$/i);
   if (grpMatch) {
     groupTag = grpMatch[1].trim();
     rest = grpMatch[2].trim();
@@ -171,7 +171,9 @@ function parseBbbSubjectHeaderLine(lineStr) {
   const parts = rest.split(",").map((p) => p.trim()).filter(Boolean);
   if (parts.length >= 3) {
     // e.g. "Jonas, Thomsen, Jonas" -> Efternavn = parts[1], Fornavn = parts[2]
-    return { fornavn: parts[2], efternavn: parts[1], groupTag };
+    // If parts[1] is just the school code (e.g. "VIH" in "VIH25.William, VIH, William"), omit fake surname
+    const rawLast = /^VIH$/i.test(parts[1]) ? "" : parts[1];
+    return { fornavn: parts[2], efternavn: rawLast, groupTag };
   }
   if (parts.length === 2) {
     // e.g. "Thomsen, Jonas" -> Efternavn = parts[0], Fornavn = parts[1]
@@ -240,35 +242,65 @@ export function parseInnocorRows(rows, fileName = "innocor-data", extraMetaRows 
     const nonEmpty = r.map((x) => String(x ?? "").trim().replace(/^"+|"+$/g, "")).filter(Boolean);
     if (!nonEmpty.length) return;
 
-    // Check first 3 lines for BBBtable subject line ("VIH E24. Jonas, Thomsen, Jonas")
+    // Check first 3 lines for BBBtable subject line ("VIH E24. Jonas, Thomsen, Jonas" or "VIH25.William, VIH, William")
     if (rowIdx <= 3 && !bbbSubject && nonEmpty.length <= 3) {
       const joined = nonEmpty.join(", ");
-      if (joined.includes(",") || /^VIH\s+/i.test(joined)) {
+      if (joined.includes(",") || /^VIH\s*\d|^VIH\s+/i.test(joined)) {
         const cand = parseBbbSubjectHeaderLine(joined);
         if (cand) bbbSubject = cand;
       }
     }
 
-    // Handle single-cell space-separated BBBtable metadata like "Date 11-09-2024" or "Samples 228"
+    // Handle single-cell space-separated metadata like "Date 09-02-2025", "Test dato: 09-02-2025" or "Samples 138"
     if (nonEmpty.length === 1) {
-      const mKv = nonEmpty[0].match(/^(Date|Time|Samples|Signals)\s+(.+)$/i);
+      const mKv = nonEmpty[0].match(/^(Date|Dato|Test\s*dato|Time|Test\s*tid|Samples|Signals)[:\s]+(.+)$/i);
       if (mKv) {
-        const kNorm = mKv[1].charAt(0).toUpperCase() + mKv[1].slice(1).toLowerCase();
+        const rawK = mKv[1].trim().toLowerCase().replace(/\s+/g, " ");
+        const kNorm = (rawK === "dato" || rawK === "date")
+          ? "Date"
+          : rawK === "test dato"
+          ? "Test dato"
+          : rawK === "test tid"
+          ? "Test tid"
+          : rawK.charAt(0).toUpperCase() + rawK.slice(1);
         if (metaMap[kNorm] === undefined) metaMap[kNorm] = mKv[2].trim();
         if (kNorm === "Samples" || kNorm === "Signals") isLegacyBbbFormat = true;
       }
     }
 
     for (let c = 0; c < Math.min(r.length - 1, 16); c++) {
-      const key = String(r[c] ?? "").trim().replace(/^"+|"+$/g, "");
-      if (!key) continue;
+      const rawKey = String(r[c] ?? "").trim().replace(/^"+|"+$/g, "").replace(/:$/, "").trim();
+      if (!rawKey) continue;
+      const lowKey = rawKey.toLowerCase();
+      const key = lowKey === "date" || lowKey === "dato"
+        ? "Date"
+        : lowKey === "test dato"
+        ? "Test dato"
+        : lowKey === "time"
+        ? "Time"
+        : lowKey === "test tid"
+        ? "Test tid"
+        : lowKey === "samples"
+        ? "Samples"
+        : lowKey === "signals"
+        ? "Signals"
+        : rawKey;
+
       // Avoid overwriting metaMap["Time"] with the table header row ("Time | Load | HR...")
       if (key === "Time" && r.some((cell) => /^(vo2|vco2|resp\.freq\.|load)$/i.test(String(cell ?? "").trim()))) {
         continue;
       }
       if (KNOWN_META_KEYS.has(key) && metaMap[key] === undefined) {
-        const val = r[c + 1];
-        if (val !== undefined && val !== null && String(val).trim() !== "") {
+        // Look in the next non-empty cell (handles cases with an extra empty tab/column between label and value!)
+        let val = null;
+        for (let nxt = c + 1; nxt <= Math.min(r.length - 1, c + 3); nxt++) {
+          const candVal = r[nxt];
+          if (candVal !== undefined && candVal !== null && String(candVal).trim() !== "") {
+            val = candVal;
+            break;
+          }
+        }
+        if (val !== null) {
           metaMap[key] = val;
           if (key === "Samples" || key === "Signals") isLegacyBbbFormat = true;
         }
@@ -492,7 +524,7 @@ function extractTextFromGoogleKixBinary(rawStr) {
     return rawStr;
   }
   const out = [];
-  const patterns = /([A-ZÆØÅ]{2,6}\s+[EFV]\d{2,4}\.[^\n\r"\\\x00-\x1f]+|Samples\t\d+|Signals\t\d+|Date\t[\d./-]+|Time\t[\d:]+|Time\tLoad\tHR[^\n\r"\\\x00-\x08\x0b-\x1f]+|\d{1,3}:\d{2}\s*min\t[^\n\r"\\\x00-\x08\x0b-\x1f]+)/g;
+  const patterns = /([A-ZÆØÅ]{2,6}(?:\s*[EFV])?\s*\d{2,4}\.[^\n\r"\\\x00-\x1f]+|Samples\t\d+|Signals\t\d+|Date\t[\d./-]+|Time\t[\d:]+|Time\tLoad\tHR[^\n\r"\\\x00-\x08\x0b-\x1f]+|\d{1,3}:\d{2}\s*min\t[^\n\r"\\\x00-\x08\x0b-\x1f]+)/g;
   let m;
   while ((m = patterns.exec(rawStr)) !== null) {
     out.push(m[1].trim());
@@ -937,17 +969,40 @@ export function autoSliceContinuousStepIntervals(innocor, stepDurationMin = 4, r
     if (blocks.length >= 2) return blocks;
   }
 
-  let startIdx = 0;
-  while (startIdx < series.length - 8 && (series[startIdx].vo2Lmin || 0) < 0.72) startIdx++;
-
   // Never allow continuous submax step slicing to cross a restarted clock (e.g. 00:21:31 -> 00:00:10 appended in same sheet)
   let clockResetCutoffIdx = series.length - 1;
-  for (let k = startIdx + 12; k < series.length; k++) {
+  for (let k = 12; k < series.length; k++) {
     const sp = series[k - 1]?.sec, sc = series[k]?.sec;
     if (typeof sp === "number" && typeof sc === "number" && sp >= 180 && sp - sc >= 40) {
       clockResetCutoffIdx = k - 1;
       break;
     }
+  }
+
+  // Find true protocol start WITHOUT a 20–30s VO2-kinetics lag!
+  // If recording began right with exercise near 00:00 (first sample <= 40s and VO2 reaches >= 0.65 L/min within first 4 samples without a preceding long rest period),
+  // anchor protocol clock origin directly to 00:00 so 3/4/5-min intervals land on exact protocol boundaries (03:00, 06:00... / 04:00, 08:00...) instead of +20-30s into the next step!
+  let startIdx = 0;
+  const firstSampleSec = typeof series[0]?.sec === "number" ? series[0].sec : null;
+  const earlyMaxVo2 = Math.max(...series.slice(0, Math.min(5, series.length)).map((s) => s.vo2Lmin || 0));
+  const earlyMinVo2 = Math.min(...series.slice(0, Math.min(3, series.length)).map((s) => s.vo2Lmin || 0).filter((v) => v > 0.05));
+
+  let protocolOriginSec = null;
+  if (minSeq <= 1 && firstSampleSec !== null && firstSampleSec <= 40 && earlyMaxVo2 >= 0.70 && earlyMinVo2 >= 0.32) {
+    startIdx = 0;
+    protocolOriginSec = 0;
+  } else {
+    // Walk to first active exercise VO2, then walk BACKWARD 2–3 samples (20–30s) down the initial VO2 kinetics ramp to true mechanical onset!
+    while (startIdx < clockResetCutoffIdx - 6 && (series[startIdx].vo2Lmin || 0) < 0.85) startIdx++;
+    let onsetIdx = startIdx;
+    while (onsetIdx > 0 && startIdx - onsetIdx < 3) {
+      const prevV = series[onsetIdx - 1]?.vo2Lmin || 0;
+      const curV = series[onsetIdx]?.vo2Lmin || 0;
+      if (prevV <= 0.22 || (prevV < 0.48 && curV - prevV < 0.12)) break;
+      onsetIdx--;
+    }
+    startIdx = onsetIdx;
+    protocolOriginSec = typeof series[startIdx]?.sec === "number" ? Math.max(0, series[startIdx].sec - 10) : null;
   }
 
   let peakVo2 = 0, peakRelIdx = startIdx;
@@ -958,19 +1013,32 @@ export function autoSliceContinuousStepIntervals(innocor, stepDurationMin = 4, r
     }
   }
   let endWorkIdx = clockResetCutoffIdx;
-  while (endWorkIdx > peakRelIdx && (series[endWorkIdx].vo2Lmin || 0) < peakVo2 * 0.68) endWorkIdx--;
+  while (endWorkIdx > peakRelIdx && (series[endWorkIdx].vo2Lmin || 0) < peakVo2 * 0.75) endWorkIdx--;
+  // Also trim 1–2 trailing roll-off samples at the very end if VO2 is already plunging into cooldown
+  while (
+    endWorkIdx > startIdx + 5 &&
+    ((series[endWorkIdx - 1]?.vo2Lmin || 0) - (series[endWorkIdx]?.vo2Lmin || 0) >= 0.18)
+  ) {
+    endWorkIdx--;
+  }
 
   const durSec = Math.max(60, Math.round((Number(stepDurationMin) || 4) * 60));
   const samplesPerStep = Math.max(6, Math.round(durSec / 10));
   const results = [];
-  const startSec0 = typeof series[startIdx].sec === "number" ? series[startIdx].sec : 0;
 
   let curStart = startIdx, stepNum = 1;
   while (curStart <= endWorkIdx && results.length < 12) {
     let curEnd = curStart;
-    if (typeof series[curStart].sec === "number") {
-      const targetEndSec = startSec0 + stepNum * durSec;
-      while (curEnd + 1 <= endWorkIdx && typeof series[curEnd + 1].sec === "number" && series[curEnd + 1].sec >= (series[curEnd].sec ?? 0) - 5 && series[curEnd + 1].sec <= targetEndSec + 4) curEnd++;
+    if (protocolOriginSec !== null && typeof series[curStart].sec === "number") {
+      const targetEndSec = protocolOriginSec + stepNum * durSec;
+      while (
+        curEnd + 1 <= endWorkIdx &&
+        typeof series[curEnd + 1].sec === "number" &&
+        series[curEnd + 1].sec >= (series[curEnd].sec ?? 0) - 5 &&
+        series[curEnd + 1].sec <= targetEndSec + 2
+      ) {
+        curEnd++;
+      }
     } else {
       curEnd = Math.min(endWorkIdx, curStart + samplesPerStep - 1);
     }
@@ -1005,44 +1073,144 @@ export function autoDetectStepIntervals(innocor, rangeOpts = {}) {
   const series = fullSeries.filter((s) => s.seqRow >= minSeq && s.seqRow <= maxSeq);
   if (series.length < 10) return [];
 
-  const vo2s = series.map((s) => (s.vo2Lmin || 0) * 1000);
-  const hrs = series.map((s) => (typeof s.hr === "number" ? s.hr : null));
+  const vo2s = series.map((s, idx) => (isMaskOffOrSpikeSample(s, idx, series) ? 0 : (s.vo2Lmin || 0) * 1000));
+  const hrs = series.map((s) => (typeof s.hr === "number" && s.hr > 35 && s.hr < 235 ? s.hr : null));
   const n = vo2s.length;
+
+  const medianNum = (arr) => {
+    const c = arr.filter((v) => typeof v === "number" && Number.isFinite(v) && v > 0).sort((a, b) => a - b);
+    if (!c.length) return null;
+    const m = Math.floor(c.length / 2);
+    return c.length % 2 === 1 ? c[m] : (c[m - 1] + c[m]) / 2;
+  };
+
+  // Robust steady-state plateau level: ignores single-breath spikes (top 1) AND ignores early roll-off samples!
+  const upperPlateauRef = (arr) => {
+    const c = arr.filter((v) => typeof v === "number" && v > 400).sort((a, b) => b - a);
+    if (!c.length) return 0;
+    if (c.length >= 6) return (c[1] + c[2] + c[3]) / 3;
+    if (c.length >= 3) return c[1];
+    return c[0];
+  };
+
+  // Bounded plateau-end backtracker:
+  // When `dipIdx` hits the pause drop, the runner physically stepped off the belt 1 to 3 samples (10–30s) earlier.
+  // Strict hard floor (`dipIdx - 4`) guarantees it can NEVER walk backward across the step into an earlier pause!
+  const backtrackToTruePlateauEnd = (dipIdx, prevEndIdx) => {
+    const hardFloor = Math.max(4, prevEndIdx >= 0 ? prevEndIdx + 10 : 4, dipIdx - 4);
+    const steadyVo2Slice = vo2s.slice(Math.max(0, dipIdx - 8), Math.max(1, dipIdx - 1));
+    const platVo2 = upperPlateauRef(steadyVo2Slice);
+
+    const steadyHrSlice = hrs.slice(Math.max(0, dipIdx - 7), Math.max(1, dipIdx - 2)).filter((v) => v !== null);
+    const platHr = medianNum(steadyHrSlice);
+
+    let endIdx = dipIdx - 1;
+    while (endIdx > hardFloor) {
+      const vc = vo2s[endIdx];
+      const vp = vo2s[endIdx - 1];
+      const vn = endIdx + 1 < n ? vo2s[endIdx + 1] : 0;
+      const hc = hrs[endIdx];
+
+      // 1) Already dropped below 92% of the step's robust plateau median
+      const belowPlateau = platVo2 > 1200 && vc < platVo2 * 0.92;
+
+      // 2) HR has already dropped >= 6 bpm below the end-of-step median HR AND is actively falling
+      const hrDropping =
+        platHr !== null &&
+        hc !== null &&
+        platHr - hc >= 6 &&
+        (hrs[endIdx - 1] === null || hc < hrs[endIdx - 1]);
+
+      // 3) Monotonic Washout Cliff Guard: `vp -> vc -> vn` is continuously rolling downward into the pause valley
+      const onWashoutSlope =
+        vp - vc >= 70 &&
+        vc - vn >= 140 &&
+        vc < platVo2 * 0.97;
+
+      if (belowPlateau || hrDropping || onWashoutSlope) {
+        endIdx--;
+      } else {
+        break;
+      }
+    }
+
+    return endIdx;
+  };
+
   const detectedLocalEnds = [];
   let inDip = false;
+  let currentDipRefVo2 = 0;
 
-  for (let i = 5; i < n; i++) {
-    const winVo2 = vo2s.slice(Math.max(0, i - 7), i);
-    const prevPeak = Math.max(...winVo2);
-    const winHr = hrs.slice(Math.max(0, i - 7), i).filter((v) => v !== null);
+  for (let i = 7; i < n; i++) {
+    const winVo2 = vo2s.slice(Math.max(0, i - 8), i);
+    const platRef = upperPlateauRef(winVo2);
+    const winHr = hrs.slice(Math.max(0, i - 8), Math.max(1, i - 1)).filter((v) => v !== null);
     const prevHrPeak = winHr.length ? Math.max(...winHr) : null;
 
-    const vo2DropMod = prevPeak > 1600 && vo2s[i] < prevPeak * 0.84;
-    const hrDrop = prevHrPeak !== null && hrs[i] !== null && (prevHrPeak - hrs[i] >= 10);
-    const deepVo2Drop = prevPeak > 1600 && vo2s[i] < prevPeak * 0.79;
+    if (!inDip) {
+      if (platRef <= 1350) continue;
+      const vCur = vo2s[i];
+      const vNxt = i + 1 < n ? vo2s[i + 1] : vCur;
+      const hCur = hrs[i];
 
-    if (!inDip && ((vo2DropMod && hrDrop) || deepVo2Drop)) {
-      let endIdx = i - 1;
-      while (
-        endIdx > 2 &&
-        (vo2s[endIdx] < prevPeak * 0.91 ||
-          (prevHrPeak !== null && hrs[endIdx] !== null && prevHrPeak - hrs[endIdx] >= 6))
-      ) endIdx--;
-      if (!detectedLocalEnds.length || endIdx - detectedLocalEnds[detectedLocalEnds.length - 1] >= 12) detectedLocalEnds.push(endIdx);
-      inDip = true;
-    } else if (inDip && vo2s[i] > prevPeak * 0.91) {
+      // Ignore 1-sample breath-by-breath dips that immediately bounce back to >= 92% of plateau on the next 10s sample!
+      if (i + 1 < n && vNxt >= platRef * 0.92) continue;
+
+      const hrDropOk = prevHrPeak !== null && hCur !== null && prevHrPeak - hCur >= 8;
+      const vo2DropWithHr = vCur < platRef * 0.85 && hrDropOk;
+      const deepPauseDrop = vCur < platRef * 0.78 && vNxt < platRef * 0.88;
+      const twoSampleValley = i + 1 < n && vCur < platRef * 0.84 && vNxt < platRef * 0.84;
+
+      if (vo2DropWithHr || deepPauseDrop || twoSampleValley) {
+        const prevEnd = detectedLocalEnds.length ? detectedLocalEnds[detectedLocalEnds.length - 1] : -1;
+        const endIdx = backtrackToTruePlateauEnd(i, prevEnd);
+        if (!detectedLocalEnds.length || endIdx - detectedLocalEnds[detectedLocalEnds.length - 1] >= 11) {
+          detectedLocalEnds.push(endIdx);
+          inDip = true;
+          currentDipRefVo2 = platRef;
+        }
+      }
+    } else if (vo2s[i] >= Math.max(1350, currentDipRefVo2 * 0.88)) {
       inDip = false;
     }
   }
 
+  // Final step capture (after last pause, before end-of-test cooldown)
   const lastEnd = detectedLocalEnds.length ? detectedLocalEnds[detectedLocalEnds.length - 1] : 0;
-  if (n - lastEnd >= 14) {
-    let bestRel = 0;
-    for (let j = 1; j < n - lastEnd; j++) {
-      if (vo2s[lastEnd + j] > vo2s[lastEnd + bestRel]) bestRel = j;
+  if (n - lastEnd >= 11) {
+    const tailSlice = vo2s.slice(lastEnd + 4);
+    const tailPlat = upperPlateauRef(tailSlice);
+    if (tailPlat > 1450) {
+      let bestWIdx = lastEnd + 4;
+      let bestWSum = -1;
+      for (let j = lastEnd + 4; j <= n - 3; j++) {
+        const s3 = vo2s[j] + vo2s[j + 1] + vo2s[j + 2];
+        if (s3 >= bestWSum) {
+          bestWSum = s3;
+          bestWIdx = j + 2;
+        }
+      }
+
+      let finalEnd = bestWIdx;
+      const tailPeakV = Math.max(...vo2s.slice(Math.max(0, bestWIdx - 2), bestWIdx + 1));
+      while (finalEnd + 1 < n) {
+        const k = finalEnd + 1;
+        if (vo2s[k] < tailPlat * 0.93 || vo2s[k] < tailPeakV * 0.91) break;
+        if (hrs[k] !== null && hrs[finalEnd] !== null && hrs[finalEnd] - hrs[k] >= 4) break;
+        if (k + 1 < n && vo2s[finalEnd] - vo2s[k] >= 70 && vo2s[k] - vo2s[k + 1] >= 140) break;
+        finalEnd++;
+      }
+
+      if (finalEnd > lastEnd + 9 && finalEnd + 1 < n) {
+        if (vo2s[finalEnd - 1] - vo2s[finalEnd] >= 80 && vo2s[finalEnd] - vo2s[finalEnd + 1] >= 150) {
+          finalEnd--;
+        }
+      }
+
+      if (finalEnd - lastEnd >= 9) {
+        detectedLocalEnds.push(finalEnd);
+      }
     }
-    const candIdx = lastEnd + bestRel;
-    if (vo2s[candIdx] > 1600 && candIdx - lastEnd >= 11) detectedLocalEnds.push(candIdx);
   }
 
   let filteredEnds = detectedLocalEnds;
@@ -1129,7 +1297,7 @@ export function extractStepAveragesFromInnocor(innocor, fromRow, toRow) {
 
   const firstSec = slice[0].sec, lastSec = slice[slice.length - 1].sec;
   const durationSec = Number.isFinite(firstSec) && Number.isFinite(lastSec) && lastSec >= firstSec ? (lastSec - firstSec) + 10 : slice.length * 10;
-  const isSteadyPlateau = Boolean(slice.length >= 6 && durationSec >= 55 && cvVo2Pct !== null && cvVo2Pct <= 5.0 && (vo2DriftMl === null || Math.abs(vo2DriftMl) <= 135));
+  const isSteadyPlateau = Boolean(slice.length >= 5 && durationSec >= 45 && cvVo2Pct !== null && cvVo2Pct <= 5.0 && (vo2DriftMl === null || Math.abs(vo2DriftMl) <= 135));
   const hrVals = slice.map((x) => x.hr).filter((v) => typeof v === "number" && Number.isFinite(v) && v > 0);
   const hrAvg = hrVals.length ? Math.round(hrVals.reduce((a, b) => a + b, 0) / hrVals.length) : null;
 

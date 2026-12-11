@@ -1,18 +1,18 @@
-import { unpackSrmRawRows, getSrmRawCount } from "./srm-parser.js?v=128";
-import { isIpadHelperMode, initIpadHelperMode, buildFirestoreLiveCaptureRuleSnippet, cleanupExpiredLiveCaptures } from "./ipad-helper.js?v=128";
-import { installGlobalFocusGuard } from "./focus-guard.js?v=128";
+import { unpackSrmRawRows, getSrmRawCount } from "./srm-parser.js?v=139";
+import { isIpadHelperMode, initIpadHelperMode, buildFirestoreLiveCaptureRuleSnippet, cleanupExpiredLiveCaptures } from "./ipad-helper.js?v=139";
+import { installGlobalFocusGuard } from "./focus-guard.js?v=139";
 // js/app.js — Main application controller (v19: Equipment & Tester tracking, Start-Speed Wizard, Deep Single-Test Physiology & Cross-Athlete Lab Analytics)
-import { loadState, saveState, ensureLabSettings, getSeedState, resetStorageToSeed, clearStorageCompletely, createTestOption, PROTOCOLS_BY_MODALITY, parseAthleteTags, normalizeSexValue, isExampleAthlete, isArchivedAthlete, areTestsSameProtocolKind, STATIC_DEFAULT_LOGO_CANDIDATES } from "./storage.js?v=128";
-import { renderTestsHubPage } from "./views/tests-hub-view.js?v=128";
-import { analyzeTest, calcTheoreticalMaxHr, calculateWizardProtocol, speedToPaceMmSs } from "./physiology.js?v=128";
-import { renderDataPage } from "./views/data-view.js?v=128";
-import { renderAnalysisPage } from "./views/analysis-view.js?v=128";
-import { renderZonesPage } from "./views/zones-view.js?v=128";
-import { renderOverviewReportPage } from "./views/overview-report-view.js?v=128";
-import { renderComparePage } from "./views/compare-view.js?v=128";
-import { renderUsersPage } from "./views/users-view.js?v=128";
-import { renderLabAnalyticsPage } from "./views/lab-analytics-view.js?v=128";
-import { initCloudSync, getCloudState, saveCloudConfig, parseFirebaseConfigInput, onCloudStatusChange, pushFullStateToCloud, queueCloudSync, deleteAthleteFromCloud, unmarkAthleteDeleted, syncDeletedIdsFromState, signInWithGoogle, signOutFromGoogle, stopCloudSync, pingCloudNow } from "./cloud-sync.js?v=128";
+import { loadState, saveState, ensureLabSettings, getSeedState, resetStorageToSeed, clearStorageCompletely, createTestOption, PROTOCOLS_BY_MODALITY, parseAthleteTags, normalizeSexValue, isExampleAthlete, isArchivedAthlete, areTestsSameProtocolKind, STATIC_DEFAULT_LOGO_CANDIDATES } from "./storage.js?v=139";
+import { renderTestsHubPage } from "./views/tests-hub-view.js?v=139";
+import { analyzeTest, calcTheoreticalMaxHr, calculateWizardProtocol, speedToPaceMmSs } from "./physiology.js?v=139";
+import { renderDataPage } from "./views/data-view.js?v=139";
+import { renderAnalysisPage } from "./views/analysis-view.js?v=139";
+import { renderZonesPage } from "./views/zones-view.js?v=139";
+import { renderOverviewReportPage } from "./views/overview-report-view.js?v=139";
+import { renderComparePage } from "./views/compare-view.js?v=139";
+import { renderUsersPage } from "./views/users-view.js?v=139";
+import { renderLabAnalyticsPage } from "./views/lab-analytics-view.js?v=139";
+import { initCloudSync, getCloudState, saveCloudConfig, parseFirebaseConfigInput, onCloudStatusChange, pushFullStateToCloud, queueCloudSync, deleteAthleteFromCloud, unmarkAthleteDeleted, syncDeletedIdsFromState, signInWithGoogle, signOutFromGoogle, stopCloudSync, pingCloudNow } from "./cloud-sync.js?v=139";
 
 const TAB_ACTIVE_SEL_KEY = "vo2_tab_active_selection_v1";
 
@@ -249,14 +249,16 @@ let usersPageOpen = (() => {
 let testsHubPageOpen = (() => {
   try { return localStorage.getItem(LAST_PAGE_VIEW_KEY) === "tests_hub"; } catch { return false; }
 })();
-let labPageOpen = (() => {
-  try { return localStorage.getItem(LAST_PAGE_VIEW_KEY) === "lab"; } catch { return false; }
+const initialSavedPageView = (() => {
+  try { return localStorage.getItem(LAST_PAGE_VIEW_KEY) || ""; } catch { return ""; }
 })();
+let labPageOpen = initialSavedPageView === "lab" || initialSavedPageView === "lab_equipment";
 
 let isRestoringPopState = false;
 
 function buildCurrentNavSnapshot() {
-  const page = usersPageOpen ? "users" : testsHubPageOpen ? "tests_hub" : labPageOpen ? "lab" : "workspace";
+  const isEq = labPageOpen && labFilters?.subTab === "equipment";
+  const page = usersPageOpen ? "users" : testsHubPageOpen ? "tests_hub" : isEq ? "lab_equipment" : labPageOpen ? "lab" : "workspace";
   return {
     vo2Nav: true,
     page,
@@ -315,7 +317,9 @@ function installBrowserBackNavigation() {
 
       usersPageOpen = snap.page === "users";
       testsHubPageOpen = snap.page === "tests_hub";
-      labPageOpen = snap.page === "lab";
+      labPageOpen = snap.page === "lab" || snap.page === "lab_equipment";
+      if (snap.page === "lab_equipment") labFilters = { ...labFilters, subTab: "equipment" };
+      else if (snap.page === "lab") labFilters = { ...labFilters, subTab: "cohort" };
       usersArchiveViewOpen = Boolean(snap.usersArchive);
       activeSubTab = snap.subTab || "data";
 
@@ -338,19 +342,34 @@ function installBrowserBackNavigation() {
   });
 }
 
+let labFilters = {
+  search: "",
+  modality: "running",
+  sex: "all",
+  category: "all",
+  groupTag: "all",
+  gasAnalyzer: "all",
+  lactateMeter: "all",
+  tester: "all",
+  includeArchived: false,
+  outlierFlags: null,
+  showInvalidDrawer: false,
+  subTab: initialSavedPageView === "lab_equipment" ? "equipment" : "cohort"
+};
+
 function saveLastPageView() {
   try {
     if (usersPageOpen) localStorage.setItem(LAST_PAGE_VIEW_KEY, "users");
     else if (testsHubPageOpen) localStorage.setItem(LAST_PAGE_VIEW_KEY, "tests_hub");
-    else if (labPageOpen) localStorage.setItem(LAST_PAGE_VIEW_KEY, "lab");
+    else if (labPageOpen) localStorage.setItem(LAST_PAGE_VIEW_KEY, labFilters?.subTab === "equipment" ? "lab_equipment" : "lab");
     else localStorage.setItem(LAST_PAGE_VIEW_KEY, "workspace");
   } catch {}
   pushBrowserNavHistory();
 }
-let labFilters = { modality: "running", sex: "all", gasAnalyzer: "all", lactateMeter: "all", tester: "all" };
-let testsHubFilters = { search: "", tester: "all", modality: "all", period: "all", status: "all", tag: "all", includeArchived: false };
+let testsHubFilters = { search: "", modality: "all", sex: "all", category: "all", groupTag: "all", gasAnalyzer: "all", lactateMeter: "all", tester: "all", includeArchived: false };
 let usersArchiveViewOpen = false;
 let usersSearchFilter = "";
+let usersSexFilter = "all";
 let usersCategoryFilter = "all";
 let usersGroupFilter = "all";
 let editingUserId = null;
@@ -647,10 +666,53 @@ function syncNavigationVisibility() {
     tBtn.classList.toggle("btn-primary", testsHubPageOpen);
     tBtn.classList.toggle("btn-secondary", !testsHubPageOpen);
   }
+  const isLabCohort = Boolean(labPageOpen && labFilters?.subTab !== "equipment");
+  const isLabEquip = Boolean(labPageOpen && labFilters?.subTab === "equipment");
+
   const lBtn = document.getElementById("openLabPageBtn");
   if (lBtn) {
-    lBtn.classList.toggle("btn-primary", labPageOpen);
-    lBtn.classList.toggle("btn-secondary", !labPageOpen);
+    lBtn.classList.toggle("btn-primary", isLabCohort);
+    lBtn.classList.toggle("btn-secondary", !isLabCohort);
+  }
+  const eqBtn = document.getElementById("openEquipQcPageBtn");
+  if (eqBtn) {
+    eqBtn.classList.toggle("btn-primary", isLabEquip);
+    eqBtn.classList.toggle("btn-secondary", !isLabEquip);
+  }
+
+  // Show active page title on the left of the topbar (next to VO2) whenever a hub page is open!
+  const hubTitleEl = document.getElementById("topbarHubTitleBox");
+  if (hubTitleEl) {
+    hubTitleEl.classList.toggle("hidden", !hidePersonNav);
+    if (hidePersonNav) {
+      const titleLabel = isLabEquip
+        ? "🔬 Udstyrsvurdering"
+        : isLabCohort
+        ? "📊 Tværanalyse"
+        : testsHubPageOpen
+        ? "📋 Tests"
+        : "👤 Udøvere";
+      const createUserBtnHtml = usersPageOpen
+        ? `<button type="button" id="topbarQuickNewUserBtn" class="btn btn-primary btn-xs tht-new-user-btn" title="Opret ny udøver">+ Ny udøver</button>`
+        : "";
+      hubTitleEl.innerHTML = `<span class="tht-name">${titleLabel}</span><span id="topbarHubCountPill" class="tht-count hidden"></span>${createUserBtnHtml}`;
+      document.getElementById("topbarQuickNewUserBtn")?.addEventListener("click", () => openUserFormModal(null));
+    }
+  }
+
+  // Enable sticky topbar + sticky filter docking on Tværanalyse, Udstyrsvurdering, Tests AND Udøvere pages!
+  const isStickyHub = Boolean(labPageOpen || testsHubPageOpen || usersPageOpen);
+  const shellEl = document.querySelector(".app-shell");
+  if (shellEl) {
+    shellEl.classList.toggle("is-sticky-hub-mode", isStickyHub);
+    if (isStickyHub) {
+      requestAnimationFrame(() => {
+        const tb = document.querySelector(".topbar");
+        if (tb) {
+          shellEl.style.setProperty("--sticky-topbar-offset", `${Math.ceil(tb.getBoundingClientRect().height) + 10}px`);
+        }
+      });
+    }
   }
 }
 
@@ -747,6 +809,7 @@ function renderUsersViewNow(caretPos = null) {
     showExamples: state.labSettings?.showExamples !== false,
     viewArchive: usersArchiveViewOpen,
     searchQuery: usersSearchFilter,
+    sexFilter: usersSexFilter,
     categoryFilter: usersCategoryFilter,
     groupFilter: usersGroupFilter,
     onToggleArchiveView: (showArch) => {
@@ -758,9 +821,10 @@ function renderUsersViewNow(caretPos = null) {
       usersSearchFilter = q;
       renderUsersViewNow(pos);
     },
-    onFilterBarChange: ({ category, group }) => {
-      usersCategoryFilter = category;
-      usersGroupFilter = group;
+    onFilterBarChange: ({ sex, category, group }) => {
+      if (sex !== undefined) usersSexFilter = sex;
+      if (category !== undefined) usersCategoryFilter = category;
+      if (group !== undefined) usersGroupFilter = group;
       renderUsersViewNow();
     },
     onToggleShowExamples: (checked) => {
@@ -892,10 +956,24 @@ function toggleUsersPage(forceOpen = null) {
   }
 }
 
+function toggleTestInvalidById(athId, testId, forceVal = null) {
+  const targetAth = (state.athletes || []).find((a) => String(a.id) === String(athId));
+  const targetTest = (targetAth?.tests || []).find((t) => String(t.id) === String(testId));
+  if (!targetAth || !targetTest) return;
+  targetTest.isInvalidTest = forceVal !== null ? Boolean(forceVal) : !Boolean(targetTest.isInvalidTest);
+  persist({ athleteIds: [targetAth.id], testId: targetTest.id });
+  renderHeaderAndTabs();
+  if (labPageOpen) renderLabPageNow();
+  else if (testsHubPageOpen) renderTestsHubNow();
+  else if (usersPageOpen) renderUsersViewNow();
+  else renderActivePanel();
+}
+
 function renderTestsHubNow(caretPos = null) {
   renderTestsHubPage({
     state: { ...state, athletes: getVisibleAthletes() },
     filters: testsHubFilters,
+    onToggleInvalidTest: toggleTestInvalidById,
     onFilterChange: (nextFilters, pos = null) => {
       testsHubFilters = nextFilters;
       renderTestsHubNow(pos);
@@ -950,14 +1028,15 @@ function toggleTestsHubPage(forceOpen = null) {
   }
 }
 
-function renderLabPageNow() {
+function renderLabPageNow(caretPos = null) {
   renderLabAnalyticsPage({
     state: { ...state, athletes: getVisibleAthletes() },
     filters: labFilters,
-    onFilterChange: (nextF) => {
+    onFilterChange: (nextF, pos = null) => {
       labFilters = nextF;
-      renderLabPageNow();
+      renderLabPageNow(pos);
     },
+    onToggleInvalidTest: toggleTestInvalidById,
     onOpenAthleteTest: (athId, testId) => {
       state.activeAthleteId = athId;
       state.activeTestId = testId;
@@ -970,11 +1049,30 @@ function renderLabPageNow() {
     },
     onCloseLabPage: () => toggleLabPage(false)
   });
+
+  if (caretPos !== null) {
+    const inp = document.getElementById("labSearchInput");
+    if (inp) { inp.focus(); inp.setSelectionRange(caretPos, caretPos); }
+  }
 }
 
-function toggleLabPage(forceOpen = null) {
+function toggleLabPage(forceOpen = null, targetSubTab = "cohort") {
   commitActiveWorkspaceInput();
-  labPageOpen = forceOpen !== null ? forceOpen : !labPageOpen;
+  const currentSub = labFilters?.subTab === "equipment" ? "equipment" : "cohort";
+  if (forceOpen === false) {
+    labPageOpen = false;
+  } else if (forceOpen === true) {
+    labPageOpen = true;
+    labFilters = { ...labFilters, subTab: targetSubTab };
+  } else {
+    // Clicking the ALREADY active topbar mode closes back to athlete workspace; clicking the other mode switches immediately!
+    if (labPageOpen && currentSub === targetSubTab) {
+      labPageOpen = false;
+    } else {
+      labPageOpen = true;
+      labFilters = { ...labFilters, subTab: targetSubTab };
+    }
+  }
   if (labPageOpen) {
     usersPageOpen = false;
     testsHubPageOpen = false;
@@ -1037,9 +1135,9 @@ function renderHeaderAndTabs() {
     tabsEl.innerHTML = tests.length
       ? tests.map((t, idx) => {
           const isSel = t.id === test?.id && activeSubTab !== "compare";
-          const icon = t.modality === "cycling" ? "🚴" : "🏃";
+          const icon = t.isInvalidTest ? "🚫" : (t.modality === "cycling" ? "🚴" : "🏃");
           return `
-            <div class="tab-pill ${isSel ? "active" : ""}" data-tid="${t.id}">
+            <div class="tab-pill ${isSel ? "active" : ""} ${t.isInvalidTest ? "is-invalid-test" : ""}" data-tid="${t.id}" title="${t.isInvalidTest ? "Markeret som dårlig/ugyldig test (udeladt fra statistik & fejlmeldinger)" : ""}">
               <span class="pill-select">${icon} ${esc(t.label || `Test #${idx + 1}`)}</span>
               <button type="button" class="pill-del" data-del="${t.id}" title="Slet denne test">×</button>
             </div>`;
@@ -3005,7 +3103,19 @@ function bindEvents() {
     if (!ok) alert("Kunne ikke skubbe data endnu — tjek at Cloud er slået til og forbundet.");
   });
 
-  document.getElementById("openLabPageBtn")?.addEventListener("click", () => toggleLabPage());
+  document.getElementById("openLabPageBtn")?.addEventListener("click", () => toggleLabPage(null, "cohort"));
+  document.getElementById("openEquipQcPageBtn")?.addEventListener("click", () => toggleLabPage(null, "equipment"));
+  document.getElementById("brandHomeBtn")?.addEventListener("click", () => {
+    if (usersPageOpen || testsHubPageOpen || labPageOpen) {
+      usersPageOpen = false;
+      testsHubPageOpen = false;
+      labPageOpen = false;
+      saveLastPageView();
+      syncNavigationVisibility();
+      renderHeaderAndTabs();
+      renderActivePanel();
+    }
+  });
   document.getElementById("closeRawInnocorModalBtn")?.addEventListener("click", () => document.getElementById("rawInnocorModal")?.classList.add("hidden"));
 
   // User Create/Edit Modal events
@@ -3177,7 +3287,7 @@ function bindEvents() {
 
 function esc(s) { return String(s || "").replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;"); }
 
-const APP_BUILD_VERSION = "v128";
+const APP_BUILD_VERSION = "v139";
 const LS_LATEST_SEEN_VERSION_KEY = "vo2_latest_seen_app_version";
 let activeSwRegistration = null;
 

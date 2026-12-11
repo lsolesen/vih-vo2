@@ -14,11 +14,11 @@
   <link rel="apple-touch-icon" href="assets/pwa-icon.svg" />
   <link rel="preconnect" href="https://www.gstatic.com" crossorigin />
   <link rel="preconnect" href="https://firestore.googleapis.com" crossorigin />
-  <link rel="stylesheet" href="css/base.css?v=128" />
-  <link rel="stylesheet" href="css/layout.css?v=128" />
-  <link rel="stylesheet" href="css/components.css?v=128" />
-  <link rel="stylesheet" href="css/charts.css?v=128" />
-  <link rel="stylesheet" href="css/feedback-print.css?v=128" media="all" />
+  <link rel="stylesheet" href="css/base.css?v=139" />
+  <link rel="stylesheet" href="css/layout.css?v=139" />
+  <link rel="stylesheet" href="css/components.css?v=139" />
+  <link rel="stylesheet" href="css/charts.css?v=139" />
+  <link rel="stylesheet" href="css/feedback-print.css?v=139" media="all" />
   <!-- SheetJS for direct .xls / .xlsx Innocor workbook import (multi-sheet aware) -->
   <script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js" defer></script>
   <script src="https://cdn.jsdelivr.net/npm/html2canvas@1.4.1/dist/html2canvas.min.js" defer></script>
@@ -42,7 +42,8 @@
     <!-- ROW 1: VO2 logo + searchable athlete selector on left; Udøvere ⚙ + Backup & Data on right -->
     <header class="topbar no-print">
       <div class="topbar-left">
-        <div class="brand-mark" aria-hidden="true">VO2</div>
+        <div class="brand-mark" id="brandHomeBtn" role="button" tabindex="0" title="Gå tilbage til aktiv udøver" aria-label="VO2 Hjem">VO2</div>
+        <div id="topbarHubTitleBox" class="topbar-hub-title hidden"></div>
         <div class="athlete-search-box" id="athleteSearchBox">
           <input
             id="athleteSearchInput"
@@ -71,10 +72,13 @@
       </div>
 
       <div class="topbar-right">
-        <button type="button" id="openLabPageBtn" class="btn btn-secondary btn-sm" title="Tværgående analyse på tværs af alle udøvere, tests og udstyr">
+        <button type="button" id="openLabPageBtn" class="btn btn-secondary btn-sm" title="Tværgående testanalyse på tværs af udøvere, ranglister, scatterplots og fremgang">
           📊 Tværanalyse
         </button>
-        <button type="button" id="openTestsHubBtn" class="btn btn-secondary btn-sm" title="Seneste tests, filtrér på tester, status og manglende tærskler/data">
+        <button type="button" id="openEquipQcPageBtn" class="btn btn-secondary btn-sm" title="Udstyrsvurdering, kalibrering, laktatmålere, tester-overblik og outliers">
+          🔬 Udstyrsvurdering
+        </button>
+        <button type="button" id="openTestsHubBtn" class="btn btn-secondary btn-sm" title="Seneste tests — søg og filtrér på disciplin, udstyr og tester">
           📋 Tests
         </button>
         <button type="button" id="openUsersPageBtn" class="btn btn-secondary btn-sm" title="Administrer aktive og arkiverede udøvere, kategorier og tags">
@@ -409,7 +413,7 @@
         <div>
           <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
             <h2 id="cloudSettingsTitle" style="margin:0;">⚙️ Generelle indstillinger</h2>
-            <span id="appBuildVersionBadge" class="badge badge-neutral mono" title="Aktuel indlæst app-version på denne skærm">v128</span>
+            <span id="appBuildVersionBadge" class="badge badge-neutral mono" title="Aktuel indlæst app-version på denne skærm">v139</span>
           </div>
           <div id="cloudModalStatusBanner" class="help-text mt-4">Branding, rapport-logo &amp; Firebase Cloud</div>
         </div>
@@ -681,6 +685,6 @@
     </div>
   </div>
 
-  <script type="module" src="js/app.js?v=128"></script>
+  <script type="module" src="js/app.js?v=139"></script>
 </body>
 </html>
