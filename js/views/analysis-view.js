@@ -1,12 +1,12 @@
-import { areTestsSameProtocolKind } from "../storage.js?v=139";
-import { installGlobalFocusGuard, restorePendingFocus } from "../focus-guard.js?v=139";
+import { areTestsSameProtocolKind } from "../storage.js?v=142";
+import { installGlobalFocusGuard, restorePendingFocus } from "../focus-guard.js?v=142";
 // js/views/analysis-view.js — Tab 2: Visual curves, quick calculation table (NO 2/4 mM), manual LT1/LT2, supporting threshold graphs & protocol-aware diagnostics
-import { analyzeTest, analyzeFatigueAndRecovery, toFiniteNum } from "../physiology.js?v=139";
-import { svgLactateAndHrChart, svgHrAndVo2Chart, svgWassermanChart, svgFatChoAreaChart, svgVentilationRfChart, svgMaxTestMultiDevelopmentChart, svgHighResMaxGasChart, svgCyclingPowerProfileChart, buildCogganBenchmarkCardHtml, buildTaylorTrafficLightsHtml } from "../charts-svg.js?v=139";
+import { analyzeTest, analyzeFatigueAndRecovery, toFiniteNum } from "../physiology.js?v=142";
+import { svgLactateAndHrChart, svgHrAndVo2Chart, svgWassermanChart, svgFatChoAreaChart, svgVentilationRfChart, svgMaxTestMultiDevelopmentChart, svgHighResMaxGasChart, svgCyclingPowerProfileChart, buildCogganBenchmarkCardHtml, buildTaylorTrafficLightsHtml } from "../charts-svg.js?v=142";
 
 let activeCombinedAnalysisSubTab = "submax";
 let visualThresholdClickTarget = null; // null | "lt1" | "lt2"
-import { buildAnomalyAlertsHtml, bindAnomalyAlertEvents } from "../anomaly-banner.js?v=139";
+import { buildAnomalyAlertsHtml, bindAnomalyAlertEvents } from "../anomaly-banner.js?v=142";
 
 export function renderAnalysisPage({ athlete, test, onSave }) {
   installGlobalFocusGuard();
@@ -134,9 +134,9 @@ export function renderAnalysisPage({ athlete, test, onSave }) {
             ${analysis.isCombinedTest ? `
               <span class="badge badge-neutral">${isCycling ? "Kombineret (Del 1: Submax)" : "Kombineret (Del 1: Submax trappe)"}</span>
             ` : `
-              <div class="maxtest-inline-switch" role="group" aria-label="Skift mellem Submax og Trappetest til Max (ModDmax)" title="Markér om trappetesten var planlagt som Submax eller Trappetest til Max">
+              <div class="maxtest-inline-switch" role="group" aria-label="Skift mellem Submax og Maxtest" title="Markér om trappetesten er Submax eller Maxtest">
                 <button type="button" class="maxtest-sw-btn ${!test.isMaxTest ? "active" : ""}" data-set-max="0">Submax</button>
-                <button type="button" class="maxtest-sw-btn ${test.isMaxTest ? "active is-max" : ""}" data-set-max="1">✓ Maxtest${test.stoppedBeforeMax ? "" : " (ModDmax)"}</button>
+                <button type="button" class="maxtest-sw-btn ${test.isMaxTest ? "active is-max" : ""}" data-set-max="1">Maxtest</button>
               </div>
             `}
             ${analysis.isPlannedMaxTest && !analysis.isPureMaxTest ? `
@@ -191,6 +191,7 @@ export function renderAnalysisPage({ athlete, test, onSave }) {
                   <div><span class="help-text">VO2:</span><br/><strong>${analysis.lt1?.vo2 ? `${analysis.lt1.vo2.toFixed(2)} L` : "–"}</strong></div>
                 </div>
               </div>
+              ${buildLtExtraMetaLineHtml(analysis.lt1, "lt1")}
             </div>
 
             <div class="lt-entry-box is-lt2-box">
@@ -209,8 +210,10 @@ export function renderAnalysisPage({ athlete, test, onSave }) {
                   <div><span class="help-text">VO2:</span><br/><strong>${analysis.lt2?.vo2 ? `${analysis.lt2.vo2.toFixed(2)} L` : "–"}</strong></div>
                 </div>
               </div>
+              ${buildLtExtraMetaLineHtml(analysis.lt2, "lt2")}
             </div>
           </div>
+          ${buildThresholdSanityBoxHtml(analysis.thresholdSanityCheck)}
         </div>
       </div>
     </div>
@@ -351,6 +354,16 @@ export function renderAnalysisPage({ athlete, test, onSave }) {
   document.getElementById("avStoppedBeforeMax")?.addEventListener("change", (e) => {
     test.stoppedBeforeMax = Boolean(e.target.checked);
     rerender();
+  });
+
+  document.getElementById("swapLt1Lt2QuickBtn")?.addEventListener("click", () => {
+    const v1 = test.manualLt1?.intensity;
+    const v2 = test.manualLt2?.intensity;
+    if (v1 !== undefined && v2 !== undefined) {
+      test.manualLt1 = { ...(test.manualLt1 || {}), enabled: true, intensity: v2, methodLabel: "Byttet om" };
+      test.manualLt2 = { ...(test.manualLt2 || {}), enabled: true, intensity: v1, methodLabel: "Byttet om" };
+      rerender();
+    }
   });
 
   // Toggle visual click-to-place LT1 / LT2 buttons
@@ -516,6 +529,50 @@ function bindInvalidTestToggleEvents(container, test, rerender) {
   });
 }
 
+function buildLtExtraMetaLineHtml(th, kind = "lt1") {
+  if (!th) return "";
+  const chips = [];
+  if (th.deltaBsln !== null && th.deltaBsln !== undefined) {
+    const warnDelta = (kind === "lt2" && th.deltaBsln >= 3.0) || (kind === "lt1" && th.deltaBsln >= 1.15);
+    chips.push(`<span class="lt-sub-pill ${warnDelta ? "is-warn" : ""}">Bsln ${th.deltaBsln >= 0 ? "+" : ""}${th.deltaBsln.toFixed(1)} mM</span>`);
+  }
+  if (th.pctMaxHr) {
+    const warnHr = (kind === "lt2" && th.pctMaxHr >= 94) || (kind === "lt1" && th.pctMaxHr >= 88);
+    chips.push(`<span class="lt-sub-pill ${warnHr ? "is-warn" : ""}">${th.pctMaxHr}% HRmax</span>`);
+  }
+  if (typeof th.rq === "number") {
+    const warnRq = (kind === "lt2" && th.rq >= 1.03) || (kind === "lt1" && th.rq >= 0.96);
+    chips.push(`<span class="lt-sub-pill ${warnRq ? "is-warn" : ""}">RQ ${th.rq.toFixed(2)}</span>`);
+  }
+  if (!chips.length) return "";
+  return `<div class="lt-extra-meta-row">${chips.join("")}</div>`;
+}
+
+function buildThresholdSanityBoxHtml(sc) {
+  if (!sc) return "";
+  if (sc.overall === "ok") {
+    return `
+      <div class="lt-sanity-strip is-ok mt-10">
+        <span>✅ <strong>${esc(sc.okSummary)}</strong></span>
+      </div>`;
+  }
+  const isErr = sc.overall === "error";
+  return `
+    <div class="lt-sanity-strip ${isErr ? "is-error" : "is-warn"} mt-10">
+      <div style="display:flex;flex-direction:column;gap:6px;flex:1;">
+        ${sc.items.map((it) => `
+          <div class="lt-sanity-item">
+            <div class="flex-between" style="gap:8px;flex-wrap:wrap;">
+              <strong>${it.level === "error" ? "🚨" : "💡"} ${esc(it.title)}</strong>
+              ${it.canSwap ? `<button type="button" id="swapLt1Lt2QuickBtn" class="btn btn-primary btn-xs">⇄ Byt om på LT1 &amp; LT2</button>` : ""}
+            </div>
+            <div class="lt-sanity-detail">${esc(it.detail)}</div>
+          </div>
+        `).join("")}
+      </div>
+    </div>`;
+}
+
 function buildAnalysisInvalidTestBarHtml(test) {
   if (test?.isInvalidTest) {
     return `
@@ -587,7 +644,7 @@ function buildGraphAndProtocolInsights(test, analysis, unit) {
   // Smart Graph reading guidance (handles high starting intensity honestly & uses piecewise knee for VT2!)
   if (analysis.vt1Hint) {
     if (analysis.vt1Hint.startedAboveVt1) {
-      const hrTxt = analysis.vt1Hint.startHr ? ` · puls ${Math.round(analysis.vt1Hint.startHr)} (${Math.round(analysis.vt1Hint.startHrPct)}% af max)` : "";
+      const hrTxt = analysis.vt1Hint.startHr ? ` · puls ${Math.round(analysis.vt1Hint.startHr)}${analysis.vt1Hint.startHrPct ? ` (${Math.round(analysis.vt1Hint.startHrPct)}% af max)` : ""}` : "";
       const rqTxt = analysis.vt1Hint.startRq ? ` · RQ ${analysis.vt1Hint.startRq.toFixed(2)}` : "";
       graphBullets.push(`<strong>Wasserman VT1:</strong> Starthastigheden (<strong>${analysis.vt1Hint.startIntensity.toFixed(1)} ${unit}</strong>${hrTxt}${rqTxt}) ligger sandsynligvis allerede på eller over VT1, da <code>VE/VO2</code> stiger direkte fra første trin uden fladt bundplateau.`);
     } else {
@@ -710,6 +767,16 @@ function buildGraphAndProtocolInsights(test, analysis, unit) {
     }
   }
 
+  if (analysis.thresholdSanityCheck?.overall === "error") {
+    for (const it of analysis.thresholdSanityCheck.items) {
+      checks.unshift({
+        severity: "error",
+        badge: "LT1 / LT2 byttet",
+        title: it.title,
+        detail: it.detail
+      });
+    }
+  }
   if (diag?.lactateBaselineNotice?.status === "missing_flat_start") {
     checks.unshift({
       severity: "warning",

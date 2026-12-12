@@ -1,6 +1,6 @@
 // js/views/lab-analytics-view.js — Cross-athlete & cross-test Lab Analytics with Top-Measurements Leaderboards on Core Metrics, Scatterplots, Progress & Equipment check
-import { analyzeTest, speedToPaceMmSs } from "../physiology.js?v=139";
-import { parseAthleteTags, isArchivedAthlete } from "../storage.js?v=139";
+import { analyzeTest, speedToPaceMmSs } from "../physiology.js?v=142";
+import { parseAthleteTags, isArchivedAthlete } from "../storage.js?v=142";
 
 export function renderLabAnalyticsPage({ state, filters = {}, onFilterChange, onToggleInvalidTest, onOpenAthleteTest, onCloseLabPage }) {
   const container = document.getElementById("labPageContent");
@@ -18,6 +18,10 @@ export function renderLabAnalyticsPage({ state, filters = {}, onFilterChange, on
   const bestPerPersonOnly = filters.bestPerPerson !== false; // default true: show each person's best measurement in top lists
   const tableSortBy = filters.sortBy || "kondital"; // 'kondital' | 'vo2max' | 'lt2' | 'lt1' | 'economy' | 'date'
   const labSubTab = filters.subTab === "equipment" ? "equipment" : "cohort";
+  const cohortView = filters.cohortView === "charts" ? "charts" : "overview"; // 'overview' | 'charts'
+  const chartCohortMetric = filters.chartCohortMetric || "kondital"; // 'kondital' | 'lt2' | 'economy'
+  const chartProgMetric = filters.chartProgMetric || "dLt2"; // 'dLt2' | 'dKond' | 'dEcon'
+  const chartSexMetric = filters.chartSexMetric || "economy"; // 'economy' | 'kondital' | 'lt2' | 'lt2PctVo2'
   const showInvalidDrawer = Boolean(filters.showInvalidDrawer);
 
   // Active outlier flag pills (null = all enabled by default; array of enabled keys when user toggles pills on/off!)
@@ -105,6 +109,7 @@ export function renderLabAnalyticsPage({ state, filters = {}, onFilterChange, on
         isProjected: !an.kondital && Boolean(an.deepPhysiology?.projectedKondital),
         lt1Int,
         lt2Int,
+        lt2PctVo2: an.lt2?.vo2 && effVo2Max ? (an.lt2.vo2 / effVo2Max) * 100 : null,
         ftpWkg,
         peakSprintW,
         economy: an.meanEconomy || null,
@@ -284,13 +289,18 @@ export function renderLabAnalyticsPage({ state, filters = {}, onFilterChange, on
   const progressRows = [];
   for (const [aid, recs] of byAthleteFiltered.entries()) {
     if (recs.length < 2) continue;
-    const ordered = [...recs].sort((a, b) => String(a.test.date || "").localeCompare(String(b.test.date || "")));
+    const ordered = [...recs].sort((a, b) => {
+      const dc = String(a.test.date || "").localeCompare(String(b.test.date || ""));
+      return dc !== 0 ? dc : (Number(a.test.testNumber) || 0) - (Number(b.test.testNumber) || 0);
+    });
     const firstR = ordered[0];
     const lastR = ordered[ordered.length - 1];
     progressRows.push({
       athleteId: aid,
       lastTestId: lastR.test.id,
       name: lastR.athleteName,
+      sex: lastR.sex,
+      groupTag: lastR.groupTag,
       span: `${firstR.test.date || "#1"} → ${lastR.test.date || "#" + ordered.length} (${ordered.length} tests)`,
       k1: firstR.effKondital, k2: lastR.effKondital,
       dKond: firstR.effKondital && lastR.effKondital ? lastR.effKondital - firstR.effKondital : null,
@@ -467,13 +477,34 @@ export function renderLabAnalyticsPage({ state, filters = {}, onFilterChange, on
           </div>
         </div>
 
-        <!-- TOP MEASUREMENTS / CORE METRICS LEADERBOARDS -->
-        <div class="flex-between mb-8">
-          <h3 style="font-size:14.5px;margin:0;">🏆 Højeste målinger på kernemetrics (med aktuel filtrering)</h3>
-          <label class="toggle-pill-label" title="Vis kun hver persons bedste måling i toplisterne, så samme udøver ikke fylder flere pladser">
+        <!-- Inner Sub-Tab Switcher inside Tværanalyse -->
+        <div class="lab-cohort-subnav-bar mb-16">
+          <div class="lab-cohort-tabs" role="tablist" aria-label="Vælg visning i Tværanalyse">
+            <button type="button" class="lab-cohort-tab-btn ${cohortView === "overview" ? "active" : ""}" data-cview="overview">
+              🏆 Toplister, Fremgang &amp; Tabel
+            </button>
+            <button type="button" class="lab-cohort-tab-btn ${cohortView === "charts" ? "active" : ""}" data-cview="charts">
+              📊 Visuelle Grafer &amp; Indsigter
+            </button>
+          </div>
+          <label class="toggle-pill-label" title="Brug kun hver persons bedste test i toplister og tværsnits-grafer, så udøvere med 2-5 tests ikke tæller flere gange">
             <input type="checkbox" id="labBestPerPersonToggle" ${bestPerPersonOnly ? "checked" : ""} />
             <span>Kun bedste pr. person</span>
           </label>
+        </div>
+
+        ${cohortView === "charts" ? buildCohortVisualInsightsHtml(filtered, progressRows, {
+          isCycling,
+          unit,
+          econUnit,
+          bestPerPersonOnly,
+          chartCohortMetric,
+          chartProgMetric,
+          chartSexMetric
+        }) : `
+        <!-- TOP MEASUREMENTS / CORE METRICS LEADERBOARDS -->
+        <div class="flex-between mb-8">
+          <h3 style="font-size:14.5px;margin:0;">🏆 Højeste målinger på kernemetrics (med aktuel filtrering)</h3>
         </div>
         <div class="toplist-grid mb-16">
           ${leaderboardsHtml}
@@ -597,6 +628,7 @@ export function renderLabAnalyticsPage({ state, filters = {}, onFilterChange, on
           </table>
         </div>
         `}
+        `}
       </div>
     </div>
   `;
@@ -623,6 +655,10 @@ export function renderLabAnalyticsPage({ state, filters = {}, onFilterChange, on
       bestPerPerson: document.getElementById("labBestPerPersonToggle")?.checked ?? bestPerPersonOnly,
       sortBy: tableSortBy,
       subTab: labSubTab,
+      cohortView,
+      chartCohortMetric,
+      chartProgMetric,
+      chartSexMetric,
       outlierFlags: activeOutlierFlags,
       showInvalidDrawer,
       ...extra
@@ -675,6 +711,21 @@ export function renderLabAnalyticsPage({ state, filters = {}, onFilterChange, on
 
   container.querySelectorAll(".sort-metric-btn").forEach((btn) => {
     btn.addEventListener("click", () => emitFilter({ sortBy: btn.dataset.sort }));
+  });
+
+  container.querySelectorAll(".lab-cohort-tab-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const v = btn.dataset.cview === "charts" ? "charts" : "overview";
+      if (v !== cohortView) emitFilter({ cohortView: v });
+    });
+  });
+
+  container.querySelectorAll(".lab-chart-metric-pill").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const target = btn.dataset.ctarget;
+      const val = btn.dataset.cval;
+      if (target && val) emitFilter({ [target]: val });
+    });
   });
 
   document.getElementById("labToggleInvalidDrawerBtn")?.addEventListener("click", () => {
@@ -1276,3 +1327,544 @@ function buildEquipmentQcViewHtml(filtered, { isCycling, activeOutlierFlags = ["
 }
 
 function esc(s) { return String(s || "").replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;"); }
+
+
+// ============================================================================
+// v142: Interactive 4-Panel Visual Insights Tab inside Tværanalyse
+// ============================================================================
+function deduplicateBestPerAthlete(records, metricExtractor, higherIsBetter = true) {
+  const valid = records.filter((r) => {
+    const v = metricExtractor(r);
+    return typeof v === "number" && Number.isFinite(v) && v > 0;
+  });
+  valid.sort((a, b) => {
+    const va = metricExtractor(a), vb = metricExtractor(b);
+    return higherIsBetter ? vb - va : va - vb;
+  });
+  const seen = new Set();
+  const out = [];
+  for (const r of valid) {
+    if (!seen.has(r.athleteId)) {
+      seen.add(r.athleteId);
+      out.push(r);
+    }
+  }
+  return out;
+}
+
+function calcQuartiles(nums) {
+  if (!nums.length) return null;
+  const s = [...nums].sort((a, b) => a - b);
+  const q = (p) => {
+    const pos = (s.length - 1) * p;
+    const base = Math.floor(pos);
+    const rest = pos - base;
+    return s[base + 1] !== undefined ? s[base] + rest * (s[base + 1] - s[base]) : s[base];
+  };
+  const mean = s.reduce((a, b) => a + b, 0) / s.length;
+  return {
+    n: s.length,
+    min: s[0],
+    q1: q(0.25),
+    median: q(0.50),
+    q3: q(0.75),
+    max: s[s.length - 1],
+    mean
+  };
+}
+
+function deterministicJitter(strKey, maxOffsetPx = 18) {
+  let h = 2166136261;
+  const s = String(strKey || "");
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  const norm = ((h >>> 0) % 1000) / 999; // 0..1
+  return (norm * 2 - 1) * maxOffsetPx;
+}
+
+function buildCohortVisualInsightsHtml(filtered, progressRows, {
+  isCycling,
+  unit,
+  econUnit,
+  bestPerPersonOnly,
+  chartCohortMetric,
+  chartProgMetric,
+  chartSexMetric
+}) {
+  if (!filtered.length) {
+    return `<p class="help-text" style="padding:16px 4px;">Ingen tests matcher det aktuelle filter.</p>`;
+  }
+
+  // Base cross-sectional dataset (respects "Kun bedste pr. person" so multi-test athletes don't skew distributions!)
+  const baseScatterRecs = bestPerPersonOnly
+    ? deduplicateBestPerAthlete(filtered, (r) => r.effKondital || r.lt2Int || 0, true)
+    : filtered;
+
+  // 1) Scatterplot: Kondital vs. LT2 colored by Sex + Pearson r + Trendline
+  const scatterHtml = buildSexColoredScatterSvg(baseScatterRecs, {
+    xFn: (r) => r.effKondital,
+    yFn: (r) => r.lt2Int,
+    xLabel: "Kondital (ml O₂/kg/min)",
+    yLabel: isCycling ? "FTP / LT2 (W)" : "LT2-hastighed (km/t)",
+    unit
+  });
+
+  // 2) Tag / Hold Boxplot + Stripplot
+  const cohMetricDefs = {
+    kondital: {
+      label: "Kondital",
+      yAxis: "Kondital (ml O₂/kg/min)",
+      fn: (r) => r.effKondital,
+      higherIsBetter: true,
+      fmt: (v) => `${v.toFixed(1)} ml/kg/min`
+    },
+    lt2: {
+      label: isCycling ? "FTP / LT2" : "LT2",
+      yAxis: isCycling ? "FTP / LT2 (W)" : "LT2-hastighed (km/t)",
+      fn: (r) => r.lt2Int,
+      higherIsBetter: true,
+      fmt: (v) => `${isCycling ? Math.round(v) : v.toFixed(1)} ${unit}`
+    },
+    economy: {
+      label: isCycling ? "GE %" : "Økonomi",
+      yAxis: isCycling ? "Bruttoeffektivitet (% GE)" : "Løbeøkonomi (ml O₂/kg/km)",
+      fn: (r) => r.economy,
+      higherIsBetter: isCycling,
+      fmt: (v) => `${isCycling ? v.toFixed(1) : Math.round(v)} ${econUnit}`
+    }
+  };
+  const activeCohDef = cohMetricDefs[chartCohortMetric] || cohMetricDefs.kondital;
+  const cohBaseRecs = bestPerPersonOnly
+    ? deduplicateBestPerAthlete(filtered, activeCohDef.fn, activeCohDef.higherIsBetter)
+    : filtered;
+
+  // Group by tag (or category if tags aren't used, e.g. cycling)
+  const tagMap = new Map();
+  for (const r of cohBaseRecs) {
+    const val = activeCohDef.fn(r);
+    if (typeof val !== "number" || !Number.isFinite(val) || val <= 0) continue;
+    const tags = (r.tagsList || []).filter(Boolean);
+    const keys = tags.length ? tags : [r.category || "Uden tag"];
+    for (const k of keys) {
+      if (!tagMap.has(k)) tagMap.set(k, []);
+      tagMap.get(k).push({ r, val });
+    }
+  }
+  const sortedTagGroups = Array.from(tagMap.entries())
+    .sort((a, b) => a[0].localeCompare(b[0], "da", { numeric: true }))
+    .slice(0, 7);
+
+  const cohortBoxSvg = buildGroupBoxplotSvg(sortedTagGroups, {
+    yLabel: activeCohDef.yAxis,
+    fmtVal: activeCohDef.fmt,
+    colorMode: "sex"
+  });
+
+  // 3) Training Progression Horizontal Bar Chart (Test #1 -> Test #2)
+  const progMetricDefs = {
+    dLt2: {
+      label: isCycling ? "Δ FTP / LT2" : "Δ LT2 (km/t)",
+      xLabel: `Ændring i LT2 (${unit})`,
+      fn: (p) => p.dLt2,
+      goodSign: 1,
+      fmt: (v) => `${v >= 0 ? "+" : ""}${isCycling ? Math.round(v) : v.toFixed(2)} ${unit}`,
+      subFn: (p) => `${p.l1 !== null ? (isCycling ? Math.round(p.l1) : p.l1.toFixed(1)) : "–"} → ${p.l2 !== null ? (isCycling ? Math.round(p.l2) : p.l2.toFixed(1)) : "–"} ${unit} (${p.span})`
+    },
+    dKond: {
+      label: "Δ Kondital",
+      xLabel: "Ændring i Kondital (ml/kg/min)",
+      fn: (p) => p.dKond,
+      goodSign: 1,
+      fmt: (v) => `${v >= 0 ? "+" : ""}${v.toFixed(1)} ml`,
+      subFn: (p) => `${p.k1 ? p.k1.toFixed(1) : "–"} → ${p.k2 ? p.k2.toFixed(1) : "–"} ml/kg/min (${p.span})`
+    },
+    dEcon: {
+      label: isCycling ? "Δ GE %" : "Δ Økonomi",
+      xLabel: isCycling ? "Ændring i GE (%)" : "Ændring i Løbeøkonomi (ml/kg/km — negativ er forbedring)",
+      fn: (p) => p.dEcon,
+      goodSign: isCycling ? 1 : -1,
+      fmt: (v) => `${v >= 0 ? "+" : ""}${v.toFixed(1)} ${isCycling ? "%" : "ml"}`,
+      subFn: (p) => `${p.e1 ? (isCycling ? p.e1.toFixed(1) : Math.round(p.e1)) : "–"} → ${p.e2 ? (isCycling ? p.e2.toFixed(1) : Math.round(p.e2)) : "–"} ${econUnit} (${p.span})`
+    }
+  };
+  const activeProgDef = progMetricDefs[chartProgMetric] || progMetricDefs.dLt2;
+  const progBarSvg = buildProgressionBarSvg(progressRows, activeProgDef);
+
+  // 4) Sex Distribution Boxplot + Stripplot
+  const sexMetricDefs = {
+    economy: {
+      label: isCycling ? "GE %" : "Økonomi",
+      yAxis: isCycling ? "Bruttoeffektivitet (% GE)" : "Løbeøkonomi (ml O₂/kg/km — lavere er bedre)",
+      fn: (r) => (!isCycling && r.economy && r.economy > 265 ? null : r.economy), // exclude extreme calibration artifacts >265 from scale, or show cleanly
+      higherIsBetter: isCycling,
+      refLine: !isCycling ? { val: 200, label: "200 ml/kg/km ref." } : { val: 20.5, label: "20,5% GE ref." },
+      fmt: (v) => `${isCycling ? v.toFixed(1) : Math.round(v)} ${econUnit}`
+    },
+    kondital: {
+      label: "Kondital",
+      yAxis: "Kondital (ml O₂/kg/min)",
+      fn: (r) => r.effKondital,
+      higherIsBetter: true,
+      refLine: null,
+      fmt: (v) => `${v.toFixed(1)} ml/kg/min`
+    },
+    lt2: {
+      label: isCycling ? "FTP / LT2" : "LT2",
+      yAxis: isCycling ? "FTP / LT2 (W)" : "LT2-hastighed (km/t)",
+      fn: (r) => r.lt2Int,
+      higherIsBetter: true,
+      refLine: null,
+      fmt: (v) => `${isCycling ? Math.round(v) : v.toFixed(1)} ${unit}`
+    },
+    lt2PctVo2: {
+      label: "LT2 % af VO2max",
+      yAxis: "Fraktionel udnyttelse ved LT2 (% af VO₂max)",
+      fn: (r) => (r.lt2PctVo2 && r.lt2PctVo2 >= 50 && r.lt2PctVo2 <= 99 ? r.lt2PctVo2 : null),
+      higherIsBetter: true,
+      refLine: { val: 83, label: "83% ref." },
+      fmt: (v) => `${v.toFixed(1)}% af VO₂max`
+    }
+  };
+  const activeSexDef = sexMetricDefs[chartSexMetric] || sexMetricDefs.economy;
+  const sexBaseRecs = bestPerPersonOnly
+    ? deduplicateBestPerAthlete(filtered, activeSexDef.fn, activeSexDef.higherIsBetter)
+    : filtered;
+
+  const sexGroups = ["Kvinde", "Mand"]
+    .map((sx) => [
+      sx === "Kvinde" ? "♀ Kvinder" : "♂ Mænd",
+      sexBaseRecs
+        .map((r) => ({ r, val: activeSexDef.fn(r) }))
+        .filter((x) => x.r.sex === sx && typeof x.val === "number" && Number.isFinite(x.val) && x.val > 0)
+    ])
+    .filter(([, arr]) => arr.length > 0);
+
+  const sexBoxSvg = buildGroupBoxplotSvg(sexGroups, {
+    yLabel: activeSexDef.yAxis,
+    fmtVal: activeSexDef.fmt,
+    refLine: activeSexDef.refLine,
+    colorMode: "sex"
+  });
+
+  return `
+    <div class="grid-2col mb-16">
+      <!-- Panel 1: Kondital vs LT2 Scatterplot colored by Sex -->
+      <div class="chart-card">
+        <div class="chart-header" style="flex-wrap:wrap;gap:6px;">
+          <div>
+            <h3 class="chart-title">1. Kondital vs. ${isCycling ? "FTP / LT2 (W)" : "Anaerob tærskel (LT2)"}</h3>
+            <div class="help-text">Over tendenslinjen = høj tærskel ift. kondital (stærk økonomi &amp; udnyttelse) · Klik på en prik for at åbne testen</div>
+          </div>
+        </div>
+        ${scatterHtml}
+      </div>
+
+      <!-- Panel 2: Cohort / Tag Boxplot Comparison -->
+      <div class="chart-card">
+        <div class="chart-header" style="flex-wrap:wrap;gap:6px;">
+          <div>
+            <h3 class="chart-title">2. Sammenligning på tværs af hold / tags</h3>
+            <div class="help-text">Median, kvartilboks (IQR) og hver enkelt udøver farvet efter køn</div>
+          </div>
+          <div class="filter-chip-bar">
+            ${Object.entries(cohMetricDefs).map(([k, d]) => `
+              <button type="button" class="filter-chip lab-chart-metric-pill ${chartCohortMetric === k ? "active" : ""}" data-ctarget="chartCohortMetric" data-cval="${k}">${esc(d.label)}</button>
+            `).join("")}
+          </div>
+        </div>
+        ${cohortBoxSvg}
+      </div>
+
+      <!-- Panel 3: Semester / Training Progression Bar Chart -->
+      <div class="chart-card">
+        <div class="chart-header" style="flex-wrap:wrap;gap:6px;">
+          <div>
+            <h3 class="chart-title">3. Træningsfremgang (Første → Seneste test, n=${progressRows.length})</h3>
+            <div class="help-text">Grøn = fremgang · Stiplet blå linje = gennemsnitlig ændring · Klik på en bjælke for at åbne udøveren</div>
+          </div>
+          <div class="filter-chip-bar">
+            ${Object.entries(progMetricDefs).map(([k, d]) => `
+              <button type="button" class="filter-chip lab-chart-metric-pill ${chartProgMetric === k ? "active" : ""}" data-ctarget="chartProgMetric" data-cval="${k}">${esc(d.label)}</button>
+            `).join("")}
+          </div>
+        </div>
+        ${progBarSvg}
+      </div>
+
+      <!-- Panel 4: Sex Distribution Boxplot -->
+      <div class="chart-card">
+        <div class="chart-header" style="flex-wrap:wrap;gap:6px;">
+          <div>
+            <h3 class="chart-title">4. Fordeling pr. køn (${esc(activeSexDef.label)})</h3>
+            <div class="help-text">Median, spredning og individuelle målinger for kvinder og mænd</div>
+          </div>
+          <div class="filter-chip-bar">
+            ${Object.entries(sexMetricDefs).map(([k, d]) => `
+              <button type="button" class="filter-chip lab-chart-metric-pill ${chartSexMetric === k ? "active" : ""}" data-ctarget="chartSexMetric" data-cval="${k}">${esc(d.label)}</button>
+            `).join("")}
+          </div>
+        </div>
+        ${sexBoxSvg}
+      </div>
+    </div>
+  `;
+}
+
+function buildSexColoredScatterSvg(records, { xFn, yFn, xLabel, yLabel, unit }) {
+  const pts = records
+    .map((r) => {
+      const x = xFn(r), y = yFn(r);
+      return {
+        x,
+        y,
+        sex: r.sex || "Mand",
+        athleteId: r.athleteId,
+        testId: r.test.id,
+        name: `${r.athleteName}${r.groupTag ? ` · ${r.groupTag}` : ""}`,
+        sub: `Kondital: ${typeof x === "number" ? x.toFixed(1) : "–"} · LT2: ${typeof y === "number" ? (unit === "W" ? Math.round(y) : y.toFixed(1)) : "–"} ${unit}${r.economy ? ` · Økon: ${Math.round(r.economy)}` : ""}`
+      };
+    })
+    .filter((p) => typeof p.x === "number" && Number.isFinite(p.x) && typeof p.y === "number" && Number.isFinite(p.y));
+
+  if (pts.length < 2) {
+    return `<p class="help-text" style="padding:18px 4px;">Kræver mindst 2 tests med både kondital og LT2 for at tegne grafen.</p>`;
+  }
+
+  const w = 540, h = 275, padL = 48, padR = 20, padT = 28, padB = 38;
+  const pw = w - padL - padR, ph = h - padT - padB;
+  const xs = pts.map((p) => p.x), ys = pts.map((p) => p.y);
+  const minX = Math.min(...xs) * 0.95, maxX = Math.max(...xs) * 1.04;
+  const minY = Math.min(...ys) * 0.94, maxY = Math.max(...ys) * 1.05;
+  const spanX = maxX - minX || 1, spanY = maxY - minY || 1;
+
+  const xPos = (v) => padL + ((v - minX) / spanX) * pw;
+  const yPos = (v) => padT + ph - ((v - minY) / spanY) * ph;
+
+  // Linear regression + Pearson r
+  const n = pts.length;
+  const mx = xs.reduce((a, b) => a + b, 0) / n;
+  const my = ys.reduce((a, b) => a + b, 0) / n;
+  let num = 0, dx2 = 0, dy2 = 0;
+  for (const p of pts) {
+    num += (p.x - mx) * (p.y - my);
+    dx2 += (p.x - mx) ** 2;
+    dy2 += (p.y - my) ** 2;
+  }
+  const rVal = dx2 > 0 && dy2 > 0 ? num / Math.sqrt(dx2 * dy2) : null;
+  let trendSvg = "";
+  if (dx2 > 1e-9) {
+    const slope = num / dx2;
+    const inter = my - slope * mx;
+    const xA = Math.min(...xs), xB = Math.max(...xs);
+    trendSvg = `<line x1="${xPos(xA).toFixed(1)}" y1="${yPos(slope * xA + inter).toFixed(1)}" x2="${xPos(xB).toFixed(1)}" y2="${yPos(slope * xB + inter).toFixed(1)}" stroke="#475569" stroke-width="1.7" stroke-dasharray="5 3" opacity="0.75" />`;
+  }
+
+  const grid = [0, 0.25, 0.5, 0.75, 1].map((f) => {
+    const yy = padT + ph - f * ph;
+    const xx = padL + f * pw;
+    return `
+      <line x1="${padL}" y1="${yy.toFixed(1)}" x2="${w - padR}" y2="${yy.toFixed(1)}" stroke="#e2e8f0" />
+      <text x="${padL - 6}" y="${(yy + 3).toFixed(1)}" text-anchor="end" font-size="9.5" fill="#475569">${(minY + f * spanY).toFixed(unit === "W" ? 0 : 1)}</text>
+      <text x="${xx.toFixed(1)}" y="${h - 14}" text-anchor="middle" font-size="9.5" fill="#475569">${(minX + f * spanX).toFixed(0)}</text>
+    `;
+  }).join("");
+
+  const fCount = pts.filter((p) => p.sex === "Kvinde").length;
+  const mCount = pts.length - fCount;
+
+  const dots = pts.map((p) => {
+    const cx = xPos(p.x), cy = yPos(p.y);
+    const col = p.sex === "Kvinde" ? "#e11d48" : "#0284c7";
+    return `
+      <g class="scatter-dot-hit" data-aid="${esc(p.athleteId)}" data-tid="${esc(p.testId)}" data-name="${esc(p.name)}" data-sub="${esc(p.sub)}" style="cursor:pointer;">
+        <circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="10" fill="transparent" />
+        <circle class="scatter-dot-vis" cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="5.1" fill="${col}" fill-opacity="0.86" stroke="#ffffff" stroke-width="1.4" />
+      </g>`;
+  }).join("");
+
+  return `
+    <div class="cohort-scatter-wrap" style="position:relative;">
+      <svg viewBox="0 0 ${w} ${h}" class="svg-chart">
+        ${grid}
+        <line x1="${padL}" y1="${padT + ph}" x2="${w - padR}" y2="${padT + ph}" stroke="#94a3b8" />
+        <line x1="${padL}" y1="${padT}" x2="${padL}" y2="${padT + ph}" stroke="#94a3b8" />
+        ${trendSvg}
+        ${dots}
+        <!-- Inline Legend Top-Left -->
+        <g transform="translate(${padL + 8}, ${padT - 16})">
+          <circle cx="5" cy="0" r="4.5" fill="#e11d48" />
+          <text x="14" y="3.5" font-size="9.5" font-weight="700" fill="#334155">Kvinde (n=${fCount})</text>
+          <circle cx="96" cy="0" r="4.5" fill="#0284c7" />
+          <text x="105" y="3.5" font-size="9.5" font-weight="700" fill="#334155">Mand (n=${mCount})</text>
+          ${rVal !== null ? `<text x="188" y="3.5" font-size="9.5" font-weight="700" fill="#475569">· Tendens (r = ${rVal.toFixed(2)})</text>` : ""}
+        </g>
+        <text x="${padL + pw / 2}" y="${h - 2}" text-anchor="middle" font-size="10" font-weight="600" fill="#334155">${esc(xLabel)}</text>
+      </svg>
+      <div class="scatter-hover-tooltip hidden"></div>
+    </div>
+  `;
+}
+
+function buildGroupBoxplotSvg(groupsEntries, { yLabel, fmtVal, refLine = null }) {
+  const nonEmpty = groupsEntries.filter(([, arr]) => arr && arr.length > 0);
+  if (!nonEmpty.length) {
+    return `<p class="help-text" style="padding:18px 4px;">Ingen målinger tilgængelige for valgt parameter.</p>`;
+  }
+
+  const allVals = nonEmpty.flatMap(([, arr]) => arr.map((x) => x.val));
+  if (refLine && typeof refLine.val === "number") allVals.push(refLine.val);
+
+  const w = 540, h = 275, padL = 48, padR = 18, padT = 24, padB = 42;
+  const pw = w - padL - padR, ph = h - padT - padB;
+  const rawMin = Math.min(...allVals), rawMax = Math.max(...allVals);
+  const padSpan = (rawMax - rawMin || 4) * 0.10;
+  const minY = rawMin - padSpan, maxY = rawMax + padSpan;
+  const spanY = maxY - minY || 1;
+  const yPos = (v) => padT + ph - ((v - minY) / spanY) * ph;
+
+  const grid = [0, 0.25, 0.5, 0.75, 1].map((f) => {
+    const yy = padT + ph - f * ph;
+    const val = minY + f * spanY;
+    return `
+      <line x1="${padL}" y1="${yy.toFixed(1)}" x2="${w - padR}" y2="${yy.toFixed(1)}" stroke="#e2e8f0" />
+      <text x="${padL - 6}" y="${(yy + 3).toFixed(1)}" text-anchor="end" font-size="9.5" fill="#475569">${val >= 100 ? Math.round(val) : val.toFixed(1)}</text>
+    `;
+  }).join("");
+
+  const refSvg = refLine && typeof refLine.val === "number"
+    ? `
+      <line x1="${padL}" y1="${yPos(refLine.val).toFixed(1)}" x2="${w - padR}" y2="${yPos(refLine.val).toFixed(1)}" stroke="#64748b" stroke-width="1.3" stroke-dasharray="3 3" />
+      <text x="${w - padR - 4}" y="${(yPos(refLine.val) - 4).toFixed(1)}" text-anchor="end" font-size="9" font-weight="600" fill="#475569">${esc(refLine.label)}</text>
+    `
+    : "";
+
+  const colW = pw / nonEmpty.length;
+  const boxHalfW = Math.min(34, Math.max(14, colW * 0.26));
+  const paletteBoxes = ["#6366f1", "#0284c7", "#0d9488", "#d97706", "#7c3aed", "#2563eb", "#059669"];
+
+  const colsSvg = nonEmpty.map(([grpName, items], idx) => {
+    const cx = padL + colW * (idx + 0.5);
+    const stats = calcQuartiles(items.map((x) => x.val));
+    const bCol = grpName.includes("Kvinde") ? "#e11d48" : grpName.includes("Mænd") ? "#0284c7" : paletteBoxes[idx % paletteBoxes.length];
+    const yMin = yPos(stats.min), yMax = yPos(stats.max);
+    const yQ1 = yPos(stats.q1), yQ3 = yPos(stats.q3), yMed = yPos(stats.median);
+    const shortLbl = grpName.replace(/^Løbepakken\s+/i, "");
+
+    const boxPart = items.length >= 2 ? `
+      <line x1="${cx.toFixed(1)}" y1="${yMax.toFixed(1)}" x2="${cx.toFixed(1)}" y2="${yQ3.toFixed(1)}" stroke="#475569" stroke-width="1.3" />
+      <line x1="${cx.toFixed(1)}" y1="${yQ1.toFixed(1)}" x2="${cx.toFixed(1)}" y2="${yMin.toFixed(1)}" stroke="#475569" stroke-width="1.3" />
+      <line x1="${(cx - boxHalfW * 0.55).toFixed(1)}" y1="${yMax.toFixed(1)}" x2="${(cx + boxHalfW * 0.55).toFixed(1)}" y2="${yMax.toFixed(1)}" stroke="#475569" stroke-width="1.3" />
+      <line x1="${(cx - boxHalfW * 0.55).toFixed(1)}" y1="${yMin.toFixed(1)}" x2="${(cx + boxHalfW * 0.55).toFixed(1)}" y2="${yMin.toFixed(1)}" stroke="#475569" stroke-width="1.3" />
+      <rect x="${(cx - boxHalfW).toFixed(1)}" y="${yQ3.toFixed(1)}" width="${(boxHalfW * 2).toFixed(1)}" height="${Math.max(1.5, yQ1 - yQ3).toFixed(1)}" fill="${bCol}" fill-opacity="0.18" stroke="${bCol}" stroke-width="1.4" rx="3" />
+      <line x1="${(cx - boxHalfW).toFixed(1)}" y1="${yMed.toFixed(1)}" x2="${(cx + boxHalfW).toFixed(1)}" y2="${yMed.toFixed(1)}" stroke="#0f172a" stroke-width="2.1" />
+    ` : "";
+
+    const dotsPart = items.map(({ r, val }) => {
+      const jit = deterministicJitter(`${r.athleteId}_${r.test.id}`, Math.min(18, boxHalfW * 0.68));
+      const dx = cx + jit;
+      const dy = yPos(val);
+      const dotCol = r.sex === "Kvinde" ? "#e11d48" : "#0284c7";
+      const subTxt = `${fmtVal(val)} · Median i gruppe: ${fmtVal(stats.median)}${r.test.date ? ` (${r.test.date})` : ""}`;
+      return `
+        <g class="scatter-dot-hit" data-aid="${esc(r.athleteId)}" data-tid="${esc(r.test.id)}" data-name="${esc(r.athleteName)} (${esc(shortLbl)})" data-sub="${esc(subTxt)}" style="cursor:pointer;">
+          <circle cx="${dx.toFixed(1)}" cy="${dy.toFixed(1)}" r="9" fill="transparent" />
+          <circle class="scatter-dot-vis" cx="${dx.toFixed(1)}" cy="${dy.toFixed(1)}" r="4.6" fill="${dotCol}" fill-opacity="0.88" stroke="#ffffff" stroke-width="1.3" />
+        </g>`;
+    }).join("");
+
+    return `
+      ${boxPart}
+      ${dotsPart}
+      <text x="${cx.toFixed(1)}" y="${h - 20}" text-anchor="middle" font-size="10" font-weight="700" fill="#1e293b">${esc(shortLbl.length > 16 ? shortLbl.slice(0, 15) + "…" : shortLbl)}</text>
+      <text x="${cx.toFixed(1)}" y="${h - 7}" text-anchor="middle" font-size="9" fill="#64748b">n=${items.length} · med ${stats.median >= 100 ? Math.round(stats.median) : stats.median.toFixed(1)}</text>
+    `;
+  }).join("");
+
+  return `
+    <div class="cohort-scatter-wrap" style="position:relative;">
+      <svg viewBox="0 0 ${w} ${h}" class="svg-chart">
+        ${grid}
+        <line x1="${padL}" y1="${padT + ph}" x2="${w - padR}" y2="${padT + ph}" stroke="#94a3b8" />
+        <line x1="${padL}" y1="${padT}" x2="${padL}" y2="${padT + ph}" stroke="#94a3b8" />
+        ${refSvg}
+        ${colsSvg}
+        <g transform="translate(${padL + 8}, ${padT - 9})">
+          <circle cx="4" cy="0" r="4" fill="#e11d48" />
+          <text x="12" y="3.2" font-size="9" font-weight="700" fill="#475569">Kvinde</text>
+          <circle cx="62" cy="0" r="4" fill="#0284c7" />
+          <text x="70" y="3.2" font-size="9" font-weight="700" fill="#475569">Mand</text>
+          <text x="112" y="3.2" font-size="9" fill="#64748b">· Sort streg i boks = Median (${esc(yLabel)})</text>
+        </g>
+      </svg>
+      <div class="scatter-hover-tooltip hidden"></div>
+    </div>
+  `;
+}
+
+function buildProgressionBarSvg(progressRows, progDef) {
+  const valid = progressRows
+    .map((p) => ({ p, val: progDef.fn(p) }))
+    .filter((x) => typeof x.val === "number" && Number.isFinite(x.val));
+
+  if (!valid.length) {
+    return `<p class="help-text" style="padding:18px 4px;">Kræver udøvere med mindst 2 filtrerede tests med målt værdi på begge tests.</p>`;
+  }
+
+  // Sort so best improvements are at the top!
+  valid.sort((a, b) => (progDef.goodSign > 0 ? b.val - a.val : a.val - b.val));
+
+  const meanVal = valid.reduce((s, x) => s + x.val, 0) / valid.length;
+  const rowH = 17.5;
+  const padL = 122, padR = 56, padT = 26, padB = 28;
+  const w = 540;
+  const ph = Math.max(120, valid.length * rowH);
+  const h = padT + ph + padB;
+  const pw = w - padL - padR;
+
+  const vals = valid.map((x) => x.val);
+  const minV = Math.min(0, ...vals, meanVal) * 1.12;
+  const maxV = Math.max(0, ...vals, meanVal) * 1.12;
+  const spanV = (maxV - minV) || 1;
+  const xPos = (v) => padL + ((v - minV) / spanV) * pw;
+  const zeroX = xPos(0);
+  const meanX = xPos(meanVal);
+
+  const barsSvg = valid.map(({ p, val }, idx) => {
+    const y = padT + idx * rowH + 2;
+    const bh = rowH - 4.5;
+    const isGood = progDef.goodSign > 0 ? val > 0.001 : val < -0.001;
+    const isZero = Math.abs(val) <= 0.001;
+    const col = isZero ? "#94a3b8" : isGood ? "#16a34a" : "#dc2626";
+    const xEnd = xPos(val);
+    const bx = Math.min(zeroX, xEnd);
+    const bw = Math.max(2.5, Math.abs(xEnd - zeroX));
+    const shortName = p.name.length > 18 ? p.name.slice(0, 17) + "…" : p.name;
+    const valTxt = isZero ? "0" : progDef.fmt(val);
+    const lblX = val >= 0 ? xEnd + 5 : xEnd - 5;
+    const lblAnchor = val >= 0 ? "start" : "end";
+
+    return `
+      <g class="scatter-dot-hit" data-aid="${esc(p.athleteId)}" data-tid="${esc(p.lastTestId)}" data-name="${esc(p.name)}" data-sub="${esc(progDef.subFn(p))} · Ændring: ${esc(progDef.fmt(val))}" style="cursor:pointer;">
+        <rect x="4" y="${(y - 1.5).toFixed(1)}" width="${w - 8}" height="${rowH}" fill="transparent" />
+        <text x="${padL - 7}" y="${(y + bh * 0.78).toFixed(1)}" text-anchor="end" font-size="9.5" font-weight="600" fill="#1e293b">${esc(shortName)}</text>
+        <rect x="${bx.toFixed(1)}" y="${y.toFixed(1)}" width="${bw.toFixed(1)}" height="${bh.toFixed(1)}" fill="${col}" fill-opacity="0.86" rx="2.5" />
+        <text x="${lblX.toFixed(1)}" y="${(y + bh * 0.78).toFixed(1)}" text-anchor="${lblAnchor}" font-size="9" font-weight="700" fill="${col}">${esc(valTxt)}</text>
+      </g>
+    `;
+  }).join("");
+
+  return `
+    <div class="cohort-scatter-wrap prog-chart-scroll-wrap" style="position:relative;max-height:310px;overflow-y:auto;">
+      <svg viewBox="0 0 ${w} ${h}" class="svg-chart" style="min-height:${Math.min(275, h)}px;">
+        <line x1="${zeroX.toFixed(1)}" y1="${padT - 4}" x2="${zeroX.toFixed(1)}" y2="${padT + ph}" stroke="#0f172a" stroke-width="1.2" />
+        <line x1="${meanX.toFixed(1)}" y1="${padT - 4}" x2="${meanX.toFixed(1)}" y2="${padT + ph}" stroke="#0284c7" stroke-width="1.5" stroke-dasharray="4 3" />
+        <text x="${padL}" y="15" font-size="9.5" font-weight="700" fill="#0284c7">Gns. ændring: ${esc(progDef.fmt(meanVal))} (n=${valid.length})</text>
+        ${barsSvg}
+        <text x="${padL + pw / 2}" y="${h - 6}" text-anchor="middle" font-size="9.5" font-weight="600" fill="#475569">${esc(progDef.xLabel)}</text>
+      </svg>
+      <div class="scatter-hover-tooltip hidden"></div>
+    </div>
+  `;
+}

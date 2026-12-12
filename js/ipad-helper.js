@@ -2,10 +2,10 @@
 // Includes: zero-flash boot, compact connection icon, toggleable standalone stopwatch with 30s pre-end warning,
 // default-closed HR column toggle, instant touch Time Quick-Picker, highlighted Submax incline,
 // non-overwriting auto-EndTime, locked Start-Now when filled, and Running Max-Ramp Incline (%) entry mode.
-import { generateQrSvg } from "./qr-svg.js?v=139";
-import { getFirestoreForLiveCapture, getCloudState } from "./cloud-sync.js?v=139";
-import { findRowRangeByEndTime, extractStepAveragesFromInnocor } from "./innocor-parser.js?v=139";
-import { findProtocolMeta, parseAthleteTags, DEFAULT_CATEGORIES, DEFAULT_LAB_SETTINGS } from "./storage.js?v=139";
+import { generateQrSvg } from "./qr-svg.js?v=142";
+import { getFirestoreForLiveCapture, getCloudState } from "./cloud-sync.js?v=142";
+import { findRowRangeByEndTime, extractStepAveragesFromInnocor } from "./innocor-parser.js?v=142";
+import { findProtocolMeta, parseAthleteTags, DEFAULT_CATEGORIES, DEFAULT_LAB_SETTINGS } from "./storage.js?v=142";
 
 const LIVE_COLLECTION = "vo2_live_captures";
 const IPAD_BACKUPS_KEY = "vo2_ipad_local_backups_v1";

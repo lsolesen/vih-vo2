@@ -1,17 +1,17 @@
-// sw.js — Sikker PWA Service Worker til VO2 & Laktat Test-Lab (v139)
-const APP_VERSION = "v139";
-const CACHE_NAME = "vo2-test-lab-v139";
+// sw.js — Sikker PWA Service Worker til VO2 & Laktat Test-Lab (v142)
+const APP_VERSION = "v142";
+const CACHE_NAME = "vo2-test-lab-v142";
 const PRECACHE_ASSETS = [
   "./",
   "./index.html",
   "./manifest.json",
   "./assets/pwa-icon.svg",
-  "./css/base.css?v=139",
-  "./css/layout.css?v=139",
-  "./css/components.css?v=139",
-  "./css/charts.css?v=139",
-  "./css/feedback-print.css?v=139",
-  "./js/app.js?v=139"
+  "./css/base.css?v=142",
+  "./css/layout.css?v=142",
+  "./css/components.css?v=142",
+  "./css/charts.css?v=142",
+  "./css/feedback-print.css?v=142",
+  "./js/app.js?v=142"
 ];
 
 self.addEventListener("install", (event) => {
