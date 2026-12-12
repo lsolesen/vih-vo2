@@ -1,6 +1,6 @@
 // js/views/lab-analytics-view.js — Cross-athlete & cross-test Lab Analytics with Top-Measurements Leaderboards on Core Metrics, Scatterplots, Progress & Equipment check
-import { analyzeTest, speedToPaceMmSs } from "../physiology.js?v=142";
-import { parseAthleteTags, isArchivedAthlete } from "../storage.js?v=142";
+import { analyzeTest, speedToPaceMmSs } from "../physiology.js?v=143";
+import { parseAthleteTags, isArchivedAthlete } from "../storage.js?v=143";
 
 export function renderLabAnalyticsPage({ state, filters = {}, onFilterChange, onToggleInvalidTest, onOpenAthleteTest, onCloseLabPage }) {
   const container = document.getElementById("labPageContent");

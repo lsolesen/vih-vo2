@@ -14,11 +14,11 @@
   <link rel="apple-touch-icon" href="assets/pwa-icon.svg" />
   <link rel="preconnect" href="https://www.gstatic.com" crossorigin />
   <link rel="preconnect" href="https://firestore.googleapis.com" crossorigin />
-  <link rel="stylesheet" href="css/base.css?v=142" />
-  <link rel="stylesheet" href="css/layout.css?v=142" />
-  <link rel="stylesheet" href="css/components.css?v=142" />
-  <link rel="stylesheet" href="css/charts.css?v=142" />
-  <link rel="stylesheet" href="css/feedback-print.css?v=142" media="all" />
+  <link rel="stylesheet" href="css/base.css?v=143" />
+  <link rel="stylesheet" href="css/layout.css?v=143" />
+  <link rel="stylesheet" href="css/components.css?v=143" />
+  <link rel="stylesheet" href="css/charts.css?v=143" />
+  <link rel="stylesheet" href="css/feedback-print.css?v=143" media="all" />
   <!-- SheetJS for direct .xls / .xlsx Innocor workbook import (multi-sheet aware) -->
   <script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js" defer></script>
   <script src="https://cdn.jsdelivr.net/npm/html2canvas@1.4.1/dist/html2canvas.min.js" defer></script>
@@ -413,7 +413,7 @@
         <div>
           <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
             <h2 id="cloudSettingsTitle" style="margin:0;">⚙️ Generelle indstillinger</h2>
-            <span id="appBuildVersionBadge" class="badge badge-neutral mono" title="Aktuel indlæst app-version på denne skærm">v142</span>
+            <span id="appBuildVersionBadge" class="badge badge-neutral mono" title="Aktuel indlæst app-version på denne skærm">v143</span>
           </div>
           <div id="cloudModalStatusBanner" class="help-text mt-4">Branding, rapport-logo &amp; Firebase Cloud</div>
         </div>
@@ -433,8 +433,9 @@
 
       <!-- TAB: BACKUP & DATA -->
       <div id="settingsTabBackup" class="modal-body hidden">
+        <div id="idbStorageStatsBadge" class="cloud-status-pill st-online mb-8" style="margin-top:0;">🟢 Primært lager: IndexedDB (høj kapacitet til rådata)</div>
         <p class="help-text">
-          Alle udøvere og tests gemmes automatisk i <code>localStorage</code> (og i Firebase Cloud hvis slået til). Eksportér en JSON-fil for at tage backup eller flytte data mellem computere.
+          Alle udøvere, tests og fulde rådata gemmes automatisk i <code>IndexedDB</code> uden 5 MB-loft (og synkroniseres til Firebase Cloud hvis slået til). Eksportér en JSON-fil for at tage backup eller flytte data mellem computere.
         </p>
 
         <div class="backup-grid">
@@ -685,6 +686,6 @@
     </div>
   </div>
 
-  <script type="module" src="js/app.js?v=142"></script>
+  <script type="module" src="js/app.js?v=143"></script>
 </body>
 </html>

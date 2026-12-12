@@ -1,18 +1,18 @@
-import { unpackSrmRawRows, getSrmRawCount } from "./srm-parser.js?v=142";
-import { isIpadHelperMode, initIpadHelperMode, buildFirestoreLiveCaptureRuleSnippet, cleanupExpiredLiveCaptures } from "./ipad-helper.js?v=142";
-import { installGlobalFocusGuard } from "./focus-guard.js?v=142";
+import { unpackSrmRawRows, getSrmRawCount } from "./srm-parser.js?v=143";
+import { isIpadHelperMode, initIpadHelperMode, buildFirestoreLiveCaptureRuleSnippet, cleanupExpiredLiveCaptures } from "./ipad-helper.js?v=143";
+import { installGlobalFocusGuard } from "./focus-guard.js?v=143";
 // js/app.js — Main application controller (v19: Equipment & Tester tracking, Start-Speed Wizard, Deep Single-Test Physiology & Cross-Athlete Lab Analytics)
-import { loadState, saveState, ensureLabSettings, getSeedState, resetStorageToSeed, clearStorageCompletely, createTestOption, PROTOCOLS_BY_MODALITY, parseAthleteTags, normalizeSexValue, isExampleAthlete, isArchivedAthlete, areTestsSameProtocolKind, STATIC_DEFAULT_LOGO_CANDIDATES } from "./storage.js?v=142";
-import { renderTestsHubPage } from "./views/tests-hub-view.js?v=142";
-import { analyzeTest, calcTheoreticalMaxHr, calculateWizardProtocol, speedToPaceMmSs } from "./physiology.js?v=142";
-import { renderDataPage } from "./views/data-view.js?v=142";
-import { renderAnalysisPage } from "./views/analysis-view.js?v=142";
-import { renderZonesPage } from "./views/zones-view.js?v=142";
-import { renderOverviewReportPage } from "./views/overview-report-view.js?v=142";
-import { renderComparePage } from "./views/compare-view.js?v=142";
-import { renderUsersPage } from "./views/users-view.js?v=142";
-import { renderLabAnalyticsPage } from "./views/lab-analytics-view.js?v=142";
-import { initCloudSync, getCloudState, saveCloudConfig, parseFirebaseConfigInput, onCloudStatusChange, pushFullStateToCloud, queueCloudSync, deleteAthleteFromCloud, unmarkAthleteDeleted, syncDeletedIdsFromState, signInWithGoogle, signOutFromGoogle, stopCloudSync, pingCloudNow } from "./cloud-sync.js?v=142";
+import { loadState, saveState, initPrimaryStorage, flushPrimaryStorageNow, getStorageStats, onCrossTabStorageUpdate, ensureLabSettings, getSeedState, resetStorageToSeed, clearStorageCompletely, createTestOption, PROTOCOLS_BY_MODALITY, parseAthleteTags, normalizeSexValue, isExampleAthlete, isArchivedAthlete, areTestsSameProtocolKind, STATIC_DEFAULT_LOGO_CANDIDATES } from "./storage.js?v=143";
+import { renderTestsHubPage } from "./views/tests-hub-view.js?v=143";
+import { analyzeTest, calcTheoreticalMaxHr, calculateWizardProtocol, speedToPaceMmSs } from "./physiology.js?v=143";
+import { renderDataPage } from "./views/data-view.js?v=143";
+import { renderAnalysisPage } from "./views/analysis-view.js?v=143";
+import { renderZonesPage } from "./views/zones-view.js?v=143";
+import { renderOverviewReportPage } from "./views/overview-report-view.js?v=143";
+import { renderComparePage } from "./views/compare-view.js?v=143";
+import { renderUsersPage } from "./views/users-view.js?v=143";
+import { renderLabAnalyticsPage } from "./views/lab-analytics-view.js?v=143";
+import { initCloudSync, getCloudState, saveCloudConfig, parseFirebaseConfigInput, onCloudStatusChange, pushFullStateToCloud, queueCloudSync, deleteAthleteFromCloud, unmarkAthleteDeleted, syncDeletedIdsFromState, signInWithGoogle, signOutFromGoogle, stopCloudSync, pingCloudNow } from "./cloud-sync.js?v=143";
 
 const TAB_ACTIVE_SEL_KEY = "vo2_tab_active_selection_v1";
 
@@ -477,12 +477,6 @@ function persist(options = false) {
     }
   }
 
-  saveState(state);
-  if (!opts.typing) {
-    refreshAutocompleteDatalists();
-    updateTrashCountBadge();
-  }
-
   if (opts.pushAll) {
     for (const a of state.athletes || []) {
       if (!a.updatedAt) a.updatedAt = now;
@@ -490,7 +484,19 @@ function persist(options = false) {
         if (!t.updatedAt) t.updatedAt = Number(a.updatedAt) || now;
       }
     }
-    saveState(state);
+    saveState(state, { fullSync: true });
+  } else if (opts.syncMeta || opts.skipCloud) {
+    saveState(state, { fullSync: true });
+  } else {
+    saveState(state, {
+      athleteIds: touchedAthletes.length > 0 ? touchedAthletes.map((a) => a.id) : null,
+      fullSync: touchedAthletes.length === 0
+    });
+  }
+
+  if (!opts.typing) {
+    refreshAutocompleteDatalists();
+    updateTrashCountBadge();
   }
 
   if (!opts.skipCloud) {
@@ -2130,7 +2136,7 @@ function updateCloudUiIndicator(cloudSnap) {
       if (cfg.enabled && tel.connectDurationMs) {
         connSpdEl.textContent = `Opstart: ${(tel.connectDurationMs / 1000).toFixed(2)}s${tel.fromLocalCacheFirst ? " (lyn-cache)" : ""}`;
       } else {
-        connSpdEl.textContent = cfg.enabled ? "Live lytter aktiv" : "Kun localStorage";
+        connSpdEl.textContent = cfg.enabled ? "Live lytter aktiv" : "Kun lokal IndexedDB";
       }
     }
 
@@ -2319,6 +2325,23 @@ function renderTrashTabContent() {
   });
 }
 
+
+async function refreshStorageStatsBanner() {
+  const el = document.getElementById("idbStorageStatsBadge");
+  if (!el) return;
+  try {
+    const st = await getStorageStats();
+    const totalTests = (state.athletes || []).reduce((sum, a) => sum + ((a.tests || []).length), 0);
+    const fmtMb = (bytes) => (typeof bytes === "number" && bytes >= 0 ? `${(bytes / (1024 * 1024)).toFixed(1)} MB` : null);
+    const usedTxt = fmtMb(st.usageBytes);
+    const quotaTxt = st.quotaBytes ? (st.quotaBytes >= 1024 ** 3 ? `${(st.quotaBytes / (1024 ** 3)).toFixed(1)} GB` : fmtMb(st.quotaBytes)) : null;
+    const capPart = usedTxt && quotaTxt ? ` · Brugt: ${usedTxt} af ${quotaTxt}` : (usedTxt ? ` · Brugt: ${usedTxt}` : "");
+    el.textContent = `🟢 Primært lager: ${st.engine} (${(state.athletes || []).length} udøvere · ${totalTests} tests${capPart})`;
+  } catch {
+    el.textContent = "🟢 Primært lager: IndexedDB";
+  }
+}
+
 function switchGeneralSettingsTab(tabName) {
   const validTab = ["backup", "branding", "cloud", "trash"].includes(tabName) ? tabName : "branding";
   document.querySelectorAll(".settings-tab-btn").forEach((b) => {
@@ -2335,6 +2358,7 @@ function switchGeneralSettingsTab(tabName) {
     if (rawDetails && !rawDetails.open && jsonAreaEl) {
       jsonAreaEl.value = "";
     }
+    refreshStorageStatsBanner();
   } else if (validTab === "cloud") {
     // Instantaneous UI update — Firestore ping ONLY runs when user explicitly clicks "⚡ Test Ping"!
     updateCloudUiIndicator(getCloudState());
@@ -2807,28 +2831,24 @@ function mergeRemoteAthletesIntoState(remoteAthletes) {
 function bindEvents() {
   // Multi-Window / Multi-Tab Sync on the SAME computer:
   // Absorbs edits made in another browser window/tab without changing THIS window's active athlete or test!
-  window.addEventListener("storage", (ev) => {
-    if (!ev.key || !ev.key.startsWith("vo2_laktat_lab_state") || !ev.newValue) return;
-    try {
-      const incoming = JSON.parse(ev.newValue);
-      if (!incoming || !Array.isArray(incoming.athletes)) return;
-      const myActiveAthId = state.activeAthleteId;
-      const myActiveTestId = state.activeTestId;
-      if (incoming.labSettings) {
-        state.labSettings = { ...state.labSettings, ...incoming.labSettings };
+  onCrossTabStorageUpdate((incoming) => {
+    if (!incoming || !Array.isArray(incoming.athletes)) return;
+    const myActiveAthId = state.activeAthleteId;
+    const myActiveTestId = state.activeTestId;
+    if (incoming.labSettings) {
+      state.labSettings = { ...state.labSettings, ...incoming.labSettings };
+    }
+    mergeRemoteAthletesIntoState(incoming.athletes);
+    // Strictly keep this window's own selected athlete & test!
+    if (myActiveAthId && state.athletes.some((a) => a.id === myActiveAthId)) {
+      state.activeAthleteId = myActiveAthId;
+      const myAth = state.athletes.find((a) => a.id === myActiveAthId);
+      if (myActiveTestId && myAth?.tests?.some((t) => t.id === myActiveTestId)) {
+        state.activeTestId = myActiveTestId;
       }
-      mergeRemoteAthletesIntoState(incoming.athletes);
-      // Strictly keep this window's own selected athlete & test!
-      if (myActiveAthId && state.athletes.some((a) => a.id === myActiveAthId)) {
-        state.activeAthleteId = myActiveAthId;
-        const myAth = state.athletes.find((a) => a.id === myActiveAthId);
-        if (myActiveTestId && myAth?.tests?.some((t) => t.id === myActiveTestId)) {
-          state.activeTestId = myActiveTestId;
-        }
-      }
-      saveTabActiveSelection(state.activeAthleteId, state.activeTestId);
-      renderHeaderAndTabs();
-    } catch {}
+    }
+    saveTabActiveSelection(state.activeAthleteId, state.activeTestId);
+    renderHeaderAndTabs();
   });
 
   const searchInp = document.getElementById("athleteSearchInput");
@@ -3234,19 +3254,58 @@ function bindEvents() {
     try {
       const inc = JSON.parse(raw);
       if (!Array.isArray(inc.athletes)) return alert("Ugyldig JSON.");
+      let importedTestsCount = 0;
+      for (const ia of inc.athletes) importedTestsCount += (ia.tests || []).length;
+
       if (document.getElementById("mergeImportCheckbox")?.checked) {
         for (const ia of inc.athletes) {
-          const ex = state.athletes.find((a) => a.id === ia.id || a.profile?.name === ia.profile?.name);
-          if (ex) ex.tests = [...(ex.tests || []), ...(ia.tests || [])];
-          else state.athletes.push(ia);
+          const iaName = String(ia.profile?.name || "").trim().toLowerCase();
+          const ex = state.athletes.find(
+            (a) => a.id === ia.id || (iaName && String(a.profile?.name || "").trim().toLowerCase() === iaName)
+          );
+          if (ex) {
+            if (ia.profile) {
+              const mergedTags = Array.from(new Set([...parseAthleteTags(ex.profile), ...parseAthleteTags(ia.profile)]));
+              ex.profile = {
+                ...ia.profile,
+                ...ex.profile,
+                dob: ex.profile?.dob || ia.profile?.dob || "",
+                category: ex.profile?.category || ia.profile?.category || "",
+                groupTag: mergedTags.join(", "),
+                tags: mergedTags
+              };
+            }
+            ex.tests = mergeTestListsSmart(ex.tests || [], ia.tests || [], new Set());
+            ex.updatedAt = Date.now();
+          } else {
+            state.athletes.push({ ...ia, updatedAt: Number(ia.updatedAt) || Date.now() });
+          }
         }
+        ensureLabSettings(state);
       } else {
-        state = ensureLabSettings({ activeAthleteId: inc.activeAthleteId || inc.athletes[0]?.id || "", activeTestId: inc.activeTestId || inc.athletes[0]?.tests?.[0]?.id || "", labSettings: inc.labSettings, trash: inc.trash, athletes: inc.athletes });
+        state = ensureLabSettings({
+          activeAthleteId: inc.activeAthleteId || inc.athletes[0]?.id || "",
+          activeTestId: inc.activeTestId || inc.athletes[0]?.tests?.[0]?.id || "",
+          labSettings: inc.labSettings,
+          trash: inc.trash,
+          deletedIds: inc.deletedIds,
+          athletes: inc.athletes
+        });
       }
       persist({ pushAll: true });
       const ja = getJsonArea();
-      if (ja) ja.value = JSON.stringify(state, null, 2);
-      refreshAutocompleteDatalists(); updateTrashCountBadge(); renderHeaderAndTabs(); renderActivePanel(); alert("Data indlæst.");
+      if (ja && document.getElementById("rawJsonTransferDetails")?.open) {
+        ja.value = JSON.stringify(state, null, 2);
+      }
+      refreshAutocompleteDatalists();
+      updateTrashCountBadge();
+      refreshStorageStatsBanner();
+      renderHeaderAndTabs();
+      if (usersPageOpen) renderUsersViewNow();
+      else if (testsHubPageOpen) renderTestsHubNow();
+      else if (labPageOpen) renderLabPageNow();
+      else renderActivePanel();
+      alert(`Data indlæst i IndexedDB (${inc.athletes.length} udøvere · ${importedTestsCount} tests).`);
     } catch (err) { alert("JSON-fejl: " + err.message); }
   };
   document.getElementById("importJsonFileInput")?.addEventListener("change", (e) => {
@@ -3287,14 +3346,15 @@ function bindEvents() {
 
 function esc(s) { return String(s || "").replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;"); }
 
-const APP_BUILD_VERSION = "v142";
+const APP_BUILD_VERSION = "v143";
 const LS_LATEST_SEEN_VERSION_KEY = "vo2_latest_seen_app_version";
 let activeSwRegistration = null;
 
 async function applyCleanAppReload(reg = activeSwRegistration) {
   try {
     commitActiveWorkspaceInput();
-    saveState(state);
+    saveState(state, { fullSync: true });
+    await flushPrimaryStorageNow();
   } catch {}
   try {
     if (reg?.waiting) {
@@ -3516,7 +3576,7 @@ function setupPwaAutoUpdateNotifier() {
   }
 }
 
-document.addEventListener("DOMContentLoaded", () => {
+document.addEventListener("DOMContentLoaded", async () => {
   setupPwaAutoUpdateNotifier();
 
   if (isIpadHelperMode()) {
@@ -3526,6 +3586,21 @@ document.addEventListener("DOMContentLoaded", () => {
   window.addEventListener("hashchange", () => {
     if (isIpadHelperMode()) initIpadHelperMode();
   });
+
+  // Boot primary state from IndexedDB (seamlessly migrates & frees legacy localStorage on first run!)
+  state = ensureLabSettings(await initPrimaryStorage());
+  const tabSel = loadTabActiveSelection();
+  if (tabSel?.athleteId && (state.athletes || []).some((a) => a.id === tabSel.athleteId)) {
+    state.activeAthleteId = tabSel.athleteId;
+    const ath = state.athletes.find((a) => a.id === tabSel.athleteId);
+    if (tabSel.testId && ath?.tests?.some((t) => t.id === tabSel.testId)) {
+      state.activeTestId = tabSel.testId;
+    } else if (ath?.tests?.length) {
+      state.activeTestId = ath.tests[0].id;
+    }
+  } else {
+    saveTabActiveSelection(state.activeAthleteId, state.activeTestId);
+  }
 
   installGlobalFocusGuard();
   installBrowserBackNavigation();

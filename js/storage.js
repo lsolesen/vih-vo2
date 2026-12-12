@@ -117,9 +117,9 @@ export function ensureLabSettings(state) {
         t.isMaxTest = true;
         ensureMaxPhaseOnTest(t);
       }
-      if (t.srmRaw) t.srmRaw = compactSrmRawForStorage(t.srmRaw, 1500);
-      if (t.srmPeakRaw) t.srmPeakRaw = compactSrmRawForStorage(t.srmPeakRaw, 1500);
-      if (t.maxPhase?.srmRaw) t.maxPhase.srmRaw = compactSrmRawForStorage(t.maxPhase.srmRaw, 1500);
+      if (t.srmRaw) t.srmRaw = compactSrmRawForStorage(t.srmRaw, 7200);
+      if (t.srmPeakRaw) t.srmPeakRaw = compactSrmRawForStorage(t.srmPeakRaw, 7200);
+      if (t.maxPhase?.srmRaw) t.maxPhase.srmRaw = compactSrmRawForStorage(t.maxPhase.srmRaw, 7200);
     }
     if (!ath.profile) ath.profile = { name: "Udøver", sex: "Mand", dob: "", email: "", consentAccepted: false, consentAcceptedAt: null, category: "", groupTag: "" };
     const cleanSex = normalizeSexValue(ath.profile.sex);
@@ -666,88 +666,320 @@ const LEGACY_KEYS = [
   "vo2_lab_v1_state"
 ];
 
-export function loadState() {
+const LS_LIGHT_META_KEY = "vo2_lab_ls_meta_v1";
+const IDB_NAME = "vo2_lab_idb";
+const IDB_VERSION = 1;
+const STORE_ATHLETES = "athletes";
+const STORE_META = "meta";
+const META_RECORD_KEY = "app_meta";
+
+const TAB_INSTANCE_ID = `tab_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+const idbBroadcast = typeof BroadcastChannel !== "undefined"
+  ? new BroadcastChannel("vo2_lab_idb_sync_v1")
+  : null;
+
+let idbPromise = null;
+let idbAvailable = typeof indexedDB !== "undefined";
+let writeQueueChain = Promise.resolve();
+let crossTabListeners = [];
+
+export function onCrossTabStorageUpdate(fn) {
+  if (typeof fn === "function") crossTabListeners.push(fn);
+}
+
+if (idbBroadcast) {
+  idbBroadcast.addEventListener("message", async (ev) => {
+    const msg = ev?.data;
+    if (!msg || msg.senderId === TAB_INSTANCE_ID || msg.type !== "IDB_UPDATED") return;
+    try {
+      const snap = await readFullStateFromIdb();
+      if (snap && Array.isArray(snap.athletes)) {
+        for (const fn of crossTabListeners) {
+          try { fn(snap, msg); } catch {}
+        }
+      }
+    } catch {}
+  });
+}
+
+function openVo2Idb() {
+  if (!idbAvailable) return Promise.resolve(null);
+  if (idbPromise) return idbPromise;
+
+  idbPromise = new Promise((resolve) => {
+    try {
+      const req = indexedDB.open(IDB_NAME, IDB_VERSION);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(STORE_ATHLETES)) {
+          db.createObjectStore(STORE_ATHLETES, { keyPath: "id" });
+        }
+        if (!db.objectStoreNames.contains(STORE_META)) {
+          db.createObjectStore(STORE_META, { keyPath: "key" });
+        }
+      };
+      req.onsuccess = () => {
+        const db = req.result;
+        db.onversionchange = () => {
+          db.close();
+          idbPromise = null;
+        };
+        resolve(db);
+      };
+      req.onerror = () => {
+        console.warn("IndexedDB kunne ikke åbnes — falder tilbage til localStorage:", req.error);
+        idbAvailable = false;
+        idbPromise = null;
+        resolve(null);
+      };
+      req.onblocked = () => {
+        console.warn("IndexedDB er midlertidigt blokeret af en anden fane.");
+      };
+    } catch (err) {
+      console.warn("IndexedDB ikke tilgængelig:", err);
+      idbAvailable = false;
+      idbPromise = null;
+      resolve(null);
+    }
+  });
+
+  return idbPromise;
+}
+
+async function readFullStateFromIdb() {
+  const db = await openVo2Idb();
+  if (!db) return null;
+
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction([STORE_ATHLETES, STORE_META], "readonly");
+      const athReq = tx.objectStore(STORE_ATHLETES).getAll();
+      const metaReq = tx.objectStore(STORE_META).get(META_RECORD_KEY);
+
+      tx.oncomplete = () => {
+        const athletes = Array.isArray(athReq.result) ? athReq.result : [];
+        const meta = metaReq.result || null;
+        if (!meta && athletes.length === 0) {
+          resolve(null);
+          return;
+        }
+        let orderedAthletes = athletes;
+        if (Array.isArray(meta?.athleteOrder) && meta.athleteOrder.length > 0) {
+          const orderMap = new Map(meta.athleteOrder.map((id, idx) => [String(id), idx]));
+          orderedAthletes = [...athletes].sort((a, b) => {
+            const ia = orderMap.has(String(a.id)) ? orderMap.get(String(a.id)) : 999999;
+            const ib = orderMap.has(String(b.id)) ? orderMap.get(String(b.id)) : 999999;
+            return ia - ib;
+          });
+        }
+        resolve(
+          ensureLabSettings({
+            activeAthleteId: meta?.activeAthleteId || orderedAthletes[0]?.id || "",
+            activeTestId: meta?.activeTestId || orderedAthletes[0]?.tests?.[0]?.id || "",
+            labSettings: meta?.labSettings || undefined,
+            trash: meta?.trash || { athletes: [], tests: [] },
+            deletedIds: meta?.deletedIds || { athletes: [], tests: [] },
+            athletes: orderedAthletes
+          })
+        );
+      };
+      tx.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+function readLegacyLocalStorageState() {
   try {
-    let raw = localStorage.getItem(STORAGE_KEY);
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && Array.isArray(parsed.athletes) && parsed.athletes.length > 0) {
+        return ensureLabSettings(parsed);
+      }
+    }
 
-    // If permanent key isn't populated yet, recover user's existing data from previous versions!
-    if (!raw) {
-      let mergedAthletes = [];
-      let bestMeta = null;
+    let mergedAthletes = [];
+    let bestMeta = null;
 
-      for (const oldKey of LEGACY_KEYS) {
-        const oldRaw = localStorage.getItem(oldKey);
-        if (!oldRaw) continue;
-        try {
-          const parsedOld = JSON.parse(oldRaw);
-          if (parsedOld && Array.isArray(parsedOld.athletes) && parsedOld.athletes.length > 0) {
-            if (!bestMeta) bestMeta = parsedOld;
-            for (const ath of parsedOld.athletes) {
-              const athName = (ath.profile?.name || ath.name || "").trim();
-              const existing = mergedAthletes.find(
-                (a) => a.id === ath.id || (athName && (a.profile?.name || "").toLowerCase() === athName.toLowerCase())
-              );
-              const normProfile = ath.profile || {
-                name: ath.name || "Udøver",
-                dob: ath.tests?.[0]?.athlete?.dob || "",
-                sex: ath.tests?.[0]?.athlete?.sex || "Mand"
-              };
-
-              if (!existing) {
-                mergedAthletes.push({ ...ath, profile: normProfile, tests: [...(ath.tests || [])] });
-              } else {
-                // Merge tests that aren't already present, preferring tests that HAVE innocor.series!
-                for (const oldTest of ath.tests || []) {
-                  const matchIdx = existing.tests.findIndex((t) => t.id === oldTest.id || (t.label === oldTest.label && t.date === oldTest.date));
-                  if (matchIdx === -1) {
-                    existing.tests.push(oldTest);
-                  } else if (!existing.tests[matchIdx].innocor?.series?.length && oldTest.innocor?.series?.length) {
-                    existing.tests[matchIdx] = oldTest;
-                  }
+    for (const oldKey of LEGACY_KEYS) {
+      const oldRaw = localStorage.getItem(oldKey);
+      if (!oldRaw) continue;
+      try {
+        const parsedOld = JSON.parse(oldRaw);
+        if (parsedOld && Array.isArray(parsedOld.athletes) && parsedOld.athletes.length > 0) {
+          if (!bestMeta) bestMeta = parsedOld;
+          for (const ath of parsedOld.athletes) {
+            const athName = (ath.profile?.name || ath.name || "").trim();
+            const existing = mergedAthletes.find(
+              (a) => a.id === ath.id || (athName && (a.profile?.name || "").toLowerCase() === athName.toLowerCase())
+            );
+            const normProfile = ath.profile || {
+              name: ath.name || "Udøver",
+              dob: ath.tests?.[0]?.athlete?.dob || "",
+              sex: ath.tests?.[0]?.athlete?.sex || "Mand"
+            };
+            if (!existing) {
+              mergedAthletes.push({ ...ath, profile: normProfile, tests: [...(ath.tests || [])] });
+            } else {
+              for (const oldTest of ath.tests || []) {
+                const matchIdx = existing.tests.findIndex(
+                  (t) => t.id === oldTest.id || (t.label === oldTest.label && t.date === oldTest.date)
+                );
+                if (matchIdx === -1) {
+                  existing.tests.push(oldTest);
+                } else if (!existing.tests[matchIdx].innocor?.series?.length && oldTest.innocor?.series?.length) {
+                  existing.tests[matchIdx] = oldTest;
                 }
               }
             }
           }
-        } catch {
-          // ignore malformed legacy entry
         }
-      }
-
-      if (mergedAthletes.length > 0) {
-        // Also ensure seed Emil Bak is added ONLY if user doesn't already have Emil
-        const seed = getSeedState();
-        for (const seedAth of seed.athletes) {
-          const exists = mergedAthletes.some(
-            (a) => a.id === seedAth.id || (a.profile?.name || "").toLowerCase().includes("emil")
-          );
-          if (!exists && seedAth.id === "ath_emil") {
-            mergedAthletes.push(seedAth);
-          }
-        }
-
-        const activeAth = mergedAthletes.find((a) => a.id === bestMeta?.activeAthleteId) || mergedAthletes[0];
-        const activeT = activeAth.tests?.find((t) => t.id === bestMeta?.activeTestId) || activeAth.tests?.[0];
-        const migrated = {
-          activeAthleteId: activeAth.id,
-          activeTestId: activeT?.id || "",
-          athletes: mergedAthletes
-        };
-        ensureLabSettings(migrated);
-        saveState(migrated);
-        return migrated;
-      }
-
-      const s = ensureLabSettings(getSeedState());
-      saveState(s);
-      return s;
+      } catch {}
     }
 
-    const p = JSON.parse(raw);
-    if (!p || !Array.isArray(p.athletes) || !p.athletes.length) return ensureLabSettings(getSeedState());
-    return ensureLabSettings(p);
-  } catch {
-    return getSeedState();
+    if (mergedAthletes.length > 0) {
+      const activeAth = mergedAthletes.find((a) => a.id === bestMeta?.activeAthleteId) || mergedAthletes[0];
+      const activeT = activeAth.tests?.find((t) => t.id === bestMeta?.activeTestId) || activeAth.tests?.[0];
+      return ensureLabSettings({
+        activeAthleteId: activeAth.id,
+        activeTestId: activeT?.id || "",
+        athletes: mergedAthletes
+      });
+    }
+  } catch {}
+  return null;
+}
+
+function mergeMigratedStates(idbState, lsState) {
+  if (!idbState && !lsState) return ensureLabSettings(getSeedState());
+  if (!idbState) return ensureLabSettings(lsState);
+  if (!lsState) return ensureLabSettings(idbState);
+
+  const deletedAthSet = new Set([
+    ...(idbState.deletedIds?.athletes || []).map(String),
+    ...(lsState.deletedIds?.athletes || []).map(String)
+  ]);
+  const deletedTestSet = new Set([
+    ...(idbState.deletedIds?.tests || []).map(String),
+    ...(lsState.deletedIds?.tests || []).map(String)
+  ]);
+
+  const byId = new Map();
+  for (const a of idbState.athletes || []) {
+    if (a?.id && !deletedAthSet.has(String(a.id))) byId.set(String(a.id), a);
   }
+
+  for (const la of lsState.athletes || []) {
+    if (!la?.id || deletedAthSet.has(String(la.id))) continue;
+    const key = String(la.id);
+    const ex = byId.get(key);
+    if (!ex) {
+      byId.set(key, la);
+    } else {
+      const testMap = new Map((ex.tests || []).map((t) => [String(t.id), t]));
+      for (const lt of la.tests || []) {
+        if (!lt?.id || deletedTestSet.has(String(lt.id))) continue;
+        const curT = testMap.get(String(lt.id));
+        if (!curT) {
+          testMap.set(String(lt.id), lt);
+        } else {
+          const curLen = curT.innocor?.series?.length || 0;
+          const legLen = lt.innocor?.series?.length || 0;
+          const winner = (Number(lt.updatedAt) || 0) > (Number(curT.updatedAt) || 0) ? { ...curT, ...lt } : { ...lt, ...curT };
+          if (legLen > curLen) winner.innocor = lt.innocor;
+          testMap.set(String(lt.id), winner);
+        }
+      }
+      const exTime = Number(ex.updatedAt) || 0;
+      const laTime = Number(la.updatedAt) || 0;
+      byId.set(key, {
+        ...(laTime > exTime ? { ...ex, ...la } : { ...la, ...ex }),
+        tests: Array.from(testMap.values()),
+        updatedAt: Math.max(exTime, laTime)
+      });
+    }
+  }
+
+  const mergedTrashAthMap = new Map();
+  for (const tr of [...(idbState.trash?.athletes || []), ...(lsState.trash?.athletes || [])]) {
+    if (tr?.trashId && !mergedTrashAthMap.has(tr.trashId)) mergedTrashAthMap.set(tr.trashId, tr);
+  }
+  const mergedTrashTestMap = new Map();
+  for (const tr of [...(idbState.trash?.tests || []), ...(lsState.trash?.tests || [])]) {
+    if (tr?.trashId && !mergedTrashTestMap.has(tr.trashId)) mergedTrashTestMap.set(tr.trashId, tr);
+  }
+
+  return ensureLabSettings({
+    ...lsState,
+    ...idbState,
+    labSettings: { ...(lsState.labSettings || {}), ...(idbState.labSettings || {}) },
+    trash: {
+      athletes: Array.from(mergedTrashAthMap.values()),
+      tests: Array.from(mergedTrashTestMap.values())
+    },
+    deletedIds: {
+      athletes: Array.from(deletedAthSet),
+      tests: Array.from(deletedTestSet)
+    },
+    athletes: Array.from(byId.values())
+  });
+}
+
+// Synchronous boot fallback while ES modules evaluate before async initPrimaryStorage resolves
+export function loadState() {
+  const legacy = readLegacyLocalStorageState();
+  if (legacy) return legacy;
+  try {
+    const rawMeta = localStorage.getItem(LS_LIGHT_META_KEY);
+    if (rawMeta) {
+      const meta = JSON.parse(rawMeta);
+      const seed = ensureLabSettings(getSeedState());
+      if (meta?.labSettings) seed.labSettings = { ...seed.labSettings, ...meta.labSettings };
+      return seed;
+    }
+  } catch {}
+  return ensureLabSettings(getSeedState());
+}
+
+// Primary async IndexedDB initializer + automatic one-time migration from localStorage
+export async function initPrimaryStorage() {
+  try {
+    if (navigator.storage?.persist) {
+      navigator.storage.persist().catch(() => {});
+    }
+  } catch {}
+
+  const db = await openVo2Idb();
+  const legacyLsState = readLegacyLocalStorageState();
+
+  if (!db) {
+    return legacyLsState || ensureLabSettings(getSeedState());
+  }
+
+  const idbState = await readFullStateFromIdb();
+
+  if (legacyLsState) {
+    const merged = mergeMigratedStates(idbState, legacyLsState);
+    const ok = await writeStateToIdb(merged, { fullSync: true, broadcast: false });
+    if (ok) {
+      // Free the 5 MB localStorage quota once safely committed to IndexedDB!
+      try {
+        localStorage.removeItem(STORAGE_KEY);
+        for (const k of LEGACY_KEYS) localStorage.removeItem(k);
+      } catch {}
+    }
+    return merged;
+  }
+
+  if (idbState && Array.isArray(idbState.athletes) && idbState.athletes.length > 0) {
+    return idbState;
+  }
+
+  const freshSeed = ensureLabSettings(getSeedState());
+  await writeStateToIdb(freshSeed, { fullSync: true, broadcast: false });
+  return freshSeed;
 }
 
 function getWattFromEncodedRow(entry) {
@@ -761,24 +993,25 @@ function getWattFromEncodedRow(entry) {
   return 0;
 }
 
-function compactSrmRawForStorage(srmRaw, maxRows = 1500) {
+function compactSrmRawForStorage(srmRaw, maxRows = 7200) {
   if (!srmRaw || typeof srmRaw !== "object") return null;
   const rowsEncoded = Array.isArray(srmRaw.rowsEncoded)
     ? srmRaw.rowsEncoded
     : (Array.isArray(srmRaw.tuples)
-        ? srmRaw.tuples.map((t) => Array.isArray(t) ? `${+(Number(t[0]) || 0).toFixed(2)}|${Math.round(Number(t[1]) || 0)}|${Math.round(Number(t[2]) || 0)}|${Math.round(Number(t[3]) || 0)}|${+(Number(t[4]) || 0).toFixed(1)}` : String(t || ""))
+        ? srmRaw.tuples.map((t) =>
+            Array.isArray(t)
+              ? `${+(Number(t[0]) || 0).toFixed(2)}|${Math.round(Number(t[1]) || 0)}|${Math.round(Number(t[2]) || 0)}|${Math.round(Number(t[3]) || 0)}|${+(Number(t[4]) || 0).toFixed(1)}`
+              : String(t || "")
+          )
         : null);
   if (!rowsEncoded) return null;
 
   const base = { ...srmRaw };
   delete base.tuples;
 
-  if (maxRows <= 0) {
-    return { ...base, rowsEncoded: [] };
-  }
-  if (rowsEncoded.length <= maxRows) {
-    return { ...base, rowsEncoded };
-  }
+  if (maxRows <= 0) return { ...base, rowsEncoded: [] };
+  if (rowsEncoded.length <= maxRows) return { ...base, rowsEncoded };
+
   const stride = Math.ceil(rowsEncoded.length / maxRows);
   const slim = [];
   for (let i = 0; i < rowsEncoded.length; i += stride) {
@@ -797,21 +1030,15 @@ function compactSrmRawForStorage(srmRaw, maxRows = 1500) {
   return { ...base, rowsEncoded: slim };
 }
 
-function compactInnocorForLocal(inn, maxRows = 1200) {
+function normalizeInnocorForIdb(inn, maxRows = 25000) {
   if (!inn) return null;
-  if (maxRows <= 0) {
-    return {
-      fileName: inn.fileName || "",
-      seriesLength: inn.seriesLength || (Array.isArray(inn.series) ? inn.series.length : 0),
-      hasHrColumn: Boolean(inn.hasHrColumn),
-      meta: inn.meta || {},
-      series: []
-    };
-  }
   const rN = (v, d = 3) => (typeof v === "number" && Number.isFinite(v) ? +v.toFixed(d) : null);
   const rawSeries = Array.isArray(inn.series) ? inn.series.slice(0, maxRows) : [];
   return {
     fileName: inn.fileName || "",
+    importedAt: inn.importedAt || "",
+    isLegacyBbbFormat: Boolean(inn.isLegacyBbbFormat),
+    hadConcatenatedClockReset: Boolean(inn.hadConcatenatedClockReset),
     seriesLength: inn.seriesLength || rawSeries.length,
     hasHrColumn: Boolean(inn.hasHrColumn),
     meta: inn.meta || {},
@@ -824,126 +1051,187 @@ function compactInnocorForLocal(inn, maxRows = 1200) {
         vo2Lmin: rN(pt.vo2Lmin, 3),
         vco2Lmin: rN(pt.vco2Lmin, 3),
         veLmin: rN(pt.veLmin, 1),
-        rq: rN(pt.rq, 2),
+        rq: rN(pt.rq, 3),
         hr: typeof pt.hr === "number" && Number.isFinite(pt.hr) ? Math.round(pt.hr) : null,
         rf: rN(pt.rf, 1)
       };
+      if (typeof pt.vt === "number" && Number.isFinite(pt.vt)) row.vt = rN(pt.vt, 3);
       if (typeof pt.veVo2 === "number" && Number.isFinite(pt.veVo2)) row.veVo2 = rN(pt.veVo2, 1);
       if (typeof pt.veVco2 === "number" && Number.isFinite(pt.veVco2)) row.veVco2 = rN(pt.veVco2, 1);
+      if (typeof pt.eeMin === "number" && Number.isFinite(pt.eeMin)) row.eeMin = rN(pt.eeMin, 2);
+      if (typeof pt.fatPct === "number" && Number.isFinite(pt.fatPct)) row.fatPct = rN(pt.fatPct, 1);
+      if (typeof pt.choPct === "number" && Number.isFinite(pt.choPct)) row.choPct = rN(pt.choPct, 1);
       if (pt.load !== null && pt.load !== undefined && pt.load !== "") row.load = pt.load;
       return row;
     })
   };
 }
 
-function buildCompactLocalState(state, maxRows = 1200, trashMaxRows = 120) {
+function prepareAthleteForIdb(ath) {
   return {
-    ...state,
-    athletes: (state.athletes || []).map((a) => ({
-      ...a,
-      tests: (a.tests || []).map((t) => ({
-        ...t,
-        innocor: compactInnocorForLocal(t.innocor, maxRows),
-        srmRaw: compactSrmRawForStorage(t.srmRaw, maxRows),
-        srmPeakRaw: compactSrmRawForStorage(t.srmPeakRaw, maxRows),
-        maxPhase: t.maxPhase
-          ? {
-              ...t.maxPhase,
-              innocor: compactInnocorForLocal(t.maxPhase.innocor, maxRows),
-              srmRaw: compactSrmRawForStorage(t.maxPhase.srmRaw, maxRows)
-            }
-          : null
-      }))
-    })),
-    trash: state.trash
-      ? {
-          athletes: (state.trash.athletes || []).slice(0, 25).map((tr) => ({
-            ...tr,
-            athlete: tr.athlete
-              ? {
-                  ...tr.athlete,
-                  tests: (tr.athlete.tests || []).map((t) => ({
-                    ...t,
-                    innocor: compactInnocorForLocal(t.innocor, trashMaxRows),
-                    srmRaw: compactSrmRawForStorage(t.srmRaw, trashMaxRows),
-                    srmPeakRaw: compactSrmRawForStorage(t.srmPeakRaw, trashMaxRows),
-                    maxPhase: t.maxPhase ? { ...t.maxPhase, innocor: compactInnocorForLocal(t.maxPhase.innocor, trashMaxRows), srmRaw: compactSrmRawForStorage(t.maxPhase.srmRaw, trashMaxRows) } : null
-                  }))
-                }
-              : null
-          })),
-          tests: (state.trash.tests || []).slice(0, 40).map((tr) => ({
-            ...tr,
-            test: tr.test
-              ? {
-                  ...tr.test,
-                  innocor: compactInnocorForLocal(tr.test.innocor, trashMaxRows),
-                  srmRaw: compactSrmRawForStorage(tr.test.srmRaw, trashMaxRows),
-                  srmPeakRaw: compactSrmRawForStorage(tr.test.srmPeakRaw, trashMaxRows),
-                  maxPhase: tr.test.maxPhase ? { ...tr.test.maxPhase, innocor: compactInnocorForLocal(tr.test.maxPhase.innocor, trashMaxRows), srmRaw: compactSrmRawForStorage(tr.test.maxPhase.srmRaw, trashMaxRows) } : null
-                }
-              : null
-          }))
-        }
-      : { athletes: [], tests: [] }
+    ...ath,
+    tests: (ath.tests || []).map((t) => ({
+      ...t,
+      innocor: normalizeInnocorForIdb(t.innocor, 25000),
+      srmRaw: compactSrmRawForStorage(t.srmRaw, 7200),
+      srmPeakRaw: compactSrmRawForStorage(t.srmPeakRaw, 7200),
+      maxPhase: t.maxPhase
+        ? {
+            ...t.maxPhase,
+            innocor: normalizeInnocorForIdb(t.maxPhase.innocor, 25000),
+            srmRaw: compactSrmRawForStorage(t.maxPhase.srmRaw, 7200)
+          }
+        : null
+    }))
   };
 }
 
-function mergeNewerOtherTabAthletes(memState) {
+function saveLightweightMetaToLocalStorage(state) {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return memState;
-    const disk = JSON.parse(raw);
-    if (!disk || !Array.isArray(disk.athletes)) return memState;
-    const delAthSet = new Set((memState.deletedIds?.athletes || []).map(String));
-    const memMap = new Map((memState.athletes || []).map((a) => [String(a.id), a]));
-
-    const mergedAthletes = (memState.athletes || []).map((ma) => {
-      const da = disk.athletes.find((x) => String(x?.id) === String(ma?.id));
-      if (!da) return ma;
-      // If another tab on this PC updated a DIFFERENT athlete more recently, preserve that tab's newer athlete state!
-      if ((Number(da.updatedAt) || 0) > (Number(ma.updatedAt) || 0)) {
-        return da;
-      }
-      return ma;
-    });
-
-    // Also include any brand-new athlete created in another tab on this PC
-    for (const da of disk.athletes) {
-      const did = String(da?.id || "");
-      if (did && !memMap.has(did) && !delAthSet.has(did)) {
-        mergedAthletes.push(da);
-      }
-    }
-
-    if (mergedAthletes.length !== (memState.athletes || []).length) {
-      memState.athletes = mergedAthletes;
-    } else {
-      mergedAthletes.forEach((a, i) => { memState.athletes[i] = a; });
-    }
+    const lightBranding = { ...(state.labSettings?.branding || {}) };
+    delete lightBranding.customLogoDataUrl;
+    localStorage.setItem(
+      LS_LIGHT_META_KEY,
+      JSON.stringify({
+        migratedToIdb: true,
+        updatedAt: Date.now(),
+        activeAthleteId: state.activeAthleteId || "",
+        activeTestId: state.activeTestId || "",
+        labSettings: { ...(state.labSettings || {}), branding: lightBranding }
+      })
+    );
   } catch {}
-  return memState;
 }
 
-export function saveState(state) {
-  mergeNewerOtherTabAthletes(state);
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(buildCompactLocalState(state, 1200, 120)));
-    return true;
-  } catch (err1) {
-    console.warn("localStorage tæt på 5MB grænse — komprimerer rå tidsserier så laktat & trindata altid gemmes:", err1);
+async function writeStateToIdb(stateSnapshot, { athleteIds = null, fullSync = true, broadcast = true } = {}) {
+  const db = await openVo2Idb();
+  if (!db) {
+    // Emergency fallback ONLY if IndexedDB is completely blocked by browser policy
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(stateSnapshot));
+      return true;
+    } catch (err) {
+      console.error("Fallback localStorage fejl:", err);
+      return false;
+    }
   }
+
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction([STORE_ATHLETES, STORE_META], "readwrite");
+      const athStore = tx.objectStore(STORE_ATHLETES);
+      const metaStore = tx.objectStore(STORE_META);
+
+      const allAthletes = stateSnapshot.athletes || [];
+      const activeIdsSet = new Set(allAthletes.map((a) => String(a.id)));
+
+      if (fullSync || !Array.isArray(athleteIds)) {
+        const keysReq = athStore.getAllKeys();
+        keysReq.onsuccess = () => {
+          for (const existingKey of keysReq.result || []) {
+            if (!activeIdsSet.has(String(existingKey))) {
+              athStore.delete(existingKey);
+            }
+          }
+        };
+        for (const ath of allAthletes) {
+          if (ath?.id) athStore.put(prepareAthleteForIdb(ath));
+        }
+      } else {
+        for (const targetId of athleteIds) {
+          const found = allAthletes.find((a) => String(a.id) === String(targetId));
+          if (found?.id) {
+            athStore.put(prepareAthleteForIdb(found));
+          } else if (targetId) {
+            athStore.delete(String(targetId));
+          }
+        }
+      }
+
+      metaStore.put({
+        key: META_RECORD_KEY,
+        updatedAt: Date.now(),
+        activeAthleteId: stateSnapshot.activeAthleteId || "",
+        activeTestId: stateSnapshot.activeTestId || "",
+        athleteOrder: allAthletes.map((a) => String(a.id)),
+        labSettings: stateSnapshot.labSettings || DEFAULT_LAB_SETTINGS,
+        trash: stateSnapshot.trash || { athletes: [], tests: [] },
+        deletedIds: stateSnapshot.deletedIds || { athletes: [], tests: [] }
+      });
+
+      tx.oncomplete = () => {
+        saveLightweightMetaToLocalStorage(stateSnapshot);
+        if (broadcast && idbBroadcast) {
+          try {
+            idbBroadcast.postMessage({
+              type: "IDB_UPDATED",
+              senderId: TAB_INSTANCE_ID,
+              athleteIds: Array.isArray(athleteIds) ? athleteIds : null,
+              updatedAt: Date.now()
+            });
+          } catch {}
+        }
+        resolve(true);
+      };
+      tx.onerror = () => {
+        console.error("IndexedDB skrivefejl:", tx.error);
+        resolve(false);
+      };
+    } catch (err) {
+      console.error("IndexedDB transaktionsfejl:", err);
+      resolve(false);
+    }
+  });
+}
+
+export function saveState(state, options = {}) {
+  const opts = options && typeof options === "object" ? options : {};
+  const targetedIds = Array.isArray(opts.athleteIds) ? [...opts.athleteIds] : null;
+  const isFull = opts.fullSync !== undefined ? Boolean(opts.fullSync) : !targetedIds;
+
+  let cloned;
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(buildCompactLocalState(state, 450, 0)));
-    return true;
+    cloned = typeof structuredClone === "function" ? structuredClone(state) : JSON.parse(JSON.stringify(state));
+  } catch {
+    cloned = JSON.parse(JSON.stringify(state));
+  }
+
+  writeQueueChain = writeQueueChain
+    .then(() => writeStateToIdb(cloned, { athleteIds: targetedIds, fullSync: isFull, broadcast: opts.broadcast !== false }))
+    .catch((err) => {
+      console.error("IndexedDB kø-fejl:", err);
+      return false;
+    });
+
+  return true;
+}
+
+export async function flushPrimaryStorageNow() {
+  try {
+    await writeQueueChain;
   } catch {}
+}
+
+export async function getStorageStats() {
+  let usageBytes = null;
+  let quotaBytes = null;
+  let persisted = false;
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(buildCompactLocalState(state, 0, 0)));
-    return true;
-  } catch (errFinal) {
-    console.error("Kritisk localStorage fejl:", errFinal);
-    return false;
-  }
+    if (navigator.storage?.estimate) {
+      const est = await navigator.storage.estimate();
+      usageBytes = est.usage ?? null;
+      quotaBytes = est.quota ?? null;
+    }
+    if (navigator.storage?.persisted) {
+      persisted = await navigator.storage.persisted();
+    }
+  } catch {}
+  return {
+    engine: idbAvailable ? "IndexedDB" : "localStorage (fallback)",
+    usageBytes,
+    quotaBytes,
+    persisted
+  };
 }
 
 export function resetStorageToSeed() {
@@ -952,16 +1240,25 @@ export function resetStorageToSeed() {
     trash: { athletes: [], tests: [] },
     deletedIds: { athletes: [], tests: [] }
   });
-  saveState(s);
+  saveState(s, { fullSync: true });
   return s;
 }
 
 export function clearStorageCompletely() {
-  localStorage.removeItem(STORAGE_KEY);
-  for (const k of LEGACY_KEYS) localStorage.removeItem(k);
+  try {
+    localStorage.removeItem(STORAGE_KEY);
+    localStorage.removeItem(LS_LIGHT_META_KEY);
+    for (const k of LEGACY_KEYS) localStorage.removeItem(k);
+  } catch {}
   const id = `ath_${Date.now()}`;
   const t = createTestOption("running", "run_submax_to_max", 1, {});
-  const empty = { activeAthleteId: id, activeTestId: t.id, athletes: [{ id, profile: { name: "Ny udøver", dob: "", sex: "Mand" }, tests: [t] }] };
-  saveState(empty);
+  const empty = ensureLabSettings({
+    activeAthleteId: id,
+    activeTestId: t.id,
+    trash: { athletes: [], tests: [] },
+    deletedIds: { athletes: [], tests: [] },
+    athletes: [{ id, profile: { name: "Ny udøver", dob: "", sex: "Mand" }, tests: [t] }]
+  });
+  saveState(empty, { fullSync: true });
   return empty;
 }
