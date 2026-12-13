@@ -3,6 +3,10 @@ import { parseAthleteTags, isArchivedAthlete } from "../storage.js?v=143";
 
 // js/views/users-view.js — Sticky Unified Filter Deck (matching Tværanalyse & Tests) + Streamlined Users & Archive page
 let openTestsMenuUid = null;
+let selectedUserIds = new Set();
+const USERS_PAGE_CHUNK = 100;
+let usersVisibleLimit = USERS_PAGE_CHUNK;
+let lastUsersFilterSig = "";
 
 export function renderUsersPage({
   state,
@@ -20,10 +24,12 @@ export function renderUsersPage({
   onInlineProfileUpdate,
   onToggleArchiveAthlete,
   onJumpToAthleteTest,
+  onOpenMoveTestModal,
   onSelectUser,
   onOpenCreateModal,
   onOpenEditModal,
   onDeleteUser,
+  onBulkDeleteUsers,
   onCloseUsersPage
 }) {
   installGlobalFocusGuard();
@@ -69,7 +75,24 @@ export function renderUsersPage({
     return true;
   });
 
-  // Update Topbar title & count pill (right next to VO2 + "+ Ny udøver" button!)
+  const filterSig = `${viewArchive ? 1 : 0}|${q}|${sexFilter}|${categoryFilter}|${effectiveGroupFilter}`;
+  if (filterSig !== lastUsersFilterSig) {
+    lastUsersFilterSig = filterSig;
+    usersVisibleLimit = USERS_PAGE_CHUNK;
+  }
+  const renderedRows = filtered.slice(0, usersVisibleLimit);
+  const remainingCount = Math.max(0, filtered.length - renderedRows.length);
+
+  // Keep selection strictly scoped to currently visible (filtered) users so hidden users can never be accidentally trashed
+  const visibleIdSet = new Set(filtered.map((a) => a.id));
+  for (const id of Array.from(selectedUserIds)) {
+    if (!visibleIdSet.has(id)) selectedUserIds.delete(id);
+  }
+  const selectedCount = selectedUserIds.size;
+  const allVisibleSelected = filtered.length > 0 && selectedCount === filtered.length;
+  const someVisibleSelected = selectedCount > 0 && selectedCount < filtered.length;
+
+    // Update Topbar title & count pill (right next to VO2 + "+ Ny udøver" button!)
   const topNameEl = document.querySelector("#topbarHubTitleBox .tht-name");
   if (topNameEl) {
     topNameEl.textContent = viewArchive ? "📦 Arkiv · Udøvere" : "👤 Udøvere";
@@ -82,8 +105,8 @@ export function renderUsersPage({
     topCountEl.classList.remove("hidden");
   }
 
-  const listHtml = filtered.length
-    ? filtered.map((ath) => {
+  const listHtml = renderedRows.length
+    ? renderedRows.map((ath) => {
         const isSel = ath.id === activeAthlete?.id;
         const p = ath.profile || {};
         const isArch = isArchivedAthlete(ath);
@@ -118,10 +141,13 @@ export function renderUsersPage({
                   const ic = t.isInvalidTest ? "🚫" : (t.modality === "cycling" ? "🚴" : "🏃");
                   const lbl = t.label || `Test #${t.testNumber || idx + 1}`;
                   return `
-                    <button type="button" class="user-tests-dd-item jump-test-btn" data-uid="${ath.id}" data-tid="${t.id}">
-                      <span class="utd-title" style="${t.isInvalidTest ? "opacity:0.55;text-decoration:line-through;" : ""}">${ic} ${esc(lbl)}</span>
-                      <span class="utd-date mono">${esc(t.date || "")}</span>
-                    </button>`;
+                    <div class="user-tests-dd-row">
+                      <button type="button" class="user-tests-dd-item jump-test-btn" data-uid="${ath.id}" data-tid="${t.id}">
+                        <span class="utd-title" style="${t.isInvalidTest ? "opacity:0.55;text-decoration:line-through;" : ""}">${ic} ${esc(lbl)}</span>
+                        <span class="utd-date mono">${esc(t.date || "")}</span>
+                      </button>
+                      <button type="button" class="user-tests-dd-move move-test-btn" data-uid="${ath.id}" data-tid="${t.id}" title="Flyt test til anden eller ny udøver" aria-label="Flyt test">↗</button>
+                    </div>`;
                 }).join("")}
                 <button type="button" class="user-tests-dd-item user-tests-dd-new jump-create-test-btn" data-uid="${ath.id}">
                   <span>+ Opret ny test</span>
@@ -129,10 +155,19 @@ export function renderUsersPage({
               </div>
             </div>`;
 
+        const isChecked = selectedUserIds.has(ath.id);
         return `
-          <div class="user-list-item user-list-item-slim ${isSel ? "active-user" : ""} ${isArch ? "is-archived-row" : ""}" data-row-uid="${ath.id}">
-            <!-- Left: Name + Category + Tag on ONE horizontal line -->
+          <div class="user-list-item user-list-item-slim ${isSel ? "active-user" : ""} ${isArch ? "is-archived-row" : ""} ${isChecked ? "is-selected-row" : ""}" data-row-uid="${ath.id}">
+            <!-- Left: Checkbox + Name + Category + Tag on ONE horizontal line -->
             <div class="user-row-mainline">
+              <input
+                type="checkbox"
+                class="user-row-chk"
+                data-uid="${ath.id}"
+                ${isChecked ? "checked" : ""}
+                aria-label="Vælg ${esc(p.name || "udøver")}"
+                title="Vælg ${esc(p.name || "udøver")}"
+              />
               <button type="button" class="user-name-link pick-user-btn" data-uid="${ath.id}" title="Åbn ${esc(p.name || "udøver")}">
                 ${esc(p.name || "Udøver")}
               </button>
@@ -234,7 +269,33 @@ export function renderUsersPage({
 
     <div class="card">
       <div class="card-body">
+        ${filtered.length > 0 ? `
+        <div class="users-bulk-bar">
+          <div class="users-bulk-left">
+            <label class="users-bulk-select-all" title="Vælg eller fravælg alle synlige udøvere i det aktuelle filter">
+              <input type="checkbox" id="usersSelectAllVisibleChk" ${allVisibleSelected ? "checked" : ""} />
+              <span>Vælg alle synlige (${filtered.length})</span>
+            </label>
+            ${selectedCount > 0 ? `
+              <span class="badge badge-neutral" style="font-size:11.5px;">${selectedCount} valgt</span>
+              <button type="button" id="usersClearSelectionBtn" class="btn btn-ghost btn-xs">Ryd valg</button>
+            ` : ""}
+          </div>
+          <div class="users-bulk-right">
+            ${selectedCount > 0 ? `
+              <button type="button" id="usersBulkTrashBtn" class="btn btn-danger btn-xs" title="Flyt alle valgte udøvere og deres tests til papirkurven">
+                🗑️ Flyt valgte til papirkurv (${selectedCount})
+              </button>
+            ` : ""}
+          </div>
+        </div>` : ""}
         <div style="display:flex;flex-direction:column;gap:6px;">${listHtml}</div>
+        ${remainingCount > 0 ? `
+          <div style="display:flex;justify-content:center;align-items:center;gap:10px;padding:12px 0 4px;">
+            <span class="help-text">Viser ${renderedRows.length} af ${filtered.length} udøvere (alle ${filtered.length} kan stadig vælges samlet øverst)</span>
+            <button type="button" id="usersShowMoreBtn" class="btn btn-secondary btn-xs">Vis ${Math.min(USERS_PAGE_CHUNK, remainingCount)} flere</button>
+          </div>
+        ` : ""}
       </div>
     </div>
   `;
@@ -334,6 +395,15 @@ export function renderUsersPage({
       if (onJumpToAthleteTest) onJumpToAthleteTest(btn.dataset.uid, btn.dataset.tid);
     });
   });
+  container.querySelectorAll(".move-test-btn").forEach((btn) => {
+    btn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      openTestsMenuUid = null;
+      document.querySelectorAll(".user-tests-dd-menu").forEach((m) => m.classList.add("hidden"));
+      document.querySelectorAll(".toggle-tests-dd-btn").forEach((b) => b.classList.remove("is-open"));
+      if (onOpenMoveTestModal) onOpenMoveTestModal(btn.dataset.uid, btn.dataset.tid);
+    });
+  });
 
   container.querySelectorAll(".jump-create-test-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -346,12 +416,84 @@ export function renderUsersPage({
     if (typeof onToggleShowExamples === "function") onToggleShowExamples(Boolean(e.target.checked));
   });
   document.getElementById("openCreateUserModalBtn")?.addEventListener("click", onOpenCreateModal);
+  document.getElementById("usersShowMoreBtn")?.addEventListener("click", () => {
+    usersVisibleLimit += USERS_PAGE_CHUNK;
+    renderUsersPage({
+      state, activeAthlete, showExamples, viewArchive, searchQuery,
+      sexFilter, categoryFilter, groupFilter,
+      onToggleArchiveView, onSearchChange, onFilterBarChange, onToggleShowExamples,
+      onInlineProfileUpdate, onToggleArchiveAthlete, onJumpToAthleteTest, onOpenMoveTestModal,
+      onSelectUser, onOpenCreateModal, onOpenEditModal, onDeleteUser, onBulkDeleteUsers, onCloseUsersPage
+    });
+  });
   document.getElementById("closeUsersPageBtn")?.addEventListener("click", onCloseUsersPage);
 
   container.querySelectorAll(".pick-user-btn").forEach((b) => b.addEventListener("click", () => onSelectUser(b.dataset.uid)));
   container.querySelectorAll(".edit-user-btn").forEach((b) => b.addEventListener("click", () => onOpenEditModal(b.dataset.uid)));
+  const selectAllChk = document.getElementById("usersSelectAllVisibleChk");
+  if (selectAllChk) {
+    selectAllChk.indeterminate = someVisibleSelected;
+    selectAllChk.addEventListener("change", (e) => {
+      if (e.target.checked) {
+        filtered.forEach((a) => selectedUserIds.add(a.id));
+      } else {
+        selectedUserIds.clear();
+      }
+      renderUsersPage({
+        state, activeAthlete, showExamples, viewArchive, searchQuery,
+        sexFilter, categoryFilter, groupFilter,
+        onToggleArchiveView, onSearchChange, onFilterBarChange, onToggleShowExamples,
+        onInlineProfileUpdate, onToggleArchiveAthlete, onJumpToAthleteTest, onOpenMoveTestModal,
+        onSelectUser, onOpenCreateModal, onOpenEditModal, onDeleteUser, onBulkDeleteUsers, onCloseUsersPage
+      });
+    });
+  }
+
+  document.getElementById("usersClearSelectionBtn")?.addEventListener("click", () => {
+    selectedUserIds.clear();
+    renderUsersPage({
+      state, activeAthlete, showExamples, viewArchive, searchQuery,
+      sexFilter, categoryFilter, groupFilter,
+      onToggleArchiveView, onSearchChange, onFilterBarChange, onToggleShowExamples,
+      onInlineProfileUpdate, onToggleArchiveAthlete, onJumpToAthleteTest, onOpenMoveTestModal,
+      onSelectUser, onOpenCreateModal, onOpenEditModal, onDeleteUser, onBulkDeleteUsers, onCloseUsersPage
+    });
+  });
+
+  container.querySelectorAll(".user-row-chk").forEach((chk) => {
+    chk.addEventListener("change", (e) => {
+      const uid = chk.dataset.uid;
+      if (e.target.checked) selectedUserIds.add(uid);
+      else selectedUserIds.delete(uid);
+      renderUsersPage({
+        state, activeAthlete, showExamples, viewArchive, searchQuery,
+        sexFilter, categoryFilter, groupFilter,
+        onToggleArchiveView, onSearchChange, onFilterBarChange, onToggleShowExamples,
+        onInlineProfileUpdate, onToggleArchiveAthlete, onJumpToAthleteTest, onOpenMoveTestModal,
+        onSelectUser, onOpenCreateModal, onOpenEditModal, onDeleteUser, onBulkDeleteUsers, onCloseUsersPage
+      });
+    });
+  });
+
+  document.getElementById("usersBulkTrashBtn")?.addEventListener("click", () => {
+    const ids = Array.from(selectedUserIds);
+    if (!ids.length) return;
+    const label = ids.length === 1 ? "1 udøver" : `${ids.length} udøvere`;
+    if (confirm(`Flyt ${label} og alle tilhørende tests til papirkurven?`)) {
+      selectedUserIds.clear();
+      if (typeof onBulkDeleteUsers === "function") {
+        onBulkDeleteUsers(ids);
+      } else if (typeof onDeleteUser === "function") {
+        ids.forEach((id) => onDeleteUser(id));
+      }
+    }
+  });
+
   container.querySelectorAll(".del-user-btn").forEach((b) => b.addEventListener("click", () => {
-    if (confirm("Slet denne udøver og alle tilhørende tests?")) onDeleteUser(b.dataset.uid);
+    if (confirm("Slet denne udøver og alle tilhørende tests?")) {
+      selectedUserIds.delete(b.dataset.uid);
+      onDeleteUser(b.dataset.uid);
+    }
   }));
 
   restorePendingFocus(container);

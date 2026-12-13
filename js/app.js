@@ -808,7 +808,204 @@ function openUserFormModal(targetUserId = null) {
   setTimeout(() => nameInp.focus(), 40);
 }
 
+
+let moveTestCtx = { sourceUid: null, tid: null };
+
+function normalizeAthleteTestsAfterMove(ath) {
+  if (!ath || !Array.isArray(ath.tests)) return;
+  ath.tests.sort((a, b) => {
+    const da = String(a?.date || "");
+    const db = String(b?.date || "");
+    if (da && db && da !== db) return da.localeCompare(db);
+    return (Number(a?.testNumber) || 0) - (Number(b?.testNumber) || 0);
+  });
+  const validIds = new Set(ath.tests.map((t) => t.id));
+  let prevId = null;
+  ath.tests.forEach((t, idx) => {
+    t.testNumber = idx + 1;
+    if (t.compareWithTestId && !validIds.has(t.compareWithTestId)) {
+      t.compareWithTestId = prevId;
+    }
+    prevId = t.id;
+  });
+  ath.updatedAt = Date.now();
+}
+
+function populateMoveTestExistingSelect(sourceUid, query = "") {
+  const sel = document.getElementById("mtExistingSelect");
+  if (!sel) return;
+  const q = String(query || "").trim().toLowerCase();
+  const candidates = (state.athletes || [])
+    .filter((a) => a.id !== sourceUid)
+    .filter((a) => {
+      if (!q) return true;
+      const hay = `${a.profile?.name || ""} ${a.profile?.category || ""} ${a.profile?.groupTag || ""}`.toLowerCase();
+      return hay.includes(q);
+    })
+    .sort((a, b) => String(a.profile?.name || "").localeCompare(String(b.profile?.name || ""), "da"));
+  sel.innerHTML = candidates.length
+    ? candidates
+        .map((a) => {
+          const tags = parseAthleteTags(a.profile).join(", ");
+          const meta = [a.profile?.category, tags].filter(Boolean).join(" · ");
+          const label = meta ? `${a.profile?.name || "Udøver"} (${meta})` : (a.profile?.name || "Udøver");
+          return `<option value="${a.id}">${label.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")}</option>`;
+        })
+        .join("")
+    : `<option value="">Ingen matchende udøvere</option>`;
+}
+
+function openMoveTestModal(sourceUid, tid) {
+  const sourceAth = (state.athletes || []).find((a) => a.id === sourceUid);
+  const test = sourceAth?.tests?.find((t) => t.id === tid);
+  if (!sourceAth || !test) return;
+
+  moveTestCtx = { sourceUid, tid };
+  const modal = document.getElementById("moveTestModal");
+  if (!modal) return;
+
+  const summary = document.getElementById("moveTestSummary");
+  if (summary) {
+    const tLabel = test.label || `Test #${test.testNumber || 1}`;
+    summary.textContent = `Flytter "${tLabel}" (${test.date || "uden dato"}) fra ${sourceAth.profile?.name || "udøver"}.`;
+  }
+
+  const modeNew = document.getElementById("moveTestModeNew");
+  const modeEx = document.getElementById("moveTestModeExisting");
+  if (modeNew) modeNew.checked = true;
+  if (modeEx) modeEx.checked = false;
+  document.getElementById("moveTestNewWrap")?.classList.remove("hidden");
+  document.getElementById("moveTestExistingWrap")?.classList.add("hidden");
+
+  const nameIn = document.getElementById("mtNewNameInput");
+  const sexIn = document.getElementById("mtNewSexInput");
+  const dobIn = document.getElementById("mtNewDobInput");
+  const catIn = document.getElementById("mtNewCategorySelect");
+  const tagsIn = document.getElementById("mtNewTagsInput");
+  const searchIn = document.getElementById("mtExistingSearchInput");
+
+  if (nameIn) nameIn.value = `${sourceAth.profile?.name || "Udøver"} (ny)`;
+  if (sexIn) sexIn.value = sourceAth.profile?.sex === "Kvinde" ? "Kvinde" : "Mand";
+  if (dobIn) dobIn.value = "";
+  if (catIn) catIn.value = sourceAth.profile?.category || "";
+  if (tagsIn) tagsIn.value = "";
+  if (searchIn) searchIn.value = "";
+
+  populateMoveTestExistingSelect(sourceUid, "");
+  modal.classList.remove("hidden");
+  nameIn?.focus();
+  nameIn?.select();
+}
+
+function closeMoveTestModal() {
+  document.getElementById("moveTestModal")?.classList.add("hidden");
+  moveTestCtx = { sourceUid: null, tid: null };
+}
+
+function bindMoveTestModalOnce() {
+  if (window.__vo2MoveTestModalBound) return;
+  window.__vo2MoveTestModalBound = true;
+
+  const modal = document.getElementById("moveTestModal");
+  if (!modal) return;
+
+  const syncMode = () => {
+    const isExisting = Boolean(document.getElementById("moveTestModeExisting")?.checked);
+    document.getElementById("moveTestNewWrap")?.classList.toggle("hidden", isExisting);
+    document.getElementById("moveTestExistingWrap")?.classList.toggle("hidden", !isExisting);
+  };
+
+  document.getElementById("moveTestModeNew")?.addEventListener("change", syncMode);
+  document.getElementById("moveTestModeExisting")?.addEventListener("change", syncMode);
+  document.getElementById("mtExistingSearchInput")?.addEventListener("input", (e) => {
+    populateMoveTestExistingSelect(moveTestCtx.sourceUid, e.target.value);
+  });
+  document.getElementById("closeMoveTestModalBtn")?.addEventListener("click", closeMoveTestModal);
+  document.getElementById("cancelMoveTestBtn")?.addEventListener("click", closeMoveTestModal);
+  modal.addEventListener("click", (e) => {
+    if (e.target === modal) closeMoveTestModal();
+  });
+
+  document.getElementById("confirmMoveTestBtn")?.addEventListener("click", () => {
+    const { sourceUid, tid } = moveTestCtx;
+    const sourceAth = (state.athletes || []).find((a) => a.id === sourceUid);
+    if (!sourceAth) return closeMoveTestModal();
+    const tIdx = (sourceAth.tests || []).findIndex((t) => t.id === tid);
+    if (tIdx < 0) return closeMoveTestModal();
+
+    const isExisting = Boolean(document.getElementById("moveTestModeExisting")?.checked);
+    let targetAth = null;
+
+    if (isExisting) {
+      const targetId = document.getElementById("mtExistingSelect")?.value || "";
+      targetAth = (state.athletes || []).find((a) => a.id === targetId && a.id !== sourceUid);
+      if (!targetAth) {
+        alert("Vælg en modtager-udøver.");
+        return;
+      }
+    } else {
+      const newName = String(document.getElementById("mtNewNameInput")?.value || "").trim();
+      if (!newName) {
+        alert("Indtast et navn til den nye udøver.");
+        return;
+      }
+      const newSex = document.getElementById("mtNewSexInput")?.value === "Kvinde" ? "Kvinde" : "Mand";
+      const newDob = String(document.getElementById("mtNewDobInput")?.value || "").trim();
+      const newCat = String(document.getElementById("mtNewCategorySelect")?.value || "").trim();
+      const rawTags = String(document.getElementById("mtNewTagsInput")?.value || "").trim();
+      const parsedTags = rawTags ? rawTags.split(",").map((s) => s.trim()).filter(Boolean) : [];
+      const newId = `ath_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      targetAth = {
+        id: newId,
+        updatedAt: Date.now(),
+        profile: {
+          name: newName,
+          dob: newDob,
+          sex: newSex,
+          email: "",
+          consentAccepted: false,
+          consentAcceptedAt: null,
+          category: newCat,
+          groupTag: parsedTags.join(", "),
+          tags: parsedTags,
+          archived: false
+        },
+        tests: []
+      };
+      state.athletes.push(targetAth);
+    }
+
+    const [movedTest] = sourceAth.tests.splice(tIdx, 1);
+    const oldTestId = String(movedTest.id || tid || "").trim();
+    const clonedTest = JSON.parse(JSON.stringify(movedTest));
+    clonedTest.id = `test_mv_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    clonedTest.compareWithTestId = null;
+    clonedTest.updatedAt = Date.now();
+    targetAth.tests.push(clonedTest);
+
+    // Mark the old test ID as deleted so Cloud Sync / realtime merge never resurrects it on sourceAth
+    ensureLabSettings(state);
+    if (oldTestId && !state.deletedIds.tests.includes(oldTestId)) {
+      state.deletedIds.tests.push(oldTestId);
+    }
+
+    normalizeAthleteTestsAfterMove(sourceAth);
+    normalizeAthleteTestsAfterMove(targetAth);
+
+    if (state.activeAthleteId === sourceUid && state.activeTestId === tid) {
+      state.activeTestId = sourceAth.tests[0]?.id || "";
+    }
+
+    persist({ athleteIds: [sourceAth.id, targetAth.id], syncMeta: true });
+    closeMoveTestModal();
+    refreshAutocompleteDatalists();
+    renderHeaderAndTabs();
+    if (usersPageOpen) renderUsersViewNow();
+  });
+}
+
 function renderUsersViewNow(caretPos = null) {
+  bindMoveTestModalOnce();
   renderUsersPage({
     state: { ...state, athletes: getVisibleAthletes() },
     activeAthlete: getActiveAthlete(),
@@ -883,6 +1080,7 @@ function renderUsersViewNow(caretPos = null) {
       renderHeaderAndTabs();
       renderUsersViewNow();
     },
+    onOpenMoveTestModal: (uid, tid) => openMoveTestModal(uid, tid),
     onJumpToAthleteTest: (uid, tid = null, openCreateModal = false) => {
       const chosen = state.athletes.find((a) => a.id === uid);
       if (!chosen) return;
@@ -932,6 +1130,47 @@ function renderUsersViewNow(caretPos = null) {
         state.activeTestId = freshTest.id;
       }
       deleteAthleteFromCloud(uid, state);
+      persist({ athleteIds: createdFreshId ? [createdFreshId] : [], syncMeta: true });
+      refreshAutocompleteDatalists();
+      renderHeaderAndTabs();
+      renderUsersViewNow();
+    },
+    onBulkDeleteUsers: (uids = []) => {
+      const idList = Array.from(new Set((uids || []).filter(Boolean)));
+      if (!idList.length) return;
+      const idSet = new Set(idList);
+      ensureLabSettings(state);
+      const nowIso = new Date().toISOString();
+      idList.forEach((uid) => {
+        const targetAth = (state.athletes || []).find((a) => a.id === uid);
+        if (targetAth) {
+          if (!state.deletedIds.athletes.includes(targetAth.id)) state.deletedIds.athletes.push(targetAth.id);
+          state.trash.athletes.unshift({
+            trashId: `tr_a_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            deletedAt: nowIso,
+            athlete: JSON.parse(JSON.stringify(targetAth))
+          });
+        }
+        deleteAthleteFromCloud(uid, null);
+      });
+      const remaining = (state.athletes || []).filter((a) => !idSet.has(a.id));
+      let createdFreshId = null;
+      if (remaining.length > 0) {
+        state.athletes = remaining;
+        if (idSet.has(state.activeAthleteId)) {
+          const actList = getActiveSelectAthletes();
+          const nextAth = actList[0] || getVisibleAthletes()[0] || remaining[0];
+          state.activeAthleteId = nextAth.id;
+          state.activeTestId = nextAth.tests?.[0]?.id || "";
+        }
+      } else {
+        const freshId = `ath_${Date.now()}`;
+        createdFreshId = freshId;
+        const freshTest = createTestOption("running", "run_submax_to_max", 1, { weightKg: null, heightCm: null }, null, state.labSettings);
+        state.athletes = [{ id: freshId, updatedAt: Date.now(), profile: { name: "Ny udøver", dob: "", sex: "Mand", category: "", groupTag: "" }, tests: [freshTest] }];
+        state.activeAthleteId = freshId;
+        state.activeTestId = freshTest.id;
+      }
       persist({ athleteIds: createdFreshId ? [createdFreshId] : [], syncMeta: true });
       refreshAutocompleteDatalists();
       renderHeaderAndTabs();
@@ -2440,6 +2679,14 @@ function isUserActivelyTypingInWorkspace() {
   return Boolean(document.getElementById("workspaceMain")?.contains(el));
 }
 
+function isUserInteractingWithUsersPage() {
+  const el = document.activeElement;
+  if (!el || el === document.body) return false;
+  const tag = (el.tagName || "").toUpperCase();
+  if (tag !== "INPUT" && tag !== "TEXTAREA" && tag !== "SELECT") return false;
+  return Boolean(document.getElementById("usersPageSection")?.contains(el));
+}
+
 function stripTimestampsForComparison(ath) {
   if (!ath) return "";
   const copy = {
@@ -2748,8 +2995,9 @@ function mergeRemoteMetaIntoState(remoteMeta) {
     renderHeaderAndTabs();
     const trashTabOpen = !document.getElementById("settingsTabTrash")?.classList.contains("hidden");
     if (trashTabOpen) renderTrashTabContent();
-    if (usersPageOpen) renderUsersViewNow();
-    else if (testsHubPageOpen) renderTestsHubNow();
+    if (usersPageOpen) {
+      if (!isUserInteractingWithUsersPage()) renderUsersViewNow();
+    } else if (testsHubPageOpen) renderTestsHubNow();
     else if (labPageOpen) renderLabPageNow();
     else if (!isUserActivelyTypingInWorkspace()) renderActivePanel();
   }
@@ -2817,7 +3065,7 @@ function mergeRemoteAthletesIntoState(remoteAthletes) {
     persist(true); // save locally without echoing right back to cloud
     renderHeaderAndTabs();
     if (usersPageOpen) {
-      renderUsersViewNow();
+      if (!isUserInteractingWithUsersPage()) renderUsersViewNow();
     } else if (testsHubPageOpen) {
       renderTestsHubNow();
     } else if (labPageOpen) {
@@ -3218,12 +3466,94 @@ function bindEvents() {
   });
 
   // Backup & Data tab listeners
+  const VO2_BACKUP_APP_ID = "vo2-laktat-test-lab";
+  const VO2_BACKUP_SCHEMA_VERSION = 1;
+
+  const buildExportJsonString = () => JSON.stringify({
+    appId: VO2_BACKUP_APP_ID,
+    schemaVersion: VO2_BACKUP_SCHEMA_VERSION,
+    exportedAt: new Date().toISOString(),
+    ...state
+  }, null, 2);
+
+  const validateVo2BackupJson = (inc) => {
+    if (!inc || typeof inc !== "object" || Array.isArray(inc)) {
+      return { ok: false, reason: "Filen er ikke et gyldigt JSON-backupobjekt." };
+    }
+
+    // 1. Strict appId check
+    const rawAppId = inc.appId || inc.app || inc.appName || inc.sourceApp || "";
+    if (!inc.appId) {
+      return {
+        ok: false,
+        reason: rawAppId
+          ? `Filen tilhører en anden app ("${String(rawAppId)}"), ikke "${VO2_BACKUP_APP_ID}".`
+          : `Filen mangler "appId": "${VO2_BACKUP_APP_ID}" i roden.`
+      };
+    }
+    if (String(inc.appId).trim() !== VO2_BACKUP_APP_ID) {
+      return {
+        ok: false,
+        reason: `Forkert appId ("${String(inc.appId)}"). Forventede "${VO2_BACKUP_APP_ID}".`
+      };
+    }
+
+    // 2. Strict schemaVersion check
+    const ver = Number(inc.schemaVersion);
+    if (!Number.isInteger(ver) || ver < 1) {
+      return {
+        ok: false,
+        reason: `Filen mangler et gyldigt "schemaVersion" (forventede 1..${VO2_BACKUP_SCHEMA_VERSION}).`
+      };
+    }
+    if (ver > VO2_BACKUP_SCHEMA_VERSION) {
+      return {
+        ok: false,
+        reason: `Filens schemaVersion (${ver}) er nyere end denne version af appen understøtter (max ${VO2_BACKUP_SCHEMA_VERSION}). Opdatér appen først.`
+      };
+    }
+
+    // 3. Basic sanity check on athletes array & summary counts for confirmation dialog
+    if (!Array.isArray(inc.athletes)) {
+      return { ok: false, reason: "Filen mangler 'athletes'-listen." };
+    }
+
+    let totalTests = 0;
+    let runCount = 0;
+    let cycCount = 0;
+    const sampleNames = [];
+
+    for (const a of inc.athletes) {
+      if (!a || typeof a !== "object") continue;
+      const nm = String(a.profile?.name || "").trim();
+      if (nm && sampleNames.length < 5) sampleNames.push(nm);
+      if (Array.isArray(a.tests)) {
+        for (const t of a.tests) {
+          if (!t || typeof t !== "object") continue;
+          totalTests++;
+          if (t.modality === "running") runCount++;
+          else if (t.modality === "cycling") cycCount++;
+        }
+      }
+    }
+
+    return {
+      ok: true,
+      schemaVersion: ver,
+      athleteCount: inc.athletes.length,
+      testCount: totalTests,
+      runCount,
+      cycCount,
+      sampleNames
+    };
+  };
+
   const getJsonArea = () => document.getElementById("jsonTransferArea");
   document.getElementById("closeBackupTabBtn")?.addEventListener("click", () => {
     document.getElementById("cloudSettingsModal")?.classList.add("hidden");
   });
   document.getElementById("exportJsonBtn")?.addEventListener("click", () => {
-    const s = JSON.stringify(state, null, 2);
+    const s = buildExportJsonString();
     const ja = getJsonArea();
     if (ja) ja.value = s;
     const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([s], { type: "application/json" })); a.download = `vo2-lab-backup-${new Date().toISOString().slice(0, 10)}.json`; a.click();
@@ -3231,12 +3561,12 @@ function bindEvents() {
   document.getElementById("rawJsonTransferDetails")?.addEventListener("toggle", (e) => {
     if (e.target.open) {
       const ja = getJsonArea();
-      if (ja && !ja.value) ja.value = JSON.stringify(state, null, 2);
+      if (ja && !ja.value) ja.value = buildExportJsonString();
     }
   });
 
   document.getElementById("copyJsonBtn")?.addEventListener("click", async () => {
-    const rawStr = JSON.stringify(state, null, 2);
+    const rawStr = buildExportJsonString();
     if (navigator.clipboard?.writeText) {
       await navigator.clipboard.writeText(rawStr);
     } else {
@@ -3250,19 +3580,126 @@ function bindEvents() {
       setTimeout(() => { b.textContent = prev; }, 1800);
     }
   });
-  const importJson = (raw) => {
+  const importJson = (raw, sourceLabel = "") => {
     try {
       const inc = JSON.parse(raw);
-      if (!Array.isArray(inc.athletes)) return alert("Ugyldig JSON.");
-      let importedTestsCount = 0;
-      for (const ia of inc.athletes) importedTestsCount += (ia.tests || []).length;
+      const check = validateVo2BackupJson(inc);
+      if (!check.ok) {
+        return alert(`⛔ Import afvist!\n\n${check.reason}`);
+      }
 
-      if (document.getElementById("mergeImportCheckbox")?.checked) {
+      const isMerge = Boolean(document.getElementById("mergeImportCheckbox")?.checked);
+      const modeTxt = isMerge
+        ? "FLET med eksisterende udøvere"
+        : "OVERSKRIV lokale data (erstatter nuværende liste lokalt)";
+      const namesPreview = check.sampleNames.length
+        ? check.sampleNames.join(", ") + (check.athleteCount > check.sampleNames.length ? " ..." : "")
+        : "(ingen navne)";
+      const sizeWarn = check.athleteCount >= 50
+        ? `\n⚠️ BEMÆRK: Filen indeholder ${check.athleteCount} udøvere — dobbelttjek at det er den rigtige fil!\n`
+        : "";
+
+      const confirmMsg =
+        `Vil du importere denne JSON-fil?\n\n` +
+        (sourceLabel ? `Fil: ${sourceLabel}\n` : "") +
+        `App: ${VO2_BACKUP_APP_ID} (schemaVersion ${check.schemaVersion})\n` +
+        `Indhold: ${check.athleteCount} udøvere · ${check.testCount} tests (${check.runCount} løb, ${check.cycCount} cykel)\n` +
+        `Eksempler: ${namesPreview}\n` +
+        `Handling: ${modeTxt}\n` +
+        sizeWarn;
+
+      if (!confirm(confirmMsg)) return;
+
+      let restoredAthleteCount = 0;
+      let restoredTestCount = 0;
+
+      if (isMerge) {
+        ensureLabSettings(state);
+        const importedAthleteIds = new Set(
+          inc.athletes.map((a) => String(a?.id || "").trim()).filter(Boolean)
+        );
+        const importedTestIds = new Set();
         for (const ia of inc.athletes) {
-          const iaName = String(ia.profile?.name || "").trim().toLowerCase();
-          const ex = state.athletes.find(
-            (a) => a.id === ia.id || (iaName && String(a.profile?.name || "").trim().toLowerCase() === iaName)
+          if (Array.isArray(ia?.tests)) {
+            for (const t of ia.tests) {
+              const tid = String(t?.id || "").trim();
+              if (tid) importedTestIds.add(tid);
+            }
+          }
+        }
+
+        const prevDeletedAthletes = Array.isArray(state.deletedIds?.athletes)
+          ? state.deletedIds.athletes.map(String)
+          : [];
+        const prevDeletedTests = Array.isArray(state.deletedIds?.tests)
+          ? state.deletedIds.tests.map(String)
+          : [];
+
+        const matchingDeletedAthletes = inc.athletes.filter((ia) => {
+          const aid = String(ia?.id || "").trim();
+          const inDeleted = aid && prevDeletedAthletes.includes(aid);
+          const inTrash = aid && (state.trash?.athletes || []).some((tr) => String(tr?.athlete?.id || "").trim() === aid);
+          return inDeleted || inTrash;
+        });
+
+        let restoreDeletedOnImport = true;
+        if (matchingDeletedAthletes.length > 0) {
+          const names = matchingDeletedAthletes
+            .map((ia) => String(ia?.profile?.name || ia?.id || "Ukendt").trim())
+            .filter(Boolean);
+          restoreDeletedOnImport = confirm(
+            `Filen indeholder ${matchingDeletedAthletes.length} udøver(e), som tidligere er slettet:\n` +
+            `• ${names.join(", ")}\n\n` +
+            `Vil du gendanne og importere dem?`
           );
+        }
+
+        if (restoreDeletedOnImport) {
+          const nextDelAth = prevDeletedAthletes.filter((id) => !importedAthleteIds.has(id));
+          restoredAthleteCount = prevDeletedAthletes.length - nextDelAth.length;
+          state.deletedIds.athletes = nextDelAth;
+
+          const nextDelTests = prevDeletedTests.filter((id) => !importedTestIds.has(id));
+          restoredTestCount = prevDeletedTests.length - nextDelTests.length;
+          state.deletedIds.tests = nextDelTests;
+
+          if (Array.isArray(state.trash?.athletes) && state.trash.athletes.length > 0) {
+            state.trash.athletes = state.trash.athletes.filter(
+              (tr) => !importedAthleteIds.has(String(tr?.athlete?.id || "").trim())
+            );
+          }
+          if (Array.isArray(state.trash?.tests) && state.trash.tests.length > 0) {
+            state.trash.tests = state.trash.tests.filter(
+              (tr) => !importedTestIds.has(String(tr?.test?.id || "").trim())
+            );
+          }
+
+          for (const aid of importedAthleteIds) {
+            try {
+              unmarkAthleteDeleted(aid);
+            } catch (_) {}
+          }
+        }
+
+        const deletedAthSetAfter = new Set((state.deletedIds?.athletes || []).map(String));
+
+        for (const ia of inc.athletes) {
+          const iaId = String(ia?.id || "").trim();
+          if (!restoreDeletedOnImport && iaId && deletedAthSetAfter.has(iaId)) {
+            continue;
+          }
+          const iaName = String(ia.profile?.name || "").trim().toLowerCase();
+          const iaDob = String(ia.profile?.dob || "").trim();
+          const hasFullName = (n) => n.split(/\s+/).filter(Boolean).length >= 2;
+          const isRealDob = (d) => /^\d{4}-\d{2}-\d{2}$/.test(d) && !d.endsWith("-01-01");
+          const canMatchByIdentity = hasFullName(iaName) && isRealDob(iaDob);
+          const ex = state.athletes.find((a) => {
+            if (iaId && a.id === iaId) return true;
+            if (!canMatchByIdentity) return false;
+            const exName = String(a.profile?.name || "").trim().toLowerCase();
+            const exDob = String(a.profile?.dob || "").trim();
+            return exName === iaName && isRealDob(exDob) && exDob === iaDob;
+          });
           if (ex) {
             if (ia.profile) {
               const mergedTags = Array.from(new Set([...parseAthleteTags(ex.profile), ...parseAthleteTags(ia.profile)]));
@@ -3295,7 +3732,7 @@ function bindEvents() {
       persist({ pushAll: true });
       const ja = getJsonArea();
       if (ja && document.getElementById("rawJsonTransferDetails")?.open) {
-        ja.value = JSON.stringify(state, null, 2);
+        ja.value = buildExportJsonString();
       }
       refreshAutocompleteDatalists();
       updateTrashCountBadge();
@@ -3305,22 +3742,25 @@ function bindEvents() {
       else if (testsHubPageOpen) renderTestsHubNow();
       else if (labPageOpen) renderLabPageNow();
       else renderActivePanel();
-      alert(`Data indlæst i IndexedDB (${inc.athletes.length} udøvere · ${importedTestsCount} tests).`);
+      const restoredNote = restoredAthleteCount > 0 || restoredTestCount > 0
+        ? ` (heraf ${restoredAthleteCount} tidligere slettet udøver${restoredAthleteCount === 1 ? "" : "e"} og ${restoredTestCount} test${restoredTestCount === 1 ? "" : "s"} gendannet)`
+        : "";
+      alert(`Data indlæst i IndexedDB (${check.athleteCount} udøvere · ${check.testCount} tests)${restoredNote}.`);
     } catch (err) { alert("JSON-fejl: " + err.message); }
   };
   document.getElementById("importJsonFileInput")?.addEventListener("change", (e) => {
     const f = e.target.files?.[0]; if (!f) return;
-    const r = new FileReader(); r.onload = () => importJson(String(r.result || "")); r.readAsText(f, "utf-8"); e.target.value = "";
+    const r = new FileReader(); r.onload = () => importJson(String(r.result || ""), f.name); r.readAsText(f, "utf-8"); e.target.value = "";
   });
   document.getElementById("applyPastedJsonBtn")?.addEventListener("click", () => {
     const ja = getJsonArea();
-    if (ja) importJson(ja.value);
+    if (ja) importJson(ja.value, "Indsat rå JSON");
   });
   document.getElementById("loadSampleDataBtn")?.addEventListener("click", () => {
     state = resetStorageToSeed();
     persist({ pushAll: true });
     const ja = getJsonArea();
-    if (ja) ja.value = JSON.stringify(state, null, 2);
+    if (ja) ja.value = buildExportJsonString();
     refreshAutocompleteDatalists(); updateTrashCountBadge(); renderHeaderAndTabs(); renderActivePanel();
   });
   document.getElementById("resetAllStorageBtn")?.addEventListener("click", () => {
@@ -3328,7 +3768,7 @@ function bindEvents() {
       state = clearStorageCompletely();
       persist({ pushAll: true });
       const ja = getJsonArea();
-      if (ja) ja.value = JSON.stringify(state, null, 2);
+      if (ja) ja.value = buildExportJsonString();
       refreshAutocompleteDatalists(); updateTrashCountBadge(); renderHeaderAndTabs(); renderActivePanel();
     }
   });

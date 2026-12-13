@@ -5809,3 +5809,77 @@
   color: #0f5c8a;
   box-shadow: 0 1px 3px rgba(15, 23, 42, 0.10);
 }
+
+/* Bulk selection bar & row checkboxes on Users page */
+.users-bulk-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 6px 10px 10px;
+  margin-bottom: 8px;
+  border-bottom: 1px solid var(--border-color);
+}
+.users-bulk-left,
+.users-bulk-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.users-bulk-select-all {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+  cursor: pointer;
+  user-select: none;
+}
+.users-bulk-select-all input[type="checkbox"],
+.user-row-chk {
+  width: 15px;
+  height: 15px;
+  accent-color: var(--accent-primary);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.user-list-item.is-selected-row {
+  border-color: var(--danger, #dc2626);
+  background: rgba(220, 38, 38, 0.04);
+}
+
+
+/* Discreet Move Test action inside the Udøvere tests dropdown */
+.user-tests-dd-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+.user-tests-dd-row .user-tests-dd-item {
+  flex: 1;
+  min-width: 0;
+}
+.user-tests-dd-move {
+  flex: 0 0 auto;
+  border: none;
+  background: transparent;
+  color: #94a3b8;
+  font-size: 12px;
+  line-height: 1;
+  padding: 6px 7px;
+  border-radius: 6px;
+  cursor: pointer;
+  opacity: 0.45;
+  transition: opacity 0.12s ease, background 0.12s ease, color 0.12s ease;
+}
+.user-tests-dd-row:hover .user-tests-dd-move,
+.user-tests-dd-move:focus-visible {
+  opacity: 1;
+}
+.user-tests-dd-move:hover {
+  background: #e0f2fe;
+  color: #0369a1;
+}

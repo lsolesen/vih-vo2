@@ -161,6 +161,78 @@
     </main>
   </div>
 
+
+  <!-- Modal: Move Test to Another or New Athlete (discreet action from Udøvere dropdown) -->
+  <div id="moveTestModal" class="modal-backdrop hidden no-print" role="dialog" aria-modal="true" aria-labelledby="moveTestModalTitle">
+    <div class="modal-card" style="max-width:460px;">
+      <div class="modal-header">
+        <h2 id="moveTestModalTitle">Flyt test</h2>
+        <button type="button" id="closeMoveTestModalBtn" class="btn btn-ghost btn-sm" aria-label="Luk">✕</button>
+      </div>
+      <div class="modal-body">
+        <p id="moveTestSummary" style="margin:0 0 12px;font-size:13px;color:#475569;"></p>
+        <div style="display:flex;gap:8px;margin-bottom:14px;" role="radiogroup" aria-label="Destination for test">
+          <label class="filter-chip" style="flex:1;justify-content:center;cursor:pointer;">
+            <input type="radio" name="moveTestDestMode" value="new" id="moveTestModeNew" checked style="margin-right:6px;" />
+            Ny udøver
+          </label>
+          <label class="filter-chip" style="flex:1;justify-content:center;cursor:pointer;">
+            <input type="radio" name="moveTestDestMode" value="existing" id="moveTestModeExisting" style="margin-right:6px;" />
+            Eksisterende udøver
+          </label>
+        </div>
+
+        <div id="moveTestNewWrap" class="form-grid">
+          <div class="form-field span-2">
+            <label for="mtNewNameInput">Navn på ny udøver</label>
+            <input id="mtNewNameInput" type="text" class="text-input" placeholder="Fornavn Efternavn" />
+          </div>
+          <div class="form-field">
+            <label for="mtNewSexInput">Køn</label>
+            <select id="mtNewSexInput" class="select-input">
+              <option value="Mand">Mand</option>
+              <option value="Kvinde">Kvinde</option>
+            </select>
+          </div>
+          <div class="form-field">
+            <label for="mtNewDobInput">Fødselsdato</label>
+            <input id="mtNewDobInput" type="date" class="text-input" />
+          </div>
+          <div class="form-field">
+            <label for="mtNewCategorySelect">Kategori</label>
+            <select id="mtNewCategorySelect" class="select-input">
+              <option value="">Ingen</option>
+              <option value="Efterskoleelev">Efterskoleelev</option>
+              <option value="Højskoleelev">Højskoleelev</option>
+              <option value="Ekstern">Ekstern</option>
+              <option value="Gymnasie">Gymnasie</option>
+              <option value="Eksempel">Eksempel</option>
+            </select>
+          </div>
+          <div class="form-field">
+            <label for="mtNewTagsInput">Tags (komma-separeret)</label>
+            <input id="mtNewTagsInput" type="text" class="text-input" placeholder="f.eks. VIES Cykling, VIES Cykling 24-25" />
+          </div>
+        </div>
+
+        <div id="moveTestExistingWrap" class="form-grid hidden">
+          <div class="form-field span-2">
+            <label for="mtExistingSearchInput">Søg udøver</label>
+            <input id="mtExistingSearchInput" type="search" class="text-input" placeholder="Skriv navn eller tag..." />
+          </div>
+          <div class="form-field span-2">
+            <label for="mtExistingSelect">Vælg modtager-udøver</label>
+            <select id="mtExistingSelect" class="select-input"></select>
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer" style="display:flex;justify-content:flex-end;gap:8px;padding:12px 18px;border-top:1px solid #e2e8f0;">
+        <button type="button" id="cancelMoveTestBtn" class="btn btn-ghost btn-sm">Annuller</button>
+        <button type="button" id="confirmMoveTestBtn" class="btn btn-primary btn-sm">Flyt test</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Modal: Create or Edit Athlete (opened from Udøvere page) -->
   <div id="userFormModal" class="modal-backdrop hidden no-print" role="dialog" aria-modal="true" aria-labelledby="userFormModalTitle">
     <div class="modal-card" style="max-width:440px;">
