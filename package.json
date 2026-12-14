@@ -1,7 +1,7 @@
 {
   "name": "vih-vo2-laktat-lab",
   "private": true,
-  "version": "1.67.0",
+  "version": "1.68.0",
   "description": "VO2max, trappetest og laktat-analyseværktøj til Vejle Idrætshøjskole (Vanilla HTML, CSS, JS)",
   "type": "module",
   "scripts": {

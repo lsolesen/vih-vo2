@@ -171,6 +171,16 @@ export function ensureLabSettings(state) {
   }
   if (!Array.isArray(state.deletedIds.athletes)) state.deletedIds.athletes = [];
   if (!Array.isArray(state.deletedIds.tests)) state.deletedIds.tests = [];
+
+  if (!state.deletedTimestamps || typeof state.deletedTimestamps !== "object") {
+    state.deletedTimestamps = { athletes: {}, tests: {} };
+  }
+  if (!state.deletedTimestamps.athletes || typeof state.deletedTimestamps.athletes !== "object") {
+    state.deletedTimestamps.athletes = {};
+  }
+  if (!state.deletedTimestamps.tests || typeof state.deletedTimestamps.tests !== "object") {
+    state.deletedTimestamps.tests = {};
+  }
   return state;
 }
 
@@ -805,6 +815,7 @@ async function readFullStateFromIdb() {
             labSettings: meta?.labSettings || undefined,
             trash: meta?.trash || { athletes: [], tests: [] },
             deletedIds: meta?.deletedIds || { athletes: [], tests: [] },
+            deletedTimestamps: meta?.deletedTimestamps || { athletes: {}, tests: {} },
             athletes: orderedAthletes
           })
         );
@@ -1211,7 +1222,8 @@ async function writeStateToIdb(stateSnapshot, { athleteIds = null, fullSync = tr
         athleteOrder: orderIds,
         labSettings: stateSnapshot.labSettings || DEFAULT_LAB_SETTINGS,
         trash: stateSnapshot.trash || { athletes: [], tests: [] },
-        deletedIds: stateSnapshot.deletedIds || { athletes: [], tests: [] }
+        deletedIds: stateSnapshot.deletedIds || { athletes: [], tests: [] },
+        deletedTimestamps: stateSnapshot.deletedTimestamps || { athletes: {}, tests: {} }
       });
 
       tx.oncomplete = () => {
@@ -1262,6 +1274,7 @@ export function saveState(state, options = {}) {
       labSettings: safeClone(state.labSettings || DEFAULT_LAB_SETTINGS),
       trash: safeClone(state.trash || { athletes: [], tests: [] }),
       deletedIds: safeClone(state.deletedIds || { athletes: [], tests: [] }),
+      deletedTimestamps: safeClone(state.deletedTimestamps || { athletes: {}, tests: {} }),
       athletes: subsetAthletes
     };
   }

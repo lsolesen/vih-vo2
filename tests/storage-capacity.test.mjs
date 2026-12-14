@@ -64,3 +64,33 @@ test("Cloud 1 MB-dokumenttjek måler størrelse uden at mutere data og advarer n
   assert.ok(heavyCheck.level === "warning" || heavyCheck.level === "critical");
   assert.ok(heavyCheck.warnings.some((w) => w.includes("Stor Historik Atlet")));
 });
+
+import { markAthleteDeleted, unmarkAthleteDeleted, syncDeletedIdsFromState } from "../js/cloud-sync.js";
+import { ensureLabSettings } from "../js/storage.js";
+
+test("Sletning og JSON-gendannelse (unmarkAthleteDeleted) fjerner udøver rent fra deletedIds og deletedTimestamps", () => {
+  const s = ensureLabSettings(getSeedState());
+  const targetId = s.athletes[0].id;
+  const delTs = Date.now() - 5000;
+
+  // 1. Simulér sletning + tømt papirkurv
+  s.deletedIds.athletes.push(targetId);
+  s.deletedTimestamps.athletes[targetId] = delTs;
+  s.trash = { athletes: [], tests: [] };
+  markAthleteDeleted(targetId, delTs);
+  syncDeletedIdsFromState(s);
+
+  assert.equal(s.deletedIds.athletes.includes(targetId), true);
+  assert.equal(s.deletedTimestamps.athletes[targetId], delTs);
+
+  // 2. Simulér JSON-reimport af den slettede udøver efter tømt papirkurv
+  s.deletedIds.athletes = s.deletedIds.athletes.filter((id) => id !== targetId);
+  delete s.deletedTimestamps.athletes[targetId];
+  unmarkAthleteDeleted(targetId);
+  s.athletes[0].updatedAt = Date.now();
+  syncDeletedIdsFromState(s);
+
+  assert.equal(s.deletedIds.athletes.includes(targetId), false);
+  assert.equal(s.deletedTimestamps.athletes[targetId], undefined);
+  assert.ok(s.athletes[0].updatedAt > delTs);
+});

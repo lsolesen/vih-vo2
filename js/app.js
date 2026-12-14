@@ -1,18 +1,18 @@
-import { unpackSrmRawRows, getSrmRawCount } from "./srm-parser.js?v=167";
-import { isIpadHelperMode, initIpadHelperMode, buildFirestoreLiveCaptureRuleSnippet, cleanupExpiredLiveCaptures } from "./ipad-helper.js?v=167";
-import { installGlobalFocusGuard } from "./focus-guard.js?v=167";
+import { unpackSrmRawRows, getSrmRawCount } from "./srm-parser.js?v=168";
+import { isIpadHelperMode, initIpadHelperMode, buildFirestoreLiveCaptureRuleSnippet, cleanupExpiredLiveCaptures } from "./ipad-helper.js?v=168";
+import { installGlobalFocusGuard } from "./focus-guard.js?v=168";
 // js/app.js — Main application controller (v19: Equipment & Tester tracking, Start-Speed Wizard, Deep Single-Test Physiology & Cross-Athlete Lab Analytics)
-import { loadState, saveState, initPrimaryStorage, flushPrimaryStorageNow, getStorageStats, onCrossTabStorageUpdate, ensureLabSettings, getSeedState, resetStorageToSeed, clearStorageCompletely, createTestOption, PROTOCOLS_BY_MODALITY, parseAthleteTags, normalizeSexValue, isExampleAthlete, isArchivedAthlete, areTestsSameProtocolKind, STATIC_DEFAULT_LOGO_CANDIDATES } from "./storage.js?v=167";
-import { renderTestsHubPage } from "./views/tests-hub-view.js?v=167";
-import { analyzeTest, calcTheoreticalMaxHr, calculateWizardProtocol, speedToPaceMmSs } from "./physiology.js?v=167";
-import { renderDataPage } from "./views/data-view.js?v=167";
-import { renderAnalysisPage } from "./views/analysis-view.js?v=167";
-import { renderZonesPage } from "./views/zones-view.js?v=167";
-import { renderOverviewReportPage } from "./views/overview-report-view.js?v=167";
-import { renderComparePage } from "./views/compare-view.js?v=167";
-import { renderUsersPage } from "./views/users-view.js?v=167";
-import { renderLabAnalyticsPage } from "./views/lab-analytics-view.js?v=167";
-import { initCloudSync, getCloudState, saveCloudConfig, parseFirebaseConfigInput, onCloudStatusChange, pushFullStateToCloud, queueCloudSync, deleteAthleteFromCloud, unmarkAthleteDeleted, syncDeletedIdsFromState, signInWithGoogle, signOutFromGoogle, stopCloudSync, pingCloudNow, inspectCloudPayloadSizes } from "./cloud-sync.js?v=167";
+import { loadState, saveState, initPrimaryStorage, flushPrimaryStorageNow, getStorageStats, onCrossTabStorageUpdate, ensureLabSettings, getSeedState, resetStorageToSeed, clearStorageCompletely, createTestOption, PROTOCOLS_BY_MODALITY, parseAthleteTags, normalizeSexValue, isExampleAthlete, isArchivedAthlete, areTestsSameProtocolKind, STATIC_DEFAULT_LOGO_CANDIDATES } from "./storage.js?v=168";
+import { renderTestsHubPage } from "./views/tests-hub-view.js?v=168";
+import { analyzeTest, calcTheoreticalMaxHr, calculateWizardProtocol, speedToPaceMmSs } from "./physiology.js?v=168";
+import { renderDataPage } from "./views/data-view.js?v=168";
+import { renderAnalysisPage } from "./views/analysis-view.js?v=168";
+import { renderZonesPage } from "./views/zones-view.js?v=168";
+import { renderOverviewReportPage } from "./views/overview-report-view.js?v=168";
+import { renderComparePage } from "./views/compare-view.js?v=168";
+import { renderUsersPage } from "./views/users-view.js?v=168";
+import { renderLabAnalyticsPage } from "./views/lab-analytics-view.js?v=168";
+import { initCloudSync, getCloudState, saveCloudConfig, parseFirebaseConfigInput, onCloudStatusChange, pushFullStateToCloud, queueCloudSync, deleteAthleteFromCloud, deleteAthletesBatchFromCloud, unmarkAthleteDeleted, syncDeletedIdsFromState, signInWithGoogle, signOutFromGoogle, stopCloudSync, pingCloudNow, inspectCloudPayloadSizes } from "./cloud-sync.js?v=168";
 
 const TAB_ACTIVE_SEL_KEY = "vo2_tab_active_selection_v1";
 
@@ -1113,12 +1113,14 @@ function renderUsersViewNow(caretPos = null) {
     onOpenEditModal: (uid) => openUserFormModal(uid),
     onDeleteUser: (uid) => {
       ensureLabSettings(state);
+      const delNowMs = Date.now();
       const targetAth = (state.athletes || []).find((a) => a.id === uid);
       if (targetAth) {
         if (!state.deletedIds.athletes.includes(targetAth.id)) state.deletedIds.athletes.push(targetAth.id);
+        state.deletedTimestamps.athletes[String(targetAth.id)] = delNowMs;
         state.trash.athletes.unshift({
-          trashId: `tr_a_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-          deletedAt: new Date().toISOString(),
+          trashId: `tr_a_${delNowMs}_${Math.random().toString(36).slice(2, 6)}`,
+          deletedAt: new Date(delNowMs).toISOString(),
           athlete: JSON.parse(JSON.stringify(targetAth))
         });
       }
@@ -1140,7 +1142,7 @@ function renderUsersViewNow(caretPos = null) {
         state.activeAthleteId = freshId;
         state.activeTestId = freshTest.id;
       }
-      deleteAthleteFromCloud(uid, state);
+      deleteAthleteFromCloud(uid, state, delNowMs);
       persist({ athleteIds: createdFreshId ? [createdFreshId] : [], syncMeta: true });
       refreshAutocompleteDatalists();
       renderHeaderAndTabs();
@@ -1151,18 +1153,19 @@ function renderUsersViewNow(caretPos = null) {
       if (!idList.length) return;
       const idSet = new Set(idList);
       ensureLabSettings(state);
-      const nowIso = new Date().toISOString();
+      const delNowMs = Date.now();
+      const nowIso = new Date(delNowMs).toISOString();
       idList.forEach((uid) => {
         const targetAth = (state.athletes || []).find((a) => a.id === uid);
         if (targetAth) {
           if (!state.deletedIds.athletes.includes(targetAth.id)) state.deletedIds.athletes.push(targetAth.id);
+          state.deletedTimestamps.athletes[String(targetAth.id)] = delNowMs;
           state.trash.athletes.unshift({
-            trashId: `tr_a_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            trashId: `tr_a_${delNowMs}_${Math.random().toString(36).slice(2, 6)}`,
             deletedAt: nowIso,
             athlete: JSON.parse(JSON.stringify(targetAth))
           });
         }
-        deleteAthleteFromCloud(uid, null);
       });
       const remaining = (state.athletes || []).filter((a) => !idSet.has(a.id));
       let createdFreshId = null;
@@ -1182,6 +1185,7 @@ function renderUsersViewNow(caretPos = null) {
         state.activeAthleteId = freshId;
         state.activeTestId = freshTest.id;
       }
+      deleteAthletesBatchFromCloud(idList, state, delNowMs);
       persist({ athleteIds: createdFreshId ? [createdFreshId] : [], syncMeta: true });
       refreshAutocompleteDatalists();
       renderHeaderAndTabs();
@@ -2518,6 +2522,7 @@ function renderTrashTabContent() {
       if (athObj?.id) {
         unmarkAthleteDeleted(athObj.id);
         state.deletedIds.athletes = (state.deletedIds.athletes || []).filter((id) => String(id) !== String(athObj.id));
+        if (state.deletedTimestamps?.athletes) delete state.deletedTimestamps.athletes[String(athObj.id)];
         const existingIdx = state.athletes.findIndex((a) => a.id === athObj.id);
         if (existingIdx >= 0) state.athletes[existingIdx] = athObj;
         else state.athletes.push(athObj);
@@ -2553,6 +2558,7 @@ function renderTrashTabContent() {
       if (tObj) {
         if (tObj.id) {
           state.deletedIds.tests = (state.deletedIds.tests || []).filter((id) => String(id) !== String(tObj.id));
+          if (state.deletedTimestamps?.tests) delete state.deletedTimestamps.tests[String(tObj.id)];
         }
         let targetAth = state.athletes.find((a) => a.id === restoredEntry.athleteId) || getActiveAthlete();
         if (targetAth) {
@@ -2968,21 +2974,33 @@ function mergeRemoteMetaIntoState(remoteMeta) {
     }
   }
 
-  // 2. Sync deletedIds across devices (respecting any local item restored after deletion)
+  // 2. Sync deletedIds & deletedTimestamps across devices (respecting any local item restored/re-imported after deletion, even if Trash was emptied!)
   const remoteDelAth = Array.isArray(remoteMeta.deletedIds?.athletes) ? remoteMeta.deletedIds.athletes.map(String) : [];
   const remoteDelTests = Array.isArray(remoteMeta.deletedIds?.tests) ? remoteMeta.deletedIds.tests.map(String) : [];
+  const remoteAthTs = remoteMeta.deletedTimestamps?.athletes || {};
+  const remoteTestTs = remoteMeta.deletedTimestamps?.tests || {};
+  let localRestoredOverridesRemote = false;
 
   const curDelAthSet = new Set((state.deletedIds.athletes || []).map(String));
   for (const dId of remoteDelAth) {
     if (!curDelAthSet.has(dId)) {
       const localActive = state.athletes.find((a) => String(a.id) === dId);
-      const matchingTrash = state.trash.athletes.find((tr) => String(tr.athlete?.id) === dId);
-      const delTime = Date.parse(matchingTrash?.deletedAt || "") || 0;
-      if (localActive && delTime > 0 && (Number(localActive.updatedAt) || 0) > delTime) {
-        continue; // Locally restored after deletion
+      const matchingTrash =
+        state.trash.athletes.find((tr) => String(tr.athlete?.id) === dId) ||
+        rTrashAthletes.find((tr) => String(tr.athlete?.id) === dId);
+      const delTime = Number(remoteAthTs[dId]) || Date.parse(matchingTrash?.deletedAt || "") || 0;
+      const locUpd = Number(localActive?.updatedAt) || 0;
+      if (localActive && delTime > 0 && locUpd > delTime) {
+        // Locally restored / JSON-reimported more recently than the deletion timestamp!
+        unmarkAthleteDeleted(dId);
+        localRestoredOverridesRemote = true;
+        continue;
       }
       curDelAthSet.add(dId);
+      if (delTime > 0) state.deletedTimestamps.athletes[dId] = delTime;
       changed = true;
+    } else if (Number(remoteAthTs[dId]) > 0 && !state.deletedTimestamps.athletes[dId]) {
+      state.deletedTimestamps.athletes[dId] = Number(remoteAthTs[dId]);
     }
   }
   state.deletedIds.athletes = Array.from(curDelAthSet);
@@ -2990,11 +3008,26 @@ function mergeRemoteMetaIntoState(remoteMeta) {
   const curDelTestSet = new Set((state.deletedIds.tests || []).map(String));
   for (const tId of remoteDelTests) {
     if (!curDelTestSet.has(tId)) {
+      const delTime = Number(remoteTestTs[tId]) || 0;
+      let locTestUpd = 0;
+      for (const a of state.athletes) {
+        const foundT = (a.tests || []).find((t) => String(t.id) === tId);
+        if (foundT) { locTestUpd = Number(foundT.updatedAt) || Number(a.updatedAt) || 0; break; }
+      }
+      if (locTestUpd > 0 && delTime > 0 && locTestUpd > delTime) {
+        localRestoredOverridesRemote = true;
+        continue;
+      }
       curDelTestSet.add(tId);
+      if (delTime > 0) state.deletedTimestamps.tests[tId] = delTime;
       changed = true;
     }
   }
   state.deletedIds.tests = Array.from(curDelTestSet);
+
+  if (localRestoredOverridesRemote) {
+    queueCloudSync({ syncMeta: true, state, delayMs: 250 });
+  }
 
   // 3. Remove any active local athletes or tests that are now marked deleted
   const beforeAthLen = state.athletes.length;
@@ -3689,7 +3722,11 @@ function bindEvents() {
           );
         }
 
+        const restoredAthIdSet = new Set();
         if (restoreDeletedOnImport) {
+          for (const id of prevDeletedAthletes) {
+            if (importedAthleteIds.has(id)) restoredAthIdSet.add(id);
+          }
           const nextDelAth = prevDeletedAthletes.filter((id) => !importedAthleteIds.has(id));
           restoredAthleteCount = prevDeletedAthletes.length - nextDelAth.length;
           state.deletedIds.athletes = nextDelAth;
@@ -3697,6 +3734,13 @@ function bindEvents() {
           const nextDelTests = prevDeletedTests.filter((id) => !importedTestIds.has(id));
           restoredTestCount = prevDeletedTests.length - nextDelTests.length;
           state.deletedIds.tests = nextDelTests;
+
+          if (state.deletedTimestamps?.athletes) {
+            for (const aid of importedAthleteIds) delete state.deletedTimestamps.athletes[aid];
+          }
+          if (state.deletedTimestamps?.tests) {
+            for (const tid of importedTestIds) delete state.deletedTimestamps.tests[tid];
+          }
 
           if (Array.isArray(state.trash?.athletes) && state.trash.athletes.length > 0) {
             state.trash.athletes = state.trash.athletes.filter(
@@ -3750,18 +3794,46 @@ function bindEvents() {
             ex.tests = mergeTestListsSmart(ex.tests || [], ia.tests || [], new Set());
             ex.updatedAt = Date.now();
           } else {
-            state.athletes.push({ ...ia, updatedAt: Number(ia.updatedAt) || Date.now() });
+            // Give freshly re-imported / restored athletes a current timestamp so they decisively win over older cloud tombstones!
+            const freshTs = Date.now();
+            const bumpedTests = Array.isArray(ia.tests)
+              ? ia.tests.map((t) => ({ ...t, updatedAt: Math.max(Number(t?.updatedAt) || 0, freshTs) }))
+              : [];
+            state.athletes.push({
+              ...ia,
+              tests: bumpedTests,
+              updatedAt: restoredAthIdSet.has(iaId) ? freshTs : Math.max(Number(ia.updatedAt) || 0, freshTs)
+            });
           }
         }
         ensureLabSettings(state);
       } else {
+        const nowTs = Date.now();
+        const activeImportIds = new Set(inc.athletes.map((a) => String(a?.id || "").trim()).filter(Boolean));
+        const activeImportTestIds = new Set();
+        const cleanedAthletes = inc.athletes.map((ia) => {
+          const ts = Math.max(Number(ia?.updatedAt) || 0, nowTs);
+          const tests = Array.isArray(ia?.tests)
+            ? ia.tests.map((t) => {
+                if (t?.id) activeImportTestIds.add(String(t.id));
+                return { ...t, updatedAt: Math.max(Number(t?.updatedAt) || 0, nowTs) };
+              })
+            : [];
+          return { ...ia, tests, updatedAt: ts };
+        });
+        for (const aid of activeImportIds) {
+          try { unmarkAthleteDeleted(aid); } catch (_) {}
+        }
+        const cleanDelAth = (inc.deletedIds?.athletes || []).map(String).filter((id) => !activeImportIds.has(id));
+        const cleanDelTests = (inc.deletedIds?.tests || []).map(String).filter((id) => !activeImportTestIds.has(id));
         state = ensureLabSettings({
-          activeAthleteId: inc.activeAthleteId || inc.athletes[0]?.id || "",
-          activeTestId: inc.activeTestId || inc.athletes[0]?.tests?.[0]?.id || "",
+          activeAthleteId: inc.activeAthleteId || cleanedAthletes[0]?.id || "",
+          activeTestId: inc.activeTestId || cleanedAthletes[0]?.tests?.[0]?.id || "",
           labSettings: inc.labSettings,
           trash: inc.trash,
-          deletedIds: inc.deletedIds,
-          athletes: inc.athletes
+          deletedIds: { athletes: cleanDelAth, tests: cleanDelTests },
+          deletedTimestamps: inc.deletedTimestamps,
+          athletes: cleanedAthletes
         });
       }
       persist({ pushAll: true });
@@ -3821,7 +3893,7 @@ function bindEvents() {
 
 function esc(s) { return String(s || "").replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;"); }
 
-const APP_BUILD_VERSION = "v167";
+const APP_BUILD_VERSION = "v168";
 const LS_LATEST_SEEN_VERSION_KEY = "vo2_latest_seen_app_version";
 let activeSwRegistration = null;
 

@@ -30,6 +30,8 @@ let lastInitParams = null;
 let reconnectInFlight = false;
 let isApplyingRemote = false;
 let hasReceivedInitialServerSnapshot = false;
+let hasSyncedRemoteMetaOnce = false;
+const pruningGhostIds = new Set();
 
 function isBrowserOffline() {
   return typeof navigator !== "undefined" && navigator.onLine === false;
@@ -48,6 +50,8 @@ let cloudTelemetry = {
 
 const recentlyDeletedAthleteIds = new Set();
 let persistentDeletedAthleteIds = new Set();
+const deletedAthleteTimestamps = new Map(); // athId -> epoch ms when deleted
+const deletedTestTimestamps = new Map();    // testId -> epoch ms when deleted
 
 // Debounced write queue + in-flight echo shield
 const pendingAthleteMap = new Map();
@@ -81,11 +85,12 @@ function recordPingSample(ms) {
   cloudTelemetry.pingHistory = [...cloudTelemetry.pingHistory.slice(-9), rounded];
 }
 
-export function markAthleteDeleted(athleteId) {
+export function markAthleteDeleted(athleteId, deletedAtMs = Date.now()) {
   if (!athleteId) return;
   const idStr = String(athleteId);
   recentlyDeletedAthleteIds.add(idStr);
   persistentDeletedAthleteIds.add(idStr);
+  deletedAthleteTimestamps.set(idStr, Number(deletedAtMs) || Date.now());
   pendingAthleteMap.delete(idStr);
 }
 
@@ -94,12 +99,28 @@ export function unmarkAthleteDeleted(athleteId) {
   const idStr = String(athleteId);
   recentlyDeletedAthleteIds.delete(idStr);
   persistentDeletedAthleteIds.delete(idStr);
+  deletedAthleteTimestamps.delete(idStr);
+  pruningGhostIds.delete(idStr);
 }
 
 export function syncDeletedIdsFromState(stateObj) {
   const list = stateObj?.deletedIds?.athletes;
   if (Array.isArray(list)) {
     persistentDeletedAthleteIds = new Set(list.map((x) => String(x)));
+  }
+  const tsAth = stateObj?.deletedTimestamps?.athletes;
+  if (tsAth && typeof tsAth === "object") {
+    for (const [k, v] of Object.entries(tsAth)) {
+      if (persistentDeletedAthleteIds.has(String(k)) && Number(v) > 0) {
+        deletedAthleteTimestamps.set(String(k), Number(v));
+      }
+    }
+  }
+  const tsTests = stateObj?.deletedTimestamps?.tests;
+  if (tsTests && typeof tsTests === "object") {
+    for (const [k, v] of Object.entries(tsTests)) {
+      if (Number(v) > 0) deletedTestTimestamps.set(String(k), Number(v));
+    }
   }
 }
 
@@ -403,12 +424,31 @@ function serializeMetaForCloud(state) {
       : null
   }));
 
+  const delAthArr = Array.from(new Set((state.deletedIds?.athletes || []).map(String)));
+  const delTestArr = Array.from(new Set((state.deletedIds?.tests || []).map(String)));
+  const outAthTs = {};
+  const stateAthTs = state.deletedTimestamps?.athletes || {};
+  for (const id of delAthArr) {
+    const tVal = Number(stateAthTs[id]) || deletedAthleteTimestamps.get(id) || 0;
+    if (tVal > 0) outAthTs[id] = tVal;
+  }
+  const outTestTs = {};
+  const stateTestTs = state.deletedTimestamps?.tests || {};
+  for (const id of delTestArr) {
+    const tVal = Number(stateTestTs[id]) || deletedTestTimestamps.get(id) || 0;
+    if (tVal > 0) outTestTs[id] = tVal;
+  }
+
   return sanitizeFirestoreValue(JSON.parse(
     JSON.stringify({
       updatedAt: Date.now(),
       deletedIds: {
-        athletes: Array.from(new Set((state.deletedIds?.athletes || []).map(String))),
-        tests: Array.from(new Set((state.deletedIds?.tests || []).map(String)))
+        athletes: delAthArr,
+        tests: delTestArr
+      },
+      deletedTimestamps: {
+        athletes: outAthTs,
+        tests: outTestTs
       },
       trash: {
         athletes: lightTrashAthletes,
@@ -420,6 +460,7 @@ function serializeMetaForCloud(state) {
 
 function stopSnapshotOnly() {
   hasReceivedInitialServerSnapshot = false;
+  hasSyncedRemoteMetaOnce = false;
   if (unsubscribeSnapshot) {
     try { unsubscribeSnapshot(); } catch {}
     unsubscribeSnapshot = null;
@@ -514,7 +555,10 @@ export async function initCloudSync({ onRemoteStateMerge, onRemoteMetaMerge, get
       if (!cloudCfg.enabled || !cloudCfg.firebaseConfig?.apiKey) return;
       if (fbDb) {
         if (!cloudCfg.requireGoogleAuth || currentUser) {
-          emitStatus("syncing", "Netværk tilbage — synkroniserer lokale ændringer...");
+          emitStatus("syncing", "Netværk tilbage — henter sletninger og synkroniserer...");
+          if (fbCoreModules) {
+            await prefetchRemoteMetaBeforeWrites(fbCoreModules, lastInitParams?.getCurrentLocalState || null);
+          }
           await flushCloudQueueNow();
           if (syncStatus !== "error") {
             emitStatus("online", "Online & synkroniseret med Firebase Cloud");
@@ -582,6 +626,7 @@ export async function initCloudSync({ onRemoteStateMerge, onRemoteMetaMerge, get
       if (getCurrentLocalState) {
         syncDeletedIdsFromState(getCurrentLocalState());
       }
+      await prefetchRemoteMetaBeforeWrites(sdk, getCurrentLocalState);
 
       const firstSnapPromise = startRealtimeListener(sdk, getCurrentLocalState, bootStartMs);
 
@@ -640,6 +685,7 @@ export async function initCloudSync({ onRemoteStateMerge, onRemoteMetaMerge, get
       if (getCurrentLocalState) {
         syncDeletedIdsFromState(getCurrentLocalState());
       }
+      await prefetchRemoteMetaBeforeWrites(sdk, getCurrentLocalState);
       await startRealtimeListener(sdk, getCurrentLocalState, bootStartMs);
 
       if (testConnection && getCurrentLocalState) {
@@ -716,6 +762,79 @@ export async function signOutFromGoogle() {
   }
 }
 
+// Pull remote `meta/sync_state` FIRST before any startup/reconnect push so an older or long-offline PC
+// absorbs cloud deletions before it is allowed to push its local athletes!
+async function prefetchRemoteMetaBeforeWrites(sdk, getCurrentLocalState) {
+  if (!fbDb || !cloudCfg.enabled || isBrowserOffline()) return;
+  try {
+    const wsId = getWorkspaceId();
+    const metaRef = sdk.doc(fbDb, "vo2_workspaces", wsId, "meta", "sync_state");
+    const snap = typeof sdk.getDocFromServer === "function"
+      ? await sdk.getDocFromServer(metaRef).catch(() => sdk.getDoc(metaRef))
+      : await sdk.getDoc(metaRef);
+    if (snap && snap.exists()) {
+      const metaData = snap.data();
+      if (metaData && remoteMetaCallback) {
+        isApplyingRemote = true;
+        try {
+          remoteMetaCallback(metaData);
+        } finally {
+          isApplyingRemote = false;
+        }
+      }
+      if (getCurrentLocalState) {
+        syncDeletedIdsFromState(getCurrentLocalState());
+        for (const delId of persistentDeletedAthleteIds) {
+          pendingAthleteMap.delete(String(delId));
+        }
+      }
+    }
+    hasSyncedRemoteMetaOnce = true;
+  } catch (err) {
+    console.warn("Kunne ikke forhåndslæse meta/sync_state:", err);
+  }
+}
+
+// Automatically delete ghost athlete documents from Firestore if their ID is in persistentDeletedAthleteIds
+async function pruneGhostAthletesFromCloud(sdk, ghostIds = []) {
+  if (!fbDb || !sdk || !canWriteToCloud() || isBrowserOffline()) return 0;
+  const uniqueIds = Array.from(new Set((ghostIds || []).map(String).filter((id) => id && !pruningGhostIds.has(id))));
+  if (!uniqueIds.length) return 0;
+
+  uniqueIds.forEach((id) => pruningGhostIds.add(id));
+  const wsId = getWorkspaceId();
+  let deletedCount = 0;
+
+  try {
+    const CHUNK = 350; // Firestore writeBatch limit is 500 ops
+    for (let i = 0; i < uniqueIds.length; i += CHUNK) {
+      const slice = uniqueIds.slice(i, i + CHUNK);
+      if (typeof sdk.writeBatch === "function") {
+        const batch = sdk.writeBatch(fbDb);
+        for (const id of slice) {
+          // Double-check it wasn't just unmarked/restored
+          if (!persistentDeletedAthleteIds.has(id)) continue;
+          batch.delete(sdk.doc(fbDb, "vo2_workspaces", wsId, "athletes", id));
+          deletedCount++;
+        }
+        await batch.commit();
+      } else {
+        await Promise.all(
+          slice
+            .filter((id) => persistentDeletedAthleteIds.has(id))
+            .map((id) => sdk.deleteDoc(sdk.doc(fbDb, "vo2_workspaces", wsId, "athletes", id)))
+        );
+        deletedCount += slice.length;
+      }
+    }
+  } catch (err) {
+    console.warn("Kunne ikke fjerne spøgelses-dokumenter i Firestore:", err);
+  } finally {
+    uniqueIds.forEach((id) => pruningGhostIds.delete(id));
+  }
+  return deletedCount;
+}
+
 function startRealtimeListener(sdk, getCurrentLocalState, bootStartMs = performance.now()) {
   stopSnapshotOnly();
   if (!fbDb || !cloudCfg.enabled) return Promise.resolve();
@@ -733,6 +852,7 @@ function startRealtimeListener(sdk, getCurrentLocalState, bootStartMs = performa
     metaRef,
     (docSnap) => {
       if (!docSnap.exists()) return;
+      hasSyncedRemoteMetaOnce = true;
       const metaData = docSnap.data();
       if (metaData && remoteMetaCallback) {
         isApplyingRemote = true;
@@ -740,6 +860,12 @@ function startRealtimeListener(sdk, getCurrentLocalState, bootStartMs = performa
           remoteMetaCallback(metaData);
         } finally {
           isApplyingRemote = false;
+        }
+      }
+      if (getCurrentLocalState) {
+        syncDeletedIdsFromState(getCurrentLocalState());
+        for (const delId of persistentDeletedAthleteIds) {
+          pendingAthleteMap.delete(String(delId));
         }
       }
     },
@@ -754,7 +880,6 @@ function startRealtimeListener(sdk, getCurrentLocalState, bootStartMs = performa
     { includeMetadataChanges: true },
     (snapshot) => {
       const fromCache = Boolean(snapshot.metadata?.fromCache);
-      cloudTelemetry.remoteAthleteCount = snapshot.size;
 
       if (!fromCache && !hasReceivedInitialServerSnapshot) {
         hasReceivedInitialServerSnapshot = true;
@@ -768,8 +893,36 @@ function startRealtimeListener(sdk, getCurrentLocalState, bootStartMs = performa
         cloudTelemetry.fromLocalCacheFirst = true;
       }
 
-      // Incremental optimization: after initial full merge, only merge modified/added docs (`docChanges()`) instead of re-diffing all 30+ athletes!
+      // Incremental optimization: after initial full merge, only merge modified/added docs (`docChanges()`) instead of re-diffing all athletes!
       const docsToMerge = [];
+      const ghostDocIdsToPurge = [];
+      let ghostCountInSnapshot = 0;
+
+      // Count & collect any ghost documents sitting in Firestore whose ID is already in persistentDeletedAthleteIds
+      snapshot.forEach((docSnap) => {
+        const docId = String(docSnap.id || docSnap.data()?.id || "");
+        if (docId && (persistentDeletedAthleteIds.has(docId) || recentlyDeletedAthleteIds.has(docId))) {
+          ghostCountInSnapshot++;
+          if (!fromCache && hasSyncedRemoteMetaOnce && !docSnap.metadata?.hasPendingWrites) {
+            const data = docSnap.data();
+            const docUpd = Number(data?.updatedAt) || 0;
+            const delAt = deletedAthleteTimestamps.get(docId) || 0;
+            // Allow genuine re-import/restore from another updated client if its updatedAt is strictly newer than our deletion timestamp!
+            if (delAt > 0 && docUpd > delAt + 1500) {
+              unmarkAthleteDeleted(docId);
+            } else {
+              ghostDocIdsToPurge.push(docSnap.id);
+            }
+          }
+        }
+      });
+
+      cloudTelemetry.remoteAthleteCount = Math.max(0, snapshot.size - ghostCountInSnapshot);
+
+      if (ghostDocIdsToPurge.length > 0) {
+        pruneGhostAthletesFromCloud(sdk, ghostDocIdsToPurge);
+      }
+
       const changes = typeof snapshot.docChanges === "function" ? snapshot.docChanges() : null;
       const useIncremental = hasReceivedInitialServerSnapshot && changes && changes.length > 0 && changes.length < snapshot.size;
 
@@ -778,7 +931,7 @@ function startRealtimeListener(sdk, getCurrentLocalState, bootStartMs = performa
           if (ch.type === "added" || ch.type === "modified") {
             if (ch.doc.metadata?.hasPendingWrites) continue;
             const data = ch.doc.data();
-            const idStr = String(data?.id || "");
+            const idStr = String(data?.id || ch.doc.id || "");
             const incTime = Number(data?.updatedAt) || 0;
             if (
               data &&
@@ -795,7 +948,7 @@ function startRealtimeListener(sdk, getCurrentLocalState, bootStartMs = performa
         snapshot.forEach((docSnap) => {
           if (docSnap.metadata?.hasPendingWrites) return;
           const data = docSnap.data();
-          const idStr = String(data?.id || "");
+          const idStr = String(data?.id || docSnap.id || "");
           const incTime = Number(data?.updatedAt) || 0;
           if (
             data &&
@@ -919,7 +1072,7 @@ export async function flushCloudQueueNow() {
 
     if (metaStateToPush) {
       const metaRef = sdk.doc(fbDb, "vo2_workspaces", wsId, "meta", "sync_state");
-      writes.push(sdk.setDoc(metaRef, serializeMetaForCloud(metaStateToPush), { merge: true }));
+      writes.push(sdk.setDoc(metaRef, serializeMetaForCloud(metaStateToPush)));
     }
 
     await Promise.all(writes);
@@ -967,21 +1120,29 @@ export async function pushFullStateToCloud(state) {
     const sdk = fbCoreModules;
     const t0 = performance.now();
 
+    if (!hasSyncedRemoteMetaOnce) {
+      await prefetchRemoteMetaBeforeWrites(sdk, () => state);
+    }
     syncDeletedIdsFromState(state);
     const activeAthletesToPush = (state.athletes || []).filter(
       (ath) => ath?.id && !persistentDeletedAthleteIds.has(String(ath.id))
     );
 
-    const writes = activeAthletesToPush.map((ath) => {
-      const cleanAth = serializeAthleteForCloud(ath);
-      const docRef = sdk.doc(fbDb, "vo2_workspaces", wsId, "athletes", String(ath.id));
-      return sdk.setDoc(docRef, cleanAth);
-    });
-
     const metaRef = sdk.doc(fbDb, "vo2_workspaces", wsId, "meta", "sync_state");
-    writes.push(sdk.setDoc(metaRef, serializeMetaForCloud(state), { merge: true }));
+    await sdk.setDoc(metaRef, serializeMetaForCloud(state));
 
-    await Promise.all(writes);
+    // Push active athletes in safe chunks of 250 so 350+ athletes never overwhelm browser connections
+    const WRITE_CHUNK = 250;
+    for (let i = 0; i < activeAthletesToPush.length; i += WRITE_CHUNK) {
+      const slice = activeAthletesToPush.slice(i, i + WRITE_CHUNK);
+      await Promise.all(
+        slice.map((ath) => {
+          const cleanAth = serializeAthleteForCloud(ath);
+          const docRef = sdk.doc(fbDb, "vo2_workspaces", wsId, "athletes", String(ath.id));
+          return sdk.setDoc(docRef, cleanAth);
+        })
+      );
+    }
     recordPingSample(performance.now() - t0);
     cloudTelemetry.lastSyncAt = Date.now();
     cloudTelemetry.remoteAthleteCount = activeAthletesToPush.length;
@@ -994,22 +1155,29 @@ export async function pushFullStateToCloud(state) {
   }
 }
 
-export async function deleteAthleteFromCloud(athleteId, stateForMeta = null) {
-  if (!athleteId) return false;
-  markAthleteDeleted(athleteId);
-  if (stateForMeta) {
-    queueCloudSync({ syncMeta: true, state: stateForMeta });
+export async function deleteAthletesBatchFromCloud(athleteIds = [], stateForMeta = null, deletedAtMs = Date.now()) {
+  const ids = Array.from(new Set((athleteIds || []).filter(Boolean).map(String)));
+  if (!ids.length) return false;
+  for (const id of ids) {
+    markAthleteDeleted(id, deletedAtMs);
   }
-  if (!cloudCfg.enabled || !fbDb || !fbCoreModules) return false;
+  if (stateForMeta) {
+    queueCloudSync({ syncMeta: true, state: stateForMeta, delayMs: 120 });
+  }
+  if (!cloudCfg.enabled || !fbDb || !fbCoreModules || isBrowserOffline()) return false;
   if (cloudCfg.requireGoogleAuth && (!currentUser || !isEmailAllowed(currentUser.email))) return false;
   try {
-    const wsId = getWorkspaceId();
-    await fbCoreModules.deleteDoc(fbCoreModules.doc(fbDb, "vo2_workspaces", wsId, "athletes", String(athleteId)));
-    return true;
+    const pruned = await pruneGhostAthletesFromCloud(fbCoreModules, ids);
+    return pruned > 0;
   } catch (err) {
-    console.warn("Kunne ikke slette udøver i skyen:", err);
+    console.warn("Kunne ikke batch-slette udøvere i skyen:", err);
     return false;
   }
+}
+
+export async function deleteAthleteFromCloud(athleteId, stateForMeta = null, deletedAtMs = Date.now()) {
+  if (!athleteId) return false;
+  return deleteAthletesBatchFromCloud([athleteId], stateForMeta, deletedAtMs);
 }
 
 export async function getFirestoreForLiveCapture(customConfig = null) {

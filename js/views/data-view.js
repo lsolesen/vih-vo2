@@ -1,12 +1,12 @@
-import { openHostIpadQrModal, ensureHostLiveCaptureSync } from "../ipad-helper.js?v=167";
-import { installGlobalFocusGuard, restorePendingFocus, captureCurrentFocusBeforeRender } from "../focus-guard.js?v=167";
+import { openHostIpadQrModal, ensureHostLiveCaptureSync } from "../ipad-helper.js?v=168";
+import { installGlobalFocusGuard, restorePendingFocus, captureCurrentFocusBeforeRender } from "../focus-guard.js?v=168";
 // js/views/data-view.js — Tab 1: Compact session strip, Innocor upload (updates athlete profile & theoretical HRmax), interactive timeline + step & max table
-import { parseInnocorCsv, parseInnocorFile, ensureMonotonicInnocorTimeline, parsePastedStepsFromOldSheet, autoDetectStepIntervals, autoSliceContinuousStepIntervals, autoSliceContinuousRampIntervals, detectPauseSplitInSingleInnocor, extractStepAveragesFromInnocor, findRowRangeByEndTime, findPeakVo2Window } from "../innocor-parser.js?v=167";
-import { ensureMaxPhaseOnTest } from "../storage.js?v=167";
-import { parseSrmText, parseSrmFile, analyzeSrmAllOut, analyzeSrmPeakSprints, computeBestRollingSprintWindow, svgSrmAllOutSparkline, packCompactSrmRaw, getSrmRawCount, encodeSrmTupleString, decodeSrmTupleEntry } from "../srm-parser.js?v=167";
-import { analyzeTest, calcTheoreticalMaxHr } from "../physiology.js?v=167";
-import { svgInnocorTimeline } from "../charts-svg.js?v=167";
-import { buildAnomalyAlertsHtml, bindAnomalyAlertEvents } from "../anomaly-banner.js?v=167";
+import { parseInnocorCsv, parseInnocorFile, ensureMonotonicInnocorTimeline, parsePastedStepsFromOldSheet, autoDetectStepIntervals, autoSliceContinuousStepIntervals, autoSliceContinuousRampIntervals, detectPauseSplitInSingleInnocor, extractStepAveragesFromInnocor, findRowRangeByEndTime, findPeakVo2Window } from "../innocor-parser.js?v=168";
+import { ensureMaxPhaseOnTest } from "../storage.js?v=168";
+import { parseSrmText, parseSrmFile, analyzeSrmAllOut, analyzeSrmPeakSprints, computeBestRollingSprintWindow, svgSrmAllOutSparkline, packCompactSrmRaw, getSrmRawCount, encodeSrmTupleString, decodeSrmTupleEntry } from "../srm-parser.js?v=168";
+import { analyzeTest, calcTheoreticalMaxHr } from "../physiology.js?v=168";
+import { svgInnocorTimeline } from "../charts-svg.js?v=168";
+import { buildAnomalyAlertsHtml, bindAnomalyAlertEvents } from "../anomaly-banner.js?v=168";
 
 let showExtraStepTableCols = false;
 

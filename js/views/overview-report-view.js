@@ -1,9 +1,9 @@
-import { areTestsSameProtocolKind } from "../storage.js?v=167";
+import { areTestsSameProtocolKind } from "../storage.js?v=168";
 // js/views/overview-report-view.js — Tab 4: Clean Overview & Athlete Feedback Report (Photo / PNG / PDF)
-import { analyzeTest, calcTheoreticalMaxHr, speedToPaceMmSs } from "../physiology.js?v=167";
-import { svgLactateAndHrChart, svgFatChoAreaChart, svgHrAndVo2Chart, buildTaylorTrafficLightsHtml, svgHighResMaxGasChart, svgCyclingPowerProfileChart } from "../charts-svg.js?v=167";
-import { buildZonesTablesHtml } from "./zones-view.js?v=167";
-import { buildAnomalyAlertsHtml, bindAnomalyAlertEvents } from "../anomaly-banner.js?v=167";
+import { analyzeTest, calcTheoreticalMaxHr, speedToPaceMmSs } from "../physiology.js?v=168";
+import { svgLactateAndHrChart, svgFatChoAreaChart, svgHrAndVo2Chart, buildTaylorTrafficLightsHtml, svgHighResMaxGasChart, svgCyclingPowerProfileChart } from "../charts-svg.js?v=168";
+import { buildZonesTablesHtml } from "./zones-view.js?v=168";
+import { buildAnomalyAlertsHtml, bindAnomalyAlertEvents } from "../anomaly-banner.js?v=168";
 
 const KOND_NORMS_MALE = [
   { ageGroup: "5-14", minAge: 5, maxAge: 14, cuts: [38, 43, 51, 56] },
