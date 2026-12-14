@@ -104,6 +104,9 @@ export function syncDeletedIdsFromState(stateObj) {
 }
 
 export function loadCloudConfig() {
+  if (typeof window === "undefined" || typeof localStorage === "undefined") {
+    return { ...DEFAULT_CLOUD_CFG };
+  }
   try {
     const raw = localStorage.getItem(CLOUD_CFG_KEY);
     if (!raw) return { ...DEFAULT_CLOUD_CFG };
@@ -1030,4 +1033,44 @@ export async function getFirestoreForLiveCapture(customConfig = null) {
     fbDb = getOrInitFirestore(sdk, fbApp, { forceLongPolling: Boolean(cloudCfg.forceLongPolling), usePersistentCache: true });
   }
   return { sdk, db: fbDb, config: cfg };
+}
+
+export const FIRESTORE_MAX_DOC_BYTES = 1048576; // 1 MiB Firestore document limit
+
+// Read-only capacity check: measures serialized cloud document sizes WITHOUT modifying state or data
+export function inspectCloudPayloadSizes(state, { warnRatio = 0.75, criticalRatio = 0.90 } = {}) {
+  const enc = new TextEncoder();
+  const byteLen = (obj) => enc.encode(JSON.stringify(obj)).length;
+  const warnings = [];
+  let level = "ok";
+  const bump = (next) => {
+    if (next === "critical" || (next === "warning" && level === "ok")) level = next;
+  };
+
+  const athleteDocs = (state?.athletes || []).map((ath) => {
+    const bytes = byteLen(serializeAthleteForCloud(ath));
+    const ratio = bytes / FIRESTORE_MAX_DOC_BYTES;
+    const name = ath?.profile?.name || ath?.id || "Udøver";
+    if (ratio >= criticalRatio) {
+      bump("critical");
+      warnings.push(`${name}: Cloud-dokument er på ${(bytes / 1024).toFixed(0)} KB (${(ratio * 100).toFixed(0)}% af 1 MB Firestore-loft).`);
+    } else if (ratio >= warnRatio) {
+      bump("warning");
+      warnings.push(`${name}: Cloud-dokument nærmer sig 1 MB-loftet (${(bytes / 1024).toFixed(0)} KB · ${(ratio * 100).toFixed(0)}%).`);
+    }
+    return { id: ath?.id, name, bytes, ratio };
+  });
+
+  const metaBytes = state ? byteLen(serializeMetaForCloud(state)) : 0;
+  const metaRatio = metaBytes / FIRESTORE_MAX_DOC_BYTES;
+  if (metaRatio >= criticalRatio) {
+    bump("critical");
+    warnings.push(`Papirkurv/metadata fylder ${(metaBytes / 1024).toFixed(0)} KB (${(metaRatio * 100).toFixed(0)}% af 1 MB). Tøm papirkurven snart.`);
+  } else if (metaRatio >= warnRatio) {
+    bump("warning");
+    warnings.push(`Papirkurv/metadata nærmer sig 1 MB (${(metaBytes / 1024).toFixed(0)} KB).`);
+  }
+
+  const largestAthlete = athleteDocs.reduce((best, cur) => (!best || cur.bytes > best.bytes ? cur : best), null);
+  return { level, largestAthlete, metaBytes, metaRatio, athleteDocs, warnings };
 }

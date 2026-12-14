@@ -2,9 +2,9 @@
 const STORAGE_KEY = "vo2_lab_state";
 
 export const STATIC_DEFAULT_LOGO_CANDIDATES = [
-  "/assets/default-logo.svg",
-  "assets/default-logo.svg",
   "./assets/default-logo.svg",
+  "assets/default-logo.svg",
+  "/assets/default-logo.svg",
   "default-logo.svg",
   "./default-logo.svg",
   "/default-logo.svg",
@@ -700,7 +700,7 @@ const STORE_META = "meta";
 const META_RECORD_KEY = "app_meta";
 
 const TAB_INSTANCE_ID = `tab_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-const idbBroadcast = typeof BroadcastChannel !== "undefined"
+const idbBroadcast = typeof window !== "undefined" && typeof BroadcastChannel !== "undefined"
   ? new BroadcastChannel("vo2_lab_idb_sync_v1")
   : null;
 
@@ -1287,25 +1287,93 @@ export async function flushPrimaryStorageNow() {
   } catch {}
 }
 
+export function estimateLocalStorageBytes() {
+  if (typeof window === "undefined" || typeof localStorage === "undefined") return null;
+  try {
+    let totalChars = 0;
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i) || "";
+      const v = localStorage.getItem(k) || "";
+      totalChars += k.length + v.length;
+    }
+    // UTF-16 code units in browser localStorage (~2 bytes per char)
+    return totalChars * 2;
+  } catch {
+    return null;
+  }
+}
+
+export function evaluateStorageHealth({
+  usageBytes = null,
+  quotaBytes = null,
+  localStorageBytes = null,
+  localStorageQuotaBytes = 5 * 1024 * 1024,
+  warnRatio = 0.75,
+  criticalRatio = 0.90
+} = {}) {
+  const warnings = [];
+  let level = "ok"; // 'ok' | 'warning' | 'critical'
+
+  const bump = (next) => {
+    if (next === "critical" || (next === "warning" && level === "ok")) level = next;
+  };
+
+  const quotaRatio =
+    typeof usageBytes === "number" && typeof quotaBytes === "number" && quotaBytes > 0
+      ? usageBytes / quotaBytes
+      : null;
+
+  if (quotaRatio !== null) {
+    if (quotaRatio >= criticalRatio) {
+      bump("critical");
+      warnings.push(`Browserlager er næsten fyldt (${(quotaRatio * 100).toFixed(1)}%). Eksportér en JSON-backup.`);
+    } else if (quotaRatio >= warnRatio) {
+      bump("warning");
+      warnings.push(`Browserlager nærmer sig grænsen (${(quotaRatio * 100).toFixed(1)}%).`);
+    }
+  }
+
+  const lsRatio =
+    typeof localStorageBytes === "number" && localStorageQuotaBytes > 0
+      ? localStorageBytes / localStorageQuotaBytes
+      : null;
+
+  if (lsRatio !== null) {
+    if (lsRatio >= criticalRatio) {
+      bump("critical");
+      warnings.push(`localStorage er næsten fyldt (${(lsRatio * 100).toFixed(1)}% af ~5 MB).`);
+    } else if (lsRatio >= warnRatio) {
+      bump("warning");
+      warnings.push(`localStorage er over ${(warnRatio * 100).toFixed(0)}% fyldt (${(lsRatio * 100).toFixed(1)}%).`);
+    }
+  }
+
+  return { level, quotaRatio, localStorageRatio: lsRatio, warnings };
+}
+
 export async function getStorageStats() {
   let usageBytes = null;
   let quotaBytes = null;
   let persisted = false;
   try {
-    if (navigator.storage?.estimate) {
+    if (typeof navigator !== "undefined" && navigator.storage?.estimate) {
       const est = await navigator.storage.estimate();
       usageBytes = est.usage ?? null;
       quotaBytes = est.quota ?? null;
     }
-    if (navigator.storage?.persisted) {
+    if (typeof navigator !== "undefined" && navigator.storage?.persisted) {
       persisted = await navigator.storage.persisted();
     }
   } catch {}
+  const localStorageBytes = estimateLocalStorageBytes();
+  const health = evaluateStorageHealth({ usageBytes, quotaBytes, localStorageBytes });
   return {
     engine: idbAvailable ? "IndexedDB" : "localStorage (fallback)",
     usageBytes,
     quotaBytes,
-    persisted
+    localStorageBytes,
+    persisted,
+    health
   };
 }
 

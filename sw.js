@@ -1,6 +1,6 @@
-// sw.js — Sikker PWA Service Worker til VO2 & Laktat Test-Lab (v166)
-const APP_VERSION = "v166";
-const CACHE_NAME = "vo2-test-lab-v166";
+// sw.js — Sikker PWA Service Worker til VO2 & Laktat Test-Lab (v167)
+const APP_VERSION = "v167";
+const CACHE_NAME = "vo2-test-lab-v167";
 const CDN_CACHE_NAME = "vo2-test-lab-cdn-v1";
 const ALLOWED_CDN_ORIGINS = new Set([
   "https://cdn.sheetjs.com",
@@ -14,42 +14,30 @@ const PRECACHE_ASSETS = [
   "./assets/pwa-icon.svg",
   "./assets/default-logo.svg",
   "./data/sample-tests.json",
-  "./css/base.css?v=166",
-  "./css/layout.css?v=166",
-  "./css/components.css?v=166",
-  "./css/charts.css?v=166",
-  "./css/feedback-print.css?v=166",
-  "./js/anomaly-banner.js?v=166",
-  "./js/app.js?v=166",
-  "./js/charts-svg.js?v=166",
-  "./js/cloud-sync.js?v=166",
-  "./js/comparison.js?v=166",
-  "./js/diagnostics.js?v=166",
-  "./js/feedback-sheet.js?v=166",
-  "./js/focus-guard.js?v=166",
-  "./js/innocor-parser.js?v=166",
-  "./js/ipad-helper.js?v=166",
-  "./js/lactate-zones.js?v=166",
-  "./js/physiology.js?v=166",
-  "./js/qr-svg.js?v=166",
-  "./js/srm-parser.js?v=166",
-  "./js/storage.js?v=166",
-  "./js/views/analysis-view.js?v=166",
-  "./js/views/athletes-view.js?v=166",
-  "./js/views/compare-view.js?v=166",
-  "./js/views/comparison-view.js?v=166",
-  "./js/views/data-view.js?v=166",
-  "./js/views/diagnostics-view.js?v=166",
-  "./js/views/innocor-view.js?v=166",
-  "./js/views/lab-analytics-view.js?v=166",
-  "./js/views/lactate-view.js?v=166",
-  "./js/views/overview-report-view.js?v=166",
-  "./js/views/overview-view.js?v=166",
-  "./js/views/settings-view.js?v=166",
-  "./js/views/setup-view.js?v=166",
-  "./js/views/tests-hub-view.js?v=166",
-  "./js/views/users-view.js?v=166",
-  "./js/views/zones-view.js?v=166"
+  "./css/base.css?v=167",
+  "./css/layout.css?v=167",
+  "./css/components.css?v=167",
+  "./css/charts.css?v=167",
+  "./css/feedback-print.css?v=167",
+  "./js/anomaly-banner.js?v=167",
+  "./js/app.js?v=167",
+  "./js/charts-svg.js?v=167",
+  "./js/cloud-sync.js?v=167",
+  "./js/focus-guard.js?v=167",
+  "./js/innocor-parser.js?v=167",
+  "./js/ipad-helper.js?v=167",
+  "./js/physiology.js?v=167",
+  "./js/qr-svg.js?v=167",
+  "./js/srm-parser.js?v=167",
+  "./js/storage.js?v=167",
+  "./js/views/analysis-view.js?v=167",
+  "./js/views/compare-view.js?v=167",
+  "./js/views/data-view.js?v=167",
+  "./js/views/lab-analytics-view.js?v=167",
+  "./js/views/overview-report-view.js?v=167",
+  "./js/views/tests-hub-view.js?v=167",
+  "./js/views/users-view.js?v=167",
+  "./js/views/zones-view.js?v=167"
 ];
 
 self.addEventListener("install", (event) => {

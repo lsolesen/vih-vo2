@@ -1,18 +1,18 @@
-import { unpackSrmRawRows, getSrmRawCount } from "./srm-parser.js?v=166";
-import { isIpadHelperMode, initIpadHelperMode, buildFirestoreLiveCaptureRuleSnippet, cleanupExpiredLiveCaptures } from "./ipad-helper.js?v=166";
-import { installGlobalFocusGuard } from "./focus-guard.js?v=166";
+import { unpackSrmRawRows, getSrmRawCount } from "./srm-parser.js?v=167";
+import { isIpadHelperMode, initIpadHelperMode, buildFirestoreLiveCaptureRuleSnippet, cleanupExpiredLiveCaptures } from "./ipad-helper.js?v=167";
+import { installGlobalFocusGuard } from "./focus-guard.js?v=167";
 // js/app.js — Main application controller (v19: Equipment & Tester tracking, Start-Speed Wizard, Deep Single-Test Physiology & Cross-Athlete Lab Analytics)
-import { loadState, saveState, initPrimaryStorage, flushPrimaryStorageNow, getStorageStats, onCrossTabStorageUpdate, ensureLabSettings, getSeedState, resetStorageToSeed, clearStorageCompletely, createTestOption, PROTOCOLS_BY_MODALITY, parseAthleteTags, normalizeSexValue, isExampleAthlete, isArchivedAthlete, areTestsSameProtocolKind, STATIC_DEFAULT_LOGO_CANDIDATES } from "./storage.js?v=166";
-import { renderTestsHubPage } from "./views/tests-hub-view.js?v=166";
-import { analyzeTest, calcTheoreticalMaxHr, calculateWizardProtocol, speedToPaceMmSs } from "./physiology.js?v=166";
-import { renderDataPage } from "./views/data-view.js?v=166";
-import { renderAnalysisPage } from "./views/analysis-view.js?v=166";
-import { renderZonesPage } from "./views/zones-view.js?v=166";
-import { renderOverviewReportPage } from "./views/overview-report-view.js?v=166";
-import { renderComparePage } from "./views/compare-view.js?v=166";
-import { renderUsersPage } from "./views/users-view.js?v=166";
-import { renderLabAnalyticsPage } from "./views/lab-analytics-view.js?v=166";
-import { initCloudSync, getCloudState, saveCloudConfig, parseFirebaseConfigInput, onCloudStatusChange, pushFullStateToCloud, queueCloudSync, deleteAthleteFromCloud, unmarkAthleteDeleted, syncDeletedIdsFromState, signInWithGoogle, signOutFromGoogle, stopCloudSync, pingCloudNow } from "./cloud-sync.js?v=166";
+import { loadState, saveState, initPrimaryStorage, flushPrimaryStorageNow, getStorageStats, onCrossTabStorageUpdate, ensureLabSettings, getSeedState, resetStorageToSeed, clearStorageCompletely, createTestOption, PROTOCOLS_BY_MODALITY, parseAthleteTags, normalizeSexValue, isExampleAthlete, isArchivedAthlete, areTestsSameProtocolKind, STATIC_DEFAULT_LOGO_CANDIDATES } from "./storage.js?v=167";
+import { renderTestsHubPage } from "./views/tests-hub-view.js?v=167";
+import { analyzeTest, calcTheoreticalMaxHr, calculateWizardProtocol, speedToPaceMmSs } from "./physiology.js?v=167";
+import { renderDataPage } from "./views/data-view.js?v=167";
+import { renderAnalysisPage } from "./views/analysis-view.js?v=167";
+import { renderZonesPage } from "./views/zones-view.js?v=167";
+import { renderOverviewReportPage } from "./views/overview-report-view.js?v=167";
+import { renderComparePage } from "./views/compare-view.js?v=167";
+import { renderUsersPage } from "./views/users-view.js?v=167";
+import { renderLabAnalyticsPage } from "./views/lab-analytics-view.js?v=167";
+import { initCloudSync, getCloudState, saveCloudConfig, parseFirebaseConfigInput, onCloudStatusChange, pushFullStateToCloud, queueCloudSync, deleteAthleteFromCloud, unmarkAthleteDeleted, syncDeletedIdsFromState, signInWithGoogle, signOutFromGoogle, stopCloudSync, pingCloudNow, inspectCloudPayloadSizes } from "./cloud-sync.js?v=167";
 
 const TAB_ACTIVE_SEL_KEY = "vo2_tab_active_selection_v1";
 
@@ -63,14 +63,14 @@ function stripEmailsFromText(str) {
 function getEffectiveReportLogo() {
   const br = state.labSettings?.branding || {};
   if (br.customLogoDataUrl && br.customLogoDataUrl.startsWith("data:image/")) {
-    return { src: br.customLogoDataUrl, fallbackUrl: detectedStaticLogo?.rawPath || "/assets/default-logo.svg", sourceLabel: "Uploadet i indstillinger" };
+    return { src: br.customLogoDataUrl, fallbackUrl: detectedStaticLogo?.rawPath || "./assets/default-logo.svg", sourceLabel: "Uploadet i indstillinger" };
   }
   if (detectedStaticLogo?.src) {
     return { src: detectedStaticLogo.src, fallbackUrl: detectedStaticLogo.rawPath, sourceLabel: `Standardfil (${detectedStaticLogo.path})` };
   }
   if (!staticLogoProbeFinished) {
-    // Immediate direct URL while async probe is still running
-    return { src: "/assets/default-logo.svg", fallbackUrl: "assets/default-logo.svg", sourceLabel: "Indlæser standardfil..." };
+    // Immediate relative URL while async probe is still running (works on both root & GitHub Pages subpaths)
+    return { src: "./assets/default-logo.svg", fallbackUrl: "assets/default-logo.svg", sourceLabel: "Indlæser standardfil..." };
   }
   return { src: "", fallbackUrl: "", sourceLabel: "Ingen standardfil fundet i assets/" };
 }
@@ -2593,8 +2593,25 @@ async function refreshStorageStatsBanner() {
     const usedTxt = fmtMb(st.usageBytes);
     const quotaTxt = st.quotaBytes ? (st.quotaBytes >= 1024 ** 3 ? `${(st.quotaBytes / (1024 ** 3)).toFixed(1)} GB` : fmtMb(st.quotaBytes)) : null;
     const capPart = usedTxt && quotaTxt ? ` · Brugt: ${usedTxt} af ${quotaTxt}` : (usedTxt ? ` · Brugt: ${usedTxt}` : "");
-    el.textContent = `🟢 Primært lager: ${st.engine} (${(state.athletes || []).length} udøvere · ${totalTests} tests${capPart})`;
+
+    const cloudEnabled = Boolean(getCloudState()?.config?.enabled);
+    const cloudCheck = cloudEnabled ? inspectCloudPayloadSizes(state) : { level: "ok", warnings: [], largestAthlete: null };
+    const allWarnings = [...(st.health?.warnings || []), ...(cloudCheck.warnings || [])];
+    const isCrit = st.health?.level === "critical" || cloudCheck.level === "critical";
+    const isWarn = !isCrit && (st.health?.level === "warning" || cloudCheck.level === "warning");
+
+    const maxCloudPart = cloudEnabled && cloudCheck.largestAthlete
+      ? ` · Største Cloud-dok: ${(cloudCheck.largestAthlete.bytes / 1024).toFixed(0)} KB / 1024 KB`
+      : "";
+
+    const icon = isCrit ? "🔴" : isWarn ? "🟡" : "🟢";
+    const pillCls = isCrit ? "st-error" : isWarn ? "st-offline" : "st-online";
+    el.className = `cloud-status-pill ${pillCls} mb-8`;
+    const warnSuffix = allWarnings.length ? ` — ⚠ ${allWarnings[0]}` : "";
+    el.textContent = `${icon} Primært lager: ${st.engine} (${(state.athletes || []).length} udøvere · ${totalTests} tests${capPart}${maxCloudPart})${warnSuffix}`;
+    el.title = allWarnings.length ? allWarnings.join("\n") : "Lagerkapacitet er sund";
   } catch {
+    el.className = "cloud-status-pill st-online mb-8";
     el.textContent = "🟢 Primært lager: IndexedDB";
   }
 }
@@ -3804,7 +3821,7 @@ function bindEvents() {
 
 function esc(s) { return String(s || "").replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;"); }
 
-const APP_BUILD_VERSION = "v166";
+const APP_BUILD_VERSION = "v167";
 const LS_LATEST_SEEN_VERSION_KEY = "vo2_latest_seen_app_version";
 let activeSwRegistration = null;
 
