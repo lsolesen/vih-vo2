@@ -21,13 +21,19 @@ let unsubscribeSnapshot = null;
 let unsubscribeMetaSnapshot = null;
 let unsubscribeAuth = null;
 let currentUser = null;
-let syncStatus = "local"; // 'local' | 'online' | 'syncing' | 'auth_required' | 'error'
+let syncStatus = "local"; // 'local' | 'online' | 'syncing' | 'auth_required' | 'offline' | 'error'
 let syncMessage = "Kun lokal lagring (Cloud slået fra)";
 let statusListeners = [];
 let remoteDataCallback = null;
 let remoteMetaCallback = null;
+let lastInitParams = null;
+let reconnectInFlight = false;
 let isApplyingRemote = false;
 let hasReceivedInitialServerSnapshot = false;
+
+function isBrowserOffline() {
+  return typeof navigator !== "undefined" && navigator.onLine === false;
+}
 
 // Live Connection Telemetry for the Visual Cloud Dashboard
 let cloudTelemetry = {
@@ -448,6 +454,11 @@ export async function pingCloudNow() {
   if (!cloudCfg.enabled || !cloudCfg.firebaseConfig?.apiKey) {
     return { ok: false, pingMs: null, message: "Cloud er ikke slået til." };
   }
+  if (isBrowserOffline()) {
+    const msg = "Offline — gemmer lokalt og synkroniserer automatisk ved netværk";
+    emitStatus("offline", msg);
+    return { ok: false, pingMs: null, offline: true, message: msg };
+  }
   try {
     const sdk = await loadFirebaseCoreSdk();
     if (!fbDb) {
@@ -481,31 +492,54 @@ export async function pingCloudNow() {
 export async function initCloudSync({ onRemoteStateMerge, onRemoteMetaMerge, getCurrentLocalState, testConnection = false }) {
   remoteDataCallback = onRemoteStateMerge;
   if (onRemoteMetaMerge) remoteMetaCallback = onRemoteMetaMerge;
+  lastInitParams = { onRemoteStateMerge, onRemoteMetaMerge, getCurrentLocalState };
 
   if (!window.__vo2CloudNetListenersBound) {
     window.__vo2CloudNetListenersBound = true;
     document.addEventListener("visibilitychange", () => {
-      if (document.visibilityState === "hidden" && pendingAthleteMap.size > 0) {
+      if (document.visibilityState === "hidden" && pendingAthleteMap.size > 0 && !isBrowserOffline()) {
         flushCloudQueueNow();
       }
     });
     window.addEventListener("pagehide", () => {
-      if (pendingAthleteMap.size > 0) flushCloudQueueNow();
+      if (pendingAthleteMap.size > 0 && !isBrowserOffline()) flushCloudQueueNow();
     });
     window.addEventListener("beforeunload", () => {
-      if (pendingAthleteMap.size > 0) flushCloudQueueNow();
+      if (pendingAthleteMap.size > 0 && !isBrowserOffline()) flushCloudQueueNow();
     });
-    window.addEventListener("online", () => {
-      if (cloudCfg.enabled && fbDb) {
+    window.addEventListener("online", async () => {
+      if (!cloudCfg.enabled || !cloudCfg.firebaseConfig?.apiKey) return;
+      if (fbDb) {
         if (!cloudCfg.requireGoogleAuth || currentUser) {
-          emitStatus("online", "Online & synkroniseret med Firebase Cloud");
-          flushCloudQueueNow();
+          emitStatus("syncing", "Netværk tilbage — synkroniserer lokale ændringer...");
+          await flushCloudQueueNow();
+          if (syncStatus !== "error") {
+            emitStatus("online", "Online & synkroniseret med Firebase Cloud");
+          }
+        }
+        return;
+      }
+      // App was opened offline so Firebase SDK was never loaded yet — auto-connect and sync now!
+      if (lastInitParams && !reconnectInFlight) {
+        reconnectInFlight = true;
+        try {
+          emitStatus("syncing", "Netværk tilbage — forbinder til Firebase Cloud...");
+          const res = await initCloudSync({ ...lastInitParams, testConnection: false });
+          if (res?.ok && canWriteToCloud()) {
+            if (pendingAthleteMap.size > 0 || pendingMetaState) {
+              await flushCloudQueueNow();
+            } else if (lastInitParams.getCurrentLocalState) {
+              await pushFullStateToCloud(lastInitParams.getCurrentLocalState());
+            }
+          }
+        } finally {
+          reconnectInFlight = false;
         }
       }
     });
     window.addEventListener("offline", () => {
       if (cloudCfg.enabled) {
-        emitStatus("error", "Ingen netværksforbindelse — gemmer lokalt indtil nettet er tilbage");
+        emitStatus("offline", "Offline — gemmer lokalt og synkroniserer automatisk ved netværk");
       }
     });
   }
@@ -513,6 +547,13 @@ export async function initCloudSync({ onRemoteStateMerge, onRemoteMetaMerge, get
   if (!cloudCfg.enabled || !cloudCfg.firebaseConfig?.apiKey) {
     stopCloudSync();
     return { ok: !cloudCfg.enabled, message: syncMessage };
+  }
+
+  // Graceful offline boot: skip remote Firebase SDK import until browser comes back online
+  if (isBrowserOffline()) {
+    const msg = "Offline — gemmer lokalt og synkroniserer automatisk når nettet er tilbage";
+    emitStatus("offline", msg);
+    return { ok: true, offline: true, message: msg };
   }
 
   const bootStartMs = performance.now();
@@ -617,6 +658,13 @@ export async function initCloudSync({ onRemoteStateMerge, onRemoteMetaMerge, get
     ]);
     return outcome;
   } catch (err) {
+    const rawMsg = String(err?.message || "");
+    const looksLikeOffline = isBrowserOffline() || /failed to fetch|networkerror|load failed|imported module/i.test(rawMsg);
+    if (looksLikeOffline) {
+      const offMsg = "Offline — gemmer lokalt og synkroniserer automatisk når nettet er tilbage";
+      emitStatus("offline", offMsg);
+      return { ok: false, offline: true, message: offMsg };
+    }
     console.error("Firebase init fejl:", err);
     const errMsg = `Firebase-fejl: ${err.code || err.message || "Tjek konfiguration"}`;
     emitStatus("error", errMsg);
@@ -625,6 +673,10 @@ export async function initCloudSync({ onRemoteStateMerge, onRemoteMetaMerge, get
 }
 
 export async function signInWithGoogle() {
+  if (isBrowserOffline()) {
+    alert("Google-login kræver internetforbindelse. Du kan fortsætte med at bruge appen offline — dine ændringer gemmes lokalt.");
+    return;
+  }
   try {
     const sdk = await loadFirebaseFullSdkWithAuth();
     if (!fbAuth) {
@@ -772,7 +824,7 @@ function startRealtimeListener(sdk, getCurrentLocalState, bootStartMs = performa
       }
 
       if (!navigator.onLine) {
-        emitStatus("error", "Offline — viser lokal cache og venter på netværk");
+        emitStatus("offline", "Offline — viser lokal cache og synkroniserer automatisk ved netværk");
       } else if (fromCache && !hasReceivedInitialServerSnapshot) {
         emitStatus("syncing", "Indlæst lynhurtigt fra lokal cache — verificerer med skyen...");
       } else {
@@ -825,6 +877,12 @@ export function queueCloudSync({ athletes = [], syncMeta = false, state = null, 
 }
 
 export async function flushCloudQueueNow() {
+  if (isBrowserOffline()) {
+    if (cloudCfg.enabled) {
+      emitStatus("offline", "Offline — ændringer gemt lokalt og synkroniseres ved netværk");
+    }
+    return false;
+  }
   if (!canWriteToCloud()) return false;
   if (pendingAthleteMap.size === 0 && !pendingMetaState) return true;
 
@@ -892,6 +950,12 @@ export async function flushCloudQueueNow() {
 }
 
 export async function pushFullStateToCloud(state) {
+  if (isBrowserOffline()) {
+    if (cloudCfg.enabled) {
+      emitStatus("offline", "Offline — ændringer gemt lokalt og synkroniseres ved netværk");
+    }
+    return false;
+  }
   if (!canWriteToCloud()) return false;
 
   try {

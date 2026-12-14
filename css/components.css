@@ -5883,3 +5883,26 @@
   background: #e0f2fe;
   color: #0369a1;
 }
+
+/* === v163: Graceful offline cloud status styles === */
+.cloud-status-dot.offline {
+  background: #f59e0b;
+  box-shadow: 0 0 6px rgba(245, 158, 11, 0.55);
+}
+.cloud-status-pill.st-offline {
+  background: #fffbeb;
+  border-color: #fcd34d;
+  color: #92400e;
+}
+.cloud-btn.is-offline {
+  border-color: #f59e0b;
+  background: #fffbeb;
+}
+.cloud-hero-card.is-offline {
+  border-color: #fcd34d;
+  background: linear-gradient(180deg, #fffbeb 0%, #fef3c7 100%);
+}
+.cloud-hero-card.is-offline .cloud-beacon {
+  background: #d97706;
+  box-shadow: 0 0 0 4px rgba(217, 119, 6, 0.22);
+}

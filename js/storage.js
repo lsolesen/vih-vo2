@@ -277,9 +277,35 @@ export function areTestsSameProtocolKind(a, b) {
   return getCanonicalTestKind(a) === getCanonicalTestKind(b);
 }
 
-export function findProtocolMeta(modality, key) {
+export function findProtocolMeta(modality, key, testOrProtocolType = null) {
   const list = PROTOCOLS_BY_MODALITY[modality] || PROTOCOLS_BY_MODALITY.running;
-  return list.find((p) => p.key === key) || list[0];
+  const exact = list.find((p) => p.key === key);
+  if (exact) return exact;
+
+  // Legacy/imported templateKey aliases
+  const keyAliases = {
+    cycle_submax_to_max: "cycle_step_to_max",
+    cycle_submax: "cycle_submax_step",
+    run_submax_to_max: "run_step_to_max",
+    run_submax: "run_submax_cutoff"
+  };
+  if (key && keyAliases[key]) {
+    const aliased = list.find((p) => p.key === keyAliases[key]);
+    if (aliased) return aliased;
+  }
+
+  // Fallback to canonical protocolType (from test object or explicit protocolType string)
+  const protoType = typeof testOrProtocolType === "string"
+    ? testOrProtocolType
+    : (testOrProtocolType && typeof testOrProtocolType === "object"
+        ? (getCanonicalTestKind(testOrProtocolType).split(":")[1] || testOrProtocolType.protocolType)
+        : null);
+  if (protoType) {
+    const byProto = list.find((p) => p.protocolType === protoType);
+    if (byProto) return byProto;
+  }
+
+  return list[0];
 }
 
 export function buildDefaultMaxPhase(modality, weightKg = null, wizardConfig = null, existingSteps = []) {
@@ -306,7 +332,7 @@ export function buildDefaultMaxPhase(modality, weightKg = null, wizardConfig = n
       cvVo2Pct: null
     }));
     return {
-      fileMode: "same_file",
+      fileMode: "separate_file",
       innocor: null,
       allOutWatt: null,
       targetAllOutWatt: null,
@@ -344,7 +370,7 @@ export function buildDefaultMaxPhase(modality, weightKg = null, wizardConfig = n
       };
     });
     return {
-      fileMode: "same_file",
+      fileMode: "separate_file",
       innocor: null,
       allOutWatt: null,
       targetAllOutWatt: null,
@@ -364,7 +390,7 @@ export function ensureMaxPhaseOnTest(test, wizardConfig = null) {
   if (!test.maxPhase || typeof test.maxPhase !== "object") {
     test.maxPhase = buildDefaultMaxPhase(test.modality, weightKg, wizardConfig, test.steps || []);
   } else {
-    if (!test.maxPhase.fileMode) test.maxPhase.fileMode = test.maxPhase.innocor?.series?.length ? "separate_file" : "same_file";
+    if (!test.maxPhase.fileMode) test.maxPhase.fileMode = "separate_file";
     if (!Array.isArray(test.maxPhase.steps)) {
       const def = buildDefaultMaxPhase(test.modality, weightKg, wizardConfig, test.steps || []);
       test.maxPhase.steps = def.steps;
@@ -1103,12 +1129,24 @@ function saveLightweightMetaToLocalStorage(state) {
   } catch {}
 }
 
-async function writeStateToIdb(stateSnapshot, { athleteIds = null, fullSync = true, broadcast = true } = {}) {
+function safeClone(val) {
+  try {
+    return typeof structuredClone === "function" ? structuredClone(val) : JSON.parse(JSON.stringify(val));
+  } catch {
+    return JSON.parse(JSON.stringify(val));
+  }
+}
+
+async function writeStateToIdb(stateSnapshot, { athleteIds = null, fullSync = true, pruneDeleted = false, broadcast = true } = {}) {
   const db = await openVo2Idb();
   if (!db) {
     // Emergency fallback ONLY if IndexedDB is completely blocked by browser policy
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(stateSnapshot));
+      if (fullSync) {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(stateSnapshot));
+      } else {
+        saveLightweightMetaToLocalStorage(stateSnapshot);
+      }
       return true;
     } catch (err) {
       console.error("Fallback localStorage fejl:", err);
@@ -1118,32 +1156,49 @@ async function writeStateToIdb(stateSnapshot, { athleteIds = null, fullSync = tr
 
   return new Promise((resolve) => {
     try {
-      const tx = db.transaction([STORE_ATHLETES, STORE_META], "readwrite");
-      const athStore = tx.objectStore(STORE_ATHLETES);
+      const hasAthWrites = fullSync || pruneDeleted || (Array.isArray(athleteIds) && athleteIds.length > 0);
+      const stores = hasAthWrites ? [STORE_ATHLETES, STORE_META] : [STORE_META];
+      const tx = db.transaction(stores, "readwrite");
+      const athStore = hasAthWrites ? tx.objectStore(STORE_ATHLETES) : null;
       const metaStore = tx.objectStore(STORE_META);
 
       const allAthletes = stateSnapshot.athletes || [];
-      const activeIdsSet = new Set(allAthletes.map((a) => String(a.id)));
+      const orderIds = Array.isArray(stateSnapshot.athleteOrder)
+        ? stateSnapshot.athleteOrder.map((id) => String(id))
+        : allAthletes.map((a) => String(a.id));
+      const activeIdsSet = new Set(orderIds);
 
-      if (fullSync || !Array.isArray(athleteIds)) {
-        const keysReq = athStore.getAllKeys();
-        keysReq.onsuccess = () => {
-          for (const existingKey of keysReq.result || []) {
-            if (!activeIdsSet.has(String(existingKey))) {
-              athStore.delete(existingKey);
+      if (athStore) {
+        if (fullSync || !Array.isArray(athleteIds)) {
+          const keysReq = athStore.getAllKeys();
+          keysReq.onsuccess = () => {
+            for (const existingKey of keysReq.result || []) {
+              if (!activeIdsSet.has(String(existingKey))) {
+                athStore.delete(existingKey);
+              }
             }
+          };
+          for (const ath of allAthletes) {
+            if (ath?.id) athStore.put(prepareAthleteForIdb(ath));
           }
-        };
-        for (const ath of allAthletes) {
-          if (ath?.id) athStore.put(prepareAthleteForIdb(ath));
-        }
-      } else {
-        for (const targetId of athleteIds) {
-          const found = allAthletes.find((a) => String(a.id) === String(targetId));
-          if (found?.id) {
-            athStore.put(prepareAthleteForIdb(found));
-          } else if (targetId) {
-            athStore.delete(String(targetId));
+        } else {
+          if (pruneDeleted) {
+            const keysReq = athStore.getAllKeys();
+            keysReq.onsuccess = () => {
+              for (const existingKey of keysReq.result || []) {
+                if (!activeIdsSet.has(String(existingKey))) {
+                  athStore.delete(existingKey);
+                }
+              }
+            };
+          }
+          for (const targetId of athleteIds) {
+            const found = allAthletes.find((a) => String(a.id) === String(targetId));
+            if (found?.id) {
+              athStore.put(prepareAthleteForIdb(found));
+            } else if (targetId) {
+              athStore.delete(String(targetId));
+            }
           }
         }
       }
@@ -1153,7 +1208,7 @@ async function writeStateToIdb(stateSnapshot, { athleteIds = null, fullSync = tr
         updatedAt: Date.now(),
         activeAthleteId: stateSnapshot.activeAthleteId || "",
         activeTestId: stateSnapshot.activeTestId || "",
-        athleteOrder: allAthletes.map((a) => String(a.id)),
+        athleteOrder: orderIds,
         labSettings: stateSnapshot.labSettings || DEFAULT_LAB_SETTINGS,
         trash: stateSnapshot.trash || { athletes: [], tests: [] },
         deletedIds: stateSnapshot.deletedIds || { athletes: [], tests: [] }
@@ -1188,16 +1243,36 @@ export function saveState(state, options = {}) {
   const opts = options && typeof options === "object" ? options : {};
   const targetedIds = Array.isArray(opts.athleteIds) ? [...opts.athleteIds] : null;
   const isFull = opts.fullSync !== undefined ? Boolean(opts.fullSync) : !targetedIds;
+  const pruneDeleted = Boolean(opts.pruneDeleted);
 
   let cloned;
-  try {
-    cloned = typeof structuredClone === "function" ? structuredClone(state) : JSON.parse(JSON.stringify(state));
-  } catch {
-    cloned = JSON.parse(JSON.stringify(state));
+  if (isFull) {
+    cloned = safeClone(state);
+  } else {
+    // Fast targeted clone: ONLY clone the changed athletes + lightweight meta (avoids cloning 650+ tests on every click/keystroke!)
+    const targetSet = new Set((targetedIds || []).map((id) => String(id)));
+    const allAthletes = state.athletes || [];
+    const subsetAthletes = targetSet.size > 0
+      ? allAthletes.filter((a) => targetSet.has(String(a?.id))).map((a) => safeClone(a))
+      : [];
+    cloned = {
+      activeAthleteId: state.activeAthleteId || "",
+      activeTestId: state.activeTestId || "",
+      athleteOrder: allAthletes.map((a) => String(a?.id || "")).filter(Boolean),
+      labSettings: safeClone(state.labSettings || DEFAULT_LAB_SETTINGS),
+      trash: safeClone(state.trash || { athletes: [], tests: [] }),
+      deletedIds: safeClone(state.deletedIds || { athletes: [], tests: [] }),
+      athletes: subsetAthletes
+    };
   }
 
   writeQueueChain = writeQueueChain
-    .then(() => writeStateToIdb(cloned, { athleteIds: targetedIds, fullSync: isFull, broadcast: opts.broadcast !== false }))
+    .then(() => writeStateToIdb(cloned, {
+      athleteIds: targetedIds,
+      fullSync: isFull,
+      pruneDeleted,
+      broadcast: opts.broadcast !== false
+    }))
     .catch((err) => {
       console.error("IndexedDB kø-fejl:", err);
       return false;

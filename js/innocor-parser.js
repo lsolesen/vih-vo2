@@ -601,6 +601,17 @@ export async function parseInnocorFile(file) {
   const isExcel = lower.endsWith(".xls") || lower.endsWith(".xlsx") || lower.endsWith(".xlsm") || lower.endsWith(".ods");
   if (isExcel) {
     const buf = await file.arrayBuffer();
+    if (typeof window !== "undefined" && !window.XLSX && typeof document !== "undefined") {
+      try {
+        await new Promise((resolve, reject) => {
+          const sc = document.createElement("script");
+          sc.src = "https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js";
+          sc.onload = resolve;
+          sc.onerror = reject;
+          document.head.appendChild(sc);
+        });
+      } catch {}
+    }
     if (typeof window !== "undefined" && window.XLSX) {
       const wb = window.XLSX.read(buf, { type: "array", cellDates: false, raw: true });
       const sheetNames = wb.SheetNames || [];
@@ -632,6 +643,9 @@ export async function parseInnocorFile(file) {
       const txt = new TextDecoder("utf-8").decode(buf);
       const parsed = parseInnocorCsv(txt, name);
       if (parsed.seriesLength > 0) return parsed;
+      throw new Error(
+        "Excel-import (.xlsx/.xls) kræver internetforbindelse første gang for at hente Excel-læseren. CSV/TXT-filer fra Innocor og SRM virker helt offline."
+      );
     }
   }
 
@@ -1111,21 +1125,24 @@ export function autoDetectStepIntervals(innocor, rangeOpts = {}) {
       const vn = endIdx + 1 < n ? vo2s[endIdx + 1] : 0;
       const hc = hrs[endIdx];
 
-      // 1) Already dropped below 92% of the step's robust plateau median
-      const belowPlateau = platVo2 > 1200 && vc < platVo2 * 0.92;
+      // 1) Already dropped below 95% of the step's robust plateau reference (avoids trailing into pause roll-off)
+      const belowPlateau = platVo2 > 1000 && vc < platVo2 * 0.95;
 
-      // 2) HR has already dropped >= 6 bpm below the end-of-step median HR AND is actively falling
+      // 2) HR has already dropped >= 4 bpm below the end-of-step median HR AND is actively falling
       const hrDropping =
         platHr !== null &&
         hc !== null &&
-        platHr - hc >= 6 &&
+        platHr - hc >= 4 &&
         (hrs[endIdx - 1] === null || hc < hrs[endIdx - 1]);
 
-      // 3) Monotonic Washout Cliff Guard: `vp -> vc -> vn` is continuously rolling downward into the pause valley
+      // 3) Percentage-based Monotonic Washout Cliff Guard (works equally well for 50 kg and 95 kg athletes!):
+      //    `vp -> vc -> vn` is continuously rolling downward into the pause valley (>= 2.5% then >= 4.5% of plateau)
+      const dropPrevPct = platVo2 > 0 ? (vp - vc) / platVo2 : 0;
+      const dropNextPct = platVo2 > 0 ? (vc - vn) / platVo2 : 0;
       const onWashoutSlope =
-        vp - vc >= 70 &&
-        vc - vn >= 140 &&
-        vc < platVo2 * 0.97;
+        platVo2 > 1000 &&
+        ((dropPrevPct >= 0.025 && dropNextPct >= 0.045 && vc < platVo2 * 0.985) ||
+         (dropNextPct >= 0.08 && vc < platVo2 * 0.975));
 
       if (belowPlateau || hrDropping || onWashoutSlope) {
         endIdx--;
@@ -1195,14 +1212,20 @@ export function autoDetectStepIntervals(innocor, rangeOpts = {}) {
       const tailPeakV = Math.max(...vo2s.slice(Math.max(0, bestWIdx - 2), bestWIdx + 1));
       while (finalEnd + 1 < n) {
         const k = finalEnd + 1;
-        if (vo2s[k] < tailPlat * 0.93 || vo2s[k] < tailPeakV * 0.91) break;
+        if (vo2s[k] < tailPlat * 0.95 || vo2s[k] < tailPeakV * 0.93) break;
         if (hrs[k] !== null && hrs[finalEnd] !== null && hrs[finalEnd] - hrs[k] >= 4) break;
-        if (k + 1 < n && vo2s[finalEnd] - vo2s[k] >= 70 && vo2s[k] - vo2s[k + 1] >= 140) break;
+        if (k + 1 < n && tailPlat > 0) {
+          const dPrev = (vo2s[finalEnd] - vo2s[k]) / tailPlat;
+          const dNext = (vo2s[k] - vo2s[k + 1]) / tailPlat;
+          if ((dPrev >= 0.025 && dNext >= 0.045) || dNext >= 0.08) break;
+        }
         finalEnd++;
       }
 
-      if (finalEnd > lastEnd + 9 && finalEnd + 1 < n) {
-        if (vo2s[finalEnd - 1] - vo2s[finalEnd] >= 80 && vo2s[finalEnd] - vo2s[finalEnd + 1] >= 150) {
+      if (finalEnd > lastEnd + 9 && finalEnd + 1 < n && tailPlat > 0) {
+        const dPrevEnd = (vo2s[finalEnd - 1] - vo2s[finalEnd]) / tailPlat;
+        const dNextEnd = (vo2s[finalEnd] - vo2s[finalEnd + 1]) / tailPlat;
+        if ((dPrevEnd >= 0.025 && dNextEnd >= 0.045) || vo2s[finalEnd] < tailPlat * 0.95) {
           finalEnd--;
         }
       }

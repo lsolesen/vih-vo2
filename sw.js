@@ -1,17 +1,55 @@
-// sw.js — Sikker PWA Service Worker til VO2 & Laktat Test-Lab (v143)
-const APP_VERSION = "v143";
-const CACHE_NAME = "vo2-test-lab-v143";
+// sw.js — Sikker PWA Service Worker til VO2 & Laktat Test-Lab (v164)
+const APP_VERSION = "v164";
+const CACHE_NAME = "vo2-test-lab-v164";
+const CDN_CACHE_NAME = "vo2-test-lab-cdn-v1";
+const ALLOWED_CDN_ORIGINS = new Set([
+  "https://cdn.sheetjs.com",
+  "https://cdn.jsdelivr.net"
+]);
+
 const PRECACHE_ASSETS = [
   "./",
   "./index.html",
   "./manifest.json",
   "./assets/pwa-icon.svg",
-  "./css/base.css?v=143",
-  "./css/layout.css?v=143",
-  "./css/components.css?v=143",
-  "./css/charts.css?v=143",
-  "./css/feedback-print.css?v=143",
-  "./js/app.js?v=143"
+  "./assets/default-logo.svg",
+  "./data/sample-tests.json",
+  "./css/base.css?v=164",
+  "./css/layout.css?v=164",
+  "./css/components.css?v=164",
+  "./css/charts.css?v=164",
+  "./css/feedback-print.css?v=164",
+  "./js/anomaly-banner.js?v=164",
+  "./js/app.js?v=164",
+  "./js/charts-svg.js?v=164",
+  "./js/cloud-sync.js?v=164",
+  "./js/comparison.js?v=164",
+  "./js/diagnostics.js?v=164",
+  "./js/feedback-sheet.js?v=164",
+  "./js/focus-guard.js?v=164",
+  "./js/innocor-parser.js?v=164",
+  "./js/ipad-helper.js?v=164",
+  "./js/lactate-zones.js?v=164",
+  "./js/physiology.js?v=164",
+  "./js/qr-svg.js?v=164",
+  "./js/srm-parser.js?v=164",
+  "./js/storage.js?v=164",
+  "./js/views/analysis-view.js?v=164",
+  "./js/views/athletes-view.js?v=164",
+  "./js/views/compare-view.js?v=164",
+  "./js/views/comparison-view.js?v=164",
+  "./js/views/data-view.js?v=164",
+  "./js/views/diagnostics-view.js?v=164",
+  "./js/views/innocor-view.js?v=164",
+  "./js/views/lab-analytics-view.js?v=164",
+  "./js/views/lactate-view.js?v=164",
+  "./js/views/overview-report-view.js?v=164",
+  "./js/views/overview-view.js?v=164",
+  "./js/views/settings-view.js?v=164",
+  "./js/views/setup-view.js?v=164",
+  "./js/views/tests-hub-view.js?v=164",
+  "./js/views/users-view.js?v=164",
+  "./js/views/zones-view.js?v=164"
 ];
 
 self.addEventListener("install", (event) => {
@@ -41,7 +79,11 @@ self.addEventListener("message", (event) => {
 self.addEventListener("activate", (event) => {
   event.waitUntil(
     caches.keys().then((keys) =>
-      Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k)))
+      Promise.all(
+        keys
+          .filter((k) => k !== CACHE_NAME && k !== CDN_CACHE_NAME)
+          .map((k) => caches.delete(k))
+      )
     ).then(() => self.clients.claim()).then(async () => {
       const clients = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
       for (const client of clients) {
@@ -62,7 +104,33 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  if (url.origin !== self.location.origin || !/^https?:$/.test(url.protocol)) {
+  if (!/^https?:$/.test(url.protocol)) return;
+
+  // Cache-first for optional CDN helper scripts (SheetJS & html2canvas) so once used online, they also work offline
+  if (ALLOWED_CDN_ORIGINS.has(url.origin)) {
+    event.respondWith(
+      caches.open(CDN_CACHE_NAME).then(async (cache) => {
+        const cached = await cache.match(req);
+        if (cached) return cached;
+        try {
+          const netResp = await fetch(req);
+          if (netResp && (netResp.ok || netResp.type === "opaque")) {
+            cache.put(req, netResp.clone()).catch(() => {});
+          }
+          return netResp;
+        } catch {
+          return new Response("Offline — CDN-bibliotek ikke i cache", {
+            status: 503,
+            statusText: "Service Unavailable",
+            headers: { "Content-Type": "text/plain; charset=utf-8" }
+          });
+        }
+      })
+    );
+    return;
+  }
+
+  if (url.origin !== self.location.origin) {
     return;
   }
 

@@ -1,6 +1,8 @@
 // js/views/lab-analytics-view.js — Cross-athlete & cross-test Lab Analytics with Top-Measurements Leaderboards on Core Metrics, Scatterplots, Progress & Equipment check
-import { analyzeTest, speedToPaceMmSs } from "../physiology.js?v=143";
-import { parseAthleteTags, isArchivedAthlete } from "../storage.js?v=143";
+import { analyzeTest, speedToPaceMmSs } from "../physiology.js?v=164";
+import { parseAthleteTags, isArchivedAthlete } from "../storage.js?v=164";
+
+let _labSearchDebounceTimer = null;
 
 export function renderLabAnalyticsPage({ state, filters = {}, onFilterChange, onToggleInvalidTest, onOpenAthleteTest, onCloseLabPage }) {
   const container = document.getElementById("labPageContent");
@@ -23,6 +25,9 @@ export function renderLabAnalyticsPage({ state, filters = {}, onFilterChange, on
   const chartProgMetric = filters.chartProgMetric || "dLt2"; // 'dLt2' | 'dKond' | 'dEcon'
   const chartSexMetric = filters.chartSexMetric || "economy"; // 'economy' | 'kondital' | 'lt2' | 'lt2PctVo2'
   const showInvalidDrawer = Boolean(filters.showInvalidDrawer);
+  const eqEconView = filters.eqEconView === "machine" ? "machine" : "date"; // 'date' (default) | 'machine'
+  const tableLimit = Number(filters.tableLimit) > 0 ? Number(filters.tableLimit) : 100;
+  const outlierLimit = Number(filters.outlierLimit) > 0 ? Number(filters.outlierLimit) : 100;
 
   // Active outlier flag pills (null = all enabled by default; array of enabled keys when user toggles pills on/off!)
   const ALL_OUTLIER_FLAG_KEYS = ["calibration", "economy", "lac_hop", "hr", "rq"];
@@ -38,6 +43,16 @@ export function renderLabAnalyticsPage({ state, filters = {}, onFilterChange, on
   const categoriesSet = new Set();
   const groupsSet = new Set();
   const archivedCount = (state.athletes || []).filter((a) => isArchivedAthlete(a)).length;
+  let runCountAll = 0;
+  let cycCountAll = 0;
+
+  const hasRawTestData = (t) => {
+    if ((t.steps || []).some((s) => Number(s?.intensity) > 0 || Number(s?.vo2Lmin) > 0 || Number(s?.lactate) > 0)) return true;
+    if (Number(t.maxData?.vo2Lmin) > 0 || Number(t.maxData?.intensity) > 0) return true;
+    if ((t.maxPhase?.steps || []).length > 0) return true;
+    if ((t.peakPowerAttempts || []).some((p) => Number(p?.maxWatt) > 0)) return true;
+    return false;
+  };
 
   for (const ath of state.athletes || []) {
     if (!includeArchived && isArchivedAthlete(ath)) continue;
@@ -58,6 +73,16 @@ export function renderLabAnalyticsPage({ state, filters = {}, onFilterChange, on
         }
         continue; // Strictly excluded from ALL statistics, leaderboards, scatterplots, QC & outliers!
       }
+
+      // Fast modality skip: only run analyzeTest() on the currently selected discipline!
+      if (t.modality !== modFilter) {
+        if (hasRawTestData(t)) {
+          if (t.modality === "running") runCountAll++;
+          else if (t.modality === "cycling") cycCountAll++;
+        }
+        continue;
+      }
+
       const cleanGas = String(eq.gasAnalyzer || "").trim();
       const cleanMeter = String(eq.lactateMeter || "").trim();
       const cleanTester = String(eq.tester || "").trim();
@@ -129,8 +154,8 @@ export function renderLabAnalyticsPage({ state, filters = {}, onFilterChange, on
   const categoryFilter = rawCategoryFilter !== "all" && !categoriesSet.has(rawCategoryFilter) ? "all" : rawCategoryFilter;
   const groupFilter = rawGroupFilter !== "all" && !groupsSet.has(rawGroupFilter) ? "all" : rawGroupFilter;
 
-  const runCountAll = allRecords.filter((r) => r.test.modality === "running").length;
-  const cycCountAll = allRecords.filter((r) => r.test.modality === "cycling").length;
+  if (modFilter === "running") runCountAll = allRecords.length;
+  else if (modFilter === "cycling") cycCountAll = allRecords.length;
 
   const filtered = allRecords.filter((r) => {
     if (r.test.modality !== modFilter) return false;
@@ -452,7 +477,7 @@ export function renderLabAnalyticsPage({ state, filters = {}, onFilterChange, on
 
     <div class="card mb-16">
       <div class="card-body">
-        ${labSubTab === "equipment" ? buildEquipmentQcViewHtml(filtered, { isCycling, modFilter, activeOutlierFlags, canToggleInvalid: typeof onToggleInvalidTest === "function" }) : `
+        ${labSubTab === "equipment" ? buildEquipmentQcViewHtml(filtered, { isCycling, modFilter, eqEconView, outlierLimit, activeOutlierFlags, canToggleInvalid: typeof onToggleInvalidTest === "function" }) : `
         <!-- Cohort KPI Summary -->
         <div class="grid-4col mb-16">
           <div class="field-group-box">
@@ -599,7 +624,7 @@ export function renderLabAnalyticsPage({ state, filters = {}, onFilterChange, on
               </tr>
             </thead>
             <tbody>
-              ${sortedRecords.map((r, idx) => `
+              ${sortedRecords.slice(0, tableLimit).map((r, idx) => `
                 <tr>
                   <td class="mono help-text">${idx + 1}</td>
                   <td><strong>${esc(r.athleteName)}</strong>${r.category ? ` <span class="badge badge-neutral">${esc(r.category)}</span>` : ""}${(r.tagsList || []).map((tg) => ` <span class="badge badge-tag-pill">🏷️ ${esc(tg)}</span>`).join("")}</td>
@@ -615,6 +640,13 @@ export function renderLabAnalyticsPage({ state, filters = {}, onFilterChange, on
                 </tr>`).join("")}
             </tbody>
           </table>
+          ${sortedRecords.length > tableLimit ? `
+            <div style="display:flex;align-items:center;justify-content:center;gap:10px;padding:12px 8px;">
+              <span class="help-text">Viser ${tableLimit} af ${sortedRecords.length} tests</span>
+              <button type="button" class="btn btn-secondary btn-xs" id="labTableShowMoreBtn">Vis 100 flere</button>
+              <button type="button" class="btn btn-ghost btn-xs" id="labTableShowAllBtn">Vis alle (${sortedRecords.length})</button>
+            </div>
+          ` : ""}
         </div>
 
         <!-- Equipment Bias / Calibration Overview -->
@@ -661,12 +693,40 @@ export function renderLabAnalyticsPage({ state, filters = {}, onFilterChange, on
       chartSexMetric,
       outlierFlags: activeOutlierFlags,
       showInvalidDrawer,
+      eqEconView,
+      tableLimit: 100,
+      outlierLimit: 100,
       ...extra
     }, caretPos);
   };
 
   document.getElementById("labSearchInput")?.addEventListener("input", (e) => {
-    emitFilter({ search: e.target.value }, e.target.selectionStart);
+    const val = e.target.value;
+    const pos = e.target.selectionStart;
+    if (_labSearchDebounceTimer) clearTimeout(_labSearchDebounceTimer);
+    _labSearchDebounceTimer = setTimeout(() => {
+      _labSearchDebounceTimer = null;
+      emitFilter({ search: val }, pos);
+    }, 150);
+  });
+
+  document.getElementById("labTableShowMoreBtn")?.addEventListener("click", () => {
+    emitFilter({ tableLimit: tableLimit + 100 });
+  });
+  document.getElementById("labTableShowAllBtn")?.addEventListener("click", () => {
+    emitFilter({ tableLimit: sortedRecords.length });
+  });
+  document.getElementById("labOutlierShowMoreBtn")?.addEventListener("click", () => {
+    emitFilter({ outlierLimit: outlierLimit + 100 });
+  });
+  document.getElementById("labOutlierShowAllBtn")?.addEventListener("click", () => {
+    emitFilter({ outlierLimit: 99999 });
+  });
+  container.querySelectorAll(".eq-econ-view-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const nextV = btn.dataset.eqview === "machine" ? "machine" : "date";
+      if (nextV !== eqEconView) emitFilter({ eqEconView: nextV, outlierLimit });
+    });
   });
 
   container.querySelectorAll(".lab-mod-chip").forEach((chip) => {
@@ -914,7 +974,249 @@ function computeSteadyStateHighCv(analysis) {
   return steps.some((s) => !s.isIncomplete && typeof s.vo2CvPct === "number" && s.vo2CvPct > 5.0);
 }
 
-function buildEquipmentQcViewHtml(filtered, { isCycling, activeOutlierFlags = ["calibration", "economy", "lac_hop", "hr", "rq"], canToggleInvalid = false }) {
+function buildEquipmentEconomyTimelineSvg(qcRecords, { isCycling, eqEconView = "date" }) {
+  const ptsRaw = qcRecords
+    .filter((r) => typeof r.economy === "number" && Number.isFinite(r.economy))
+    .map((r) => {
+      const dStr = String(r.test?.date || "").trim();
+      const ts = /^\d{4}-\d{2}-\d{2}/.test(dStr) ? Date.parse(dStr.slice(0, 10) + "T12:00:00Z") : NaN;
+      const calAnom = Boolean(r.analysis?.dataDiagnostics?.calibrationAnomaly?.hasAnomaly);
+      const econWarn = isCycling
+        ? (r.economy < 18.8 || r.economy > 25.5)
+        : (r.economy < 170 || r.economy > 238);
+      return {
+        r,
+        econ: r.economy,
+        dateStr: dStr || "Ukendt dato",
+        ts: Number.isFinite(ts) ? ts : null,
+        machine: r.gasAnalyzer || "Ikke angivet",
+        isFlagged: calAnom || econWarn
+      };
+    });
+
+  if (ptsRaw.length === 0) {
+    return `<div class="help-text" style="padding:14px 4px;">Ingen tests i det aktuelle filter har registreret ${isCycling ? "bruttoeffektivitet (% GE)" : "løbeøkonomi (ml/kg/km)"}.</div>`;
+  }
+
+  // Sort strictly chronologically by date (undated at the very end)
+  ptsRaw.sort((a, b) => {
+    if (a.ts !== null && b.ts !== null) return a.ts - b.ts;
+    if (a.ts !== null) return -1;
+    if (b.ts !== null) return 1;
+    return String(a.r.athleteName || "").localeCompare(String(b.r.athleteName || ""), "da");
+  });
+
+  // Machine color palette (distinct, clean, high-contrast)
+  const PALETTE = ["#0f5c8a", "#137a6e", "#d97706", "#7c3aed", "#0284c7", "#059669", "#c026d3", "#475569"];
+  const machines = Array.from(new Set(ptsRaw.map((p) => p.machine)));
+  const machineColor = new Map();
+  machines.forEach((m, idx) => machineColor.set(m, PALETTE[idx % PALETTE.length]));
+
+  const W = 860, H = 310;
+  const padL = 56, padR = 24, padT = 22, padB = 46;
+  const plotW = W - padL - padR;
+  const plotH = H - padT - padB;
+
+  // Normal reference & warning bands
+  const normLo = isCycling ? 19.5 : 185;
+  const normHi = isCycling ? 24.0 : 220;
+  const warnLo = isCycling ? 18.8 : 170;
+  const warnHi = isCycling ? 25.5 : 238;
+
+  const econVals = ptsRaw.map((p) => p.econ);
+  const rawMinY = Math.min(...econVals, warnLo);
+  const rawMaxY = Math.max(...econVals, warnHi);
+  const ySpan = Math.max(isCycling ? 4 : 30, rawMaxY - rawMinY);
+  const minY = isCycling ? Math.max(8, Math.floor(rawMinY - ySpan * 0.08)) : Math.max(100, Math.floor((rawMinY - ySpan * 0.08) / 5) * 5);
+  const maxY = isCycling ? Math.ceil(rawMaxY + ySpan * 0.08) : Math.ceil((rawMaxY + ySpan * 0.08) / 5) * 5;
+  const sy = (v) => padT + plotH - ((v - minY) / Math.max(1e-6, maxY - minY)) * plotH;
+
+  // Y gridlines (5 ticks)
+  const yTicks = [];
+  for (let i = 0; i <= 4; i++) {
+    const v = minY + (i / 4) * (maxY - minY);
+    yTicks.push(v);
+  }
+  const yGridHtml = yTicks.map((v) => {
+    const py = sy(v);
+    const lbl = isCycling ? `${v.toFixed(1)}%` : `${Math.round(v)}`;
+    return `
+      <line x1="${padL}" y1="${py.toFixed(1)}" x2="${W - padR}" y2="${py.toFixed(1)}" stroke="#e2e8f0" stroke-width="1" />
+      <text x="${padL - 8}" y="${(py + 3.5).toFixed(1)}" text-anchor="end" font-size="10.5" fill="#64748b" class="mono">${lbl}</text>`;
+  }).join("");
+
+  // Normal shaded band & warning dashed lines
+  const yNormTop = sy(Math.min(maxY, normHi));
+  const yNormBot = sy(Math.max(minY, normLo));
+  const yWarnHi = sy(warnHi);
+  const yWarnLo = sy(warnLo);
+  const refBandHtml = `
+    <rect x="${padL}" y="${yNormTop.toFixed(1)}" width="${plotW}" height="${Math.max(1, yNormBot - yNormTop).toFixed(1)}" fill="rgba(16, 185, 129, 0.11)" />
+    <text x="${W - padR - 4}" y="${(yNormTop + 12).toFixed(1)}" text-anchor="end" font-size="9.5" fill="#047857" font-weight="600">Normalområde (${isCycling ? "19,5–24,0% GE" : "185–220 ml/kg/km"})</text>
+    ${warnHi <= maxY ? `<line x1="${padL}" y1="${yWarnHi.toFixed(1)}" x2="${W - padR}" y2="${yWarnHi.toFixed(1)}" stroke="#ef4444" stroke-width="1" stroke-dasharray="4 4" opacity="0.7" />` : ""}
+    ${warnLo >= minY ? `<line x1="${padL}" y1="${yWarnLo.toFixed(1)}" x2="${W - padR}" y2="${yWarnLo.toFixed(1)}" stroke="#ef4444" stroke-width="1" stroke-dasharray="4 4" opacity="0.7" />` : ""}
+  `;
+
+  const MONTHS_DK = ["jan", "feb", "mar", "apr", "maj", "jun", "jul", "aug", "sep", "okt", "nov", "dec"];
+  const fmtTickDate = (ts) => {
+    const d = new Date(ts);
+    return `${MONTHS_DK[d.getUTCMonth()]} ${String(d.getUTCFullYear()).slice(2)}`;
+  };
+
+  let xAxisHtml = "";
+  let trendHtml = "";
+  let dotsHtml = "";
+
+  if (eqEconView === "machine") {
+    // Grouped by gasAnalyzer, sorted chronologically within each machine lane
+    const laneW = plotW / Math.max(1, machines.length);
+    const laneBg = machines.map((m, i) => {
+      const x0 = padL + i * laneW;
+      const mPts = ptsRaw.filter((p) => p.machine === m);
+      const med = medianNum(mPts.map((p) => p.econ));
+      const medLine = med !== null
+        ? `<line x1="${(x0 + 10).toFixed(1)}" y1="${sy(med).toFixed(1)}" x2="${(x0 + laneW - 10).toFixed(1)}" y2="${sy(med).toFixed(1)}" stroke="${machineColor.get(m)}" stroke-width="2.2" stroke-dasharray="5 3" opacity="0.9" />`
+        : "";
+      const shortLbl = m.length > 22 ? m.slice(0, 20) + "…" : m;
+      return `
+        ${i > 0 ? `<line x1="${x0.toFixed(1)}" y1="${padT}" x2="${x0.toFixed(1)}" y2="${padT + plotH}" stroke="#e2e8f0" stroke-width="1" stroke-dasharray="3 3" />` : ""}
+        ${medLine}
+        <text x="${(x0 + laneW / 2).toFixed(1)}" y="${H - 22}" text-anchor="middle" font-size="10.5" font-weight="700" fill="${machineColor.get(m)}">${esc(shortLbl)}</text>
+        <text x="${(x0 + laneW / 2).toFixed(1)}" y="${H - 8}" text-anchor="middle" font-size="9.5" fill="#64748b">n=${mPts.length}${med !== null ? ` · med ${isCycling ? med.toFixed(1) + "%" : Math.round(med)}` : ""}</text>
+      `;
+    }).join("");
+    xAxisHtml = laneBg;
+
+    const dotParts = [];
+    machines.forEach((m, i) => {
+      const mPts = ptsRaw.filter((p) => p.machine === m);
+      const x0 = padL + i * laneW + 14;
+      const spanW = Math.max(8, laneW - 28);
+      mPts.forEach((p, idx) => {
+        const frac = mPts.length > 1 ? idx / (mPts.length - 1) : 0.5;
+        const px = x0 + frac * spanW;
+        const py = sy(p.econ);
+        const col = machineColor.get(p.machine);
+        const valStr = isCycling ? `${p.econ.toFixed(1)} % GE` : `${Math.round(p.econ)} ml/kg/km`;
+        const slopeTxt = isCycling && typeof p.r.slopeMlPerW === "number" ? ` · Δ${p.r.slopeMlPerW.toFixed(1)} mL/W` : "";
+        const sub = `${p.dateStr} · ${valStr}${slopeTxt} · ${p.machine}${p.r.tester && p.r.tester !== "Ikke angivet" ? ` · ${p.r.tester}` : ""}${p.isFlagged ? " · ⚠️ Flag" : ""}`;
+        dotParts.push(
+          `${p.isFlagged ? `<circle cx="${px.toFixed(1)}" cy="${py.toFixed(1)}" r="6.8" fill="none" stroke="#dc2626" stroke-width="1.6" opacity="0.9" />` : ""}` +
+          `<circle cx="${px.toFixed(1)}" cy="${py.toFixed(1)}" r="${p.isFlagged ? "4.3" : "3.7"}" fill="${col}" fill-opacity="0.82" stroke="#ffffff" stroke-width="0.9" class="scatter-dot-hit" style="cursor:pointer;" data-aid="${esc(p.r.athleteId)}" data-tid="${esc(p.r.test.id)}" data-name="${esc(p.r.athleteName)}" data-sub="${esc(sub)}" />`
+        );
+      });
+    });
+    dotsHtml = dotParts.join("");
+  } else {
+    // Chronological Date X-axis (default!)
+    const dated = ptsRaw.filter((p) => p.ts !== null);
+    const undated = ptsRaw.filter((p) => p.ts === null);
+    const minTs = dated.length ? dated[0].ts : Date.now() - 86400000;
+    const maxTs = dated.length ? dated[dated.length - 1].ts : Date.now();
+    const tsRange = Math.max(86400000 * 7, maxTs - minTs);
+    const datePlotW = undated.length ? plotW - 44 : plotW;
+    const sx = (ts) => padL + ((ts - minTs) / tsRange) * datePlotW;
+
+    // 6 evenly spaced date ticks
+    const tickCount = Math.min(7, Math.max(2, dated.length > 1 ? 6 : 2));
+    const xTicks = [];
+    for (let i = 0; i < tickCount; i++) {
+      const tVal = minTs + (i / Math.max(1, tickCount - 1)) * tsRange;
+      const px = sx(tVal);
+      xTicks.push(`
+        <line x1="${px.toFixed(1)}" y1="${padT}" x2="${px.toFixed(1)}" y2="${padT + plotH}" stroke="#f1f5f9" stroke-width="1" />
+        <text x="${px.toFixed(1)}" y="${H - 22}" text-anchor="middle" font-size="10.5" fill="#64748b" class="mono">${esc(fmtTickDate(tVal))}</text>
+      `);
+    }
+    if (undated.length) {
+      const ux = padL + datePlotW + 22;
+      xTicks.push(`
+        <line x1="${(padL + datePlotW + 6).toFixed(1)}" y1="${padT}" x2="${(padL + datePlotW + 6).toFixed(1)}" y2="${padT + plotH}" stroke="#cbd5e1" stroke-width="1" stroke-dasharray="3 3" />
+        <text x="${ux.toFixed(1)}" y="${H - 22}" text-anchor="middle" font-size="9.5" fill="#94a3b8">U. dato</text>
+      `);
+    }
+    xAxisHtml = xTicks.join("") + `<text x="${(padL + plotW / 2).toFixed(1)}" y="${H - 5}" text-anchor="middle" font-size="10.5" fill="#475569" font-weight="600">Testdato (sorteret kronologisk)</text>`;
+
+    // Monthly median trend line across dated points
+    const byMonth = new Map();
+    for (const p of dated) {
+      const ym = p.dateStr.slice(0, 7);
+      if (!byMonth.has(ym)) byMonth.set(ym, { tsList: [], econs: [] });
+      byMonth.get(ym).tsList.push(p.ts);
+      byMonth.get(ym).econs.push(p.econ);
+    }
+    const monthTrendPts = Array.from(byMonth.entries())
+      .sort((a, b) => a[0].localeCompare(b[0]))
+      .map(([, obj]) => ({
+        x: sx(medianNum(obj.tsList)),
+        y: sy(medianNum(obj.econs))
+      }));
+    if (monthTrendPts.length >= 2) {
+      const dAttr = monthTrendPts.map((pt, idx) => `${idx === 0 ? "M" : "L"}${pt.x.toFixed(1)},${pt.y.toFixed(1)}`).join(" ");
+      trendHtml = `<path d="${dAttr}" fill="none" stroke="#0f172a" stroke-width="1.8" stroke-dasharray="5 3" opacity="0.55" />`;
+    }
+
+    // Small deterministic jitter for tests on the exact same date so overlapping dots stay clickable
+    const dateCounter = new Map();
+    const dotParts = [];
+    for (const p of ptsRaw) {
+      const cnt = dateCounter.get(p.dateStr) || 0;
+      dateCounter.set(p.dateStr, cnt + 1);
+      const jitterX = cnt === 0 ? 0 : (((cnt % 2 === 1 ? 1 : -1) * Math.min(6, Math.ceil(cnt / 2) * 1.8)));
+      const px = p.ts !== null
+        ? Math.min(padL + datePlotW, Math.max(padL, sx(p.ts) + jitterX))
+        : (padL + datePlotW + 22 + jitterX);
+      const py = sy(p.econ);
+      const col = machineColor.get(p.machine);
+      const valStr = isCycling ? `${p.econ.toFixed(1)} % GE` : `${Math.round(p.econ)} ml/kg/km`;
+      const slopeTxt = isCycling && typeof p.r.slopeMlPerW === "number" ? ` · Δ${p.r.slopeMlPerW.toFixed(1)} mL/W` : "";
+        const sub = `${p.dateStr} · ${valStr}${slopeTxt} · ${p.machine}${p.r.tester && p.r.tester !== "Ikke angivet" ? ` · ${p.r.tester}` : ""}${p.isFlagged ? " · ⚠️ Flag" : ""}`;
+      dotParts.push(
+        `${p.isFlagged ? `<circle cx="${px.toFixed(1)}" cy="${py.toFixed(1)}" r="6.8" fill="none" stroke="#dc2626" stroke-width="1.6" opacity="0.9" />` : ""}` +
+        `<circle cx="${px.toFixed(1)}" cy="${py.toFixed(1)}" r="${p.isFlagged ? "4.3" : "3.6"}" fill="${col}" fill-opacity="0.82" stroke="#ffffff" stroke-width="0.85" class="scatter-dot-hit" style="cursor:pointer;" data-aid="${esc(p.r.athleteId)}" data-tid="${esc(p.r.test.id)}" data-name="${esc(p.r.athleteName)}" data-sub="${esc(sub)}" />`
+      );
+    }
+    dotsHtml = dotParts.join("");
+  }
+
+  const flaggedTotal = ptsRaw.filter((p) => p.isFlagged).length;
+  const legendHtml = `
+    <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-top:8px;font-size:11.5px;color:#334155;">
+      ${machines.map((m) => `
+        <span style="display:inline-flex;align-items:center;gap:5px;">
+          <span style="width:10px;height:10px;border-radius:50%;background:${machineColor.get(m)};display:inline-block;"></span>
+          <span>${esc(m)}</span>
+        </span>`).join("")}
+      ${flaggedTotal > 0 ? `
+        <span style="display:inline-flex;align-items:center;gap:5px;color:#b91c1c;font-weight:600;">
+          <span style="width:11px;height:11px;border-radius:50%;border:2px solid #dc2626;display:inline-block;"></span>
+          <span>Flagget / outlier (${flaggedTotal})</span>
+        </span>` : ""}
+      ${eqEconView === "date" ? `
+        <span style="display:inline-flex;align-items:center;gap:5px;color:#475569;">
+          <span style="width:16px;border-top:2px dashed #0f172a;opacity:0.6;display:inline-block;"></span>
+          <span>Månedlig median-trend</span>
+        </span>` : ""}
+    </div>`;
+
+  return `
+    <div class="cohort-scatter-wrap" style="position:relative;">
+      <svg viewBox="0 0 ${W} ${H}" width="100%" style="display:block;max-height:330px;overflow:visible;" role="img" aria-label="Bevægelsesøkonomi for alle filtrerede tests">
+        ${yGridHtml}
+        ${refBandHtml}
+        ${xAxisHtml}
+        <line x1="${padL}" y1="${padT}" x2="${padL}" y2="${padT + plotH}" stroke="#94a3b8" stroke-width="1.2" />
+        <line x1="${padL}" y1="${padT + plotH}" x2="${W - padR}" y2="${padT + plotH}" stroke="#94a3b8" stroke-width="1.2" />
+        <text x="14" y="${(padT + plotH / 2).toFixed(1)}" text-anchor="middle" font-size="10.5" font-weight="600" fill="#475569" transform="rotate(-90 14 ${(padT + plotH / 2).toFixed(1)})">${isCycling ? "Bruttoeffektivitet (% GE)" : "Løbeøkonomi (ml/kg/km)"}</text>
+        ${trendHtml}
+        ${dotsHtml}
+      </svg>
+      <div class="scatter-hover-tooltip hidden"></div>
+    </div>
+    ${legendHtml}`;
+}
+
+function buildEquipmentQcViewHtml(filtered, { isCycling, modFilter = "running", eqEconView = "date", outlierLimit = 100, activeOutlierFlags = ["calibration", "economy", "lac_hop", "hr", "rq"], canToggleInvalid = false }) {
   if (!filtered.length) {
     return `<div class="help-text" style="padding:18px 8px;">Ingen tests matcher den aktuelle filtrering.</div>`;
   }
@@ -990,10 +1292,10 @@ function buildEquipmentQcViewHtml(filtered, { isCycling, activeOutlierFlags = ["
             <div class="help-text" style="font-size:10.5px;">${isCycling ? "Median GE %" : "Median Løbeøkonomi"}</div>
             <strong class="mono" style="font-size:15px;">${econTxt}</strong>
           </div>
-          ${isCycling && medSlope !== null ? `
+          ${isCycling ? `
             <div>
-              <div class="help-text" style="font-size:10.5px;">Median ΔVO2/ΔW</div>
-              <strong class="mono" style="font-size:15px;">${medSlope.toFixed(1)} mL/W</strong>
+              <div class="help-text" style="font-size:10.5px;" title="Median stigning i iltoptagelse pr. watt (normalt 9,5–11,5 mL/W)">Median ΔVO2/ΔW</div>
+              <strong class="mono" style="font-size:15px;">${medSlope !== null ? `${medSlope.toFixed(1)} mL/W` : "–"}</strong>
             </div>` : ""}
           ${medAcsm !== null ? `
             <div>
@@ -1145,6 +1447,7 @@ function buildEquipmentQcViewHtml(filtered, { isCycling, activeOutlierFlags = ["
     .sort((a, b) => b[0].localeCompare(a[0]))
     .map(([ym, recs]) => {
       const medEcon = medianNum(recs.map((r) => r.economy));
+      const medSlope = medianNum(recs.map((r) => r.slopeMlPerW));
       const medAcsm = medianNum(recs.map((r) => r.acsmDevPct));
       const calCnt = recs.filter((r) => r.analysis?.dataDiagnostics?.calibrationAnomaly?.hasAnomaly).length;
       const machines = Array.from(new Set(recs.map((r) => r.gasAnalyzer))).join(", ");
@@ -1156,6 +1459,7 @@ function buildEquipmentQcViewHtml(filtered, { isCycling, activeOutlierFlags = ["
           <td class="help-text">${esc(machines)}</td>
           <td class="mono">${recs.length}</td>
           <td class="mono"><strong>${econStr}</strong></td>
+          ${isCycling ? `<td class="mono">${medSlope !== null ? `${medSlope.toFixed(1)} mL/W` : "–"}</td>` : ""}
           <td class="mono">${acsmStr}</td>
           <td class="mono">${calCnt > 0 ? `<span class="badge badge-error">${calCnt} advarsler</span>` : `<span class="badge badge-success">OK</span>`}</td>
         </tr>`;
@@ -1233,7 +1537,7 @@ function buildEquipmentQcViewHtml(filtered, { isCycling, activeOutlierFlags = ["
     </div>`;
 
   const flaggedHtml = visibleFlaggedRows.length
-    ? visibleFlaggedRows.map(({ r, flags }) => `
+    ? visibleFlaggedRows.slice(0, outlierLimit).map(({ r, flags }) => `
         <tr class="jump-test-btn" data-aid="${r.athleteId}" data-tid="${r.test.id}" style="cursor:pointer;" title="Klik for at åbne ${esc(r.athleteName)} — ${esc(r.test.label || "Test")}">
           <td><strong>${esc(r.athleteName)}</strong></td>
           <td><span style="font-weight:600;color:#0f5c8a;">${esc(r.test.label || `Test #${r.test.testNumber || 1}`)}</span></td>
@@ -1260,10 +1564,27 @@ function buildEquipmentQcViewHtml(filtered, { isCycling, activeOutlierFlags = ["
       ${meterCardsHtml}
     </div>
 
+    ${(modFilter === "running" || modFilter === "cycling") ? `
+    <div class="card mb-16">
+      <div class="card-header" style="gap:10px;flex-wrap:wrap;">
+        <div>
+          <h3>📈 3. Bevægelsesøkonomi — Alle tests (${isCycling ? "Cykling · % GE" : "Løb · ml/kg/km"})</h3>
+          <p class="card-sub">Alle filtrerede tests sorteret efter dato — afslører straks kalibreringsdrift, udstyrsudfald og outliers. Hold musen over et punkt for detaljer, eller klik for at åbne testen.</p>
+        </div>
+        <div class="sort-pill-bar">
+          <button type="button" class="filter-chip eq-econ-view-btn ${eqEconView === "date" ? "active" : ""}" data-eqview="date">📅 Sorteret efter dato</button>
+          <button type="button" class="filter-chip eq-econ-view-btn ${eqEconView === "machine" ? "active" : ""}" data-eqview="machine">🫁 Pr. iltmaskine</button>
+        </div>
+      </div>
+      <div class="card-body">
+        ${buildEquipmentEconomyTimelineSvg(qcRecords, { isCycling, eqEconView })}
+      </div>
+    </div>` : ""}
+
     <div class="card mb-16">
       <div class="card-header">
         <div>
-          <h3>🧑‍🔬 3. Tester-overblik — Kalibrering, Masketæthed &amp; Prøvetagning</h3>
+          <h3>🧑‍🔬 4. Tester-overblik — Kalibrering, Masketæthed &amp; Prøvetagning</h3>
           <p class="card-sub">Afslører hurtigt om afvigelser skyldes selve maskinen/cyklen på tværs af alle testere — eller én bestemt testers kalibreringsrutine, masketilpasning eller laktatprøver.</p>
         </div>
       </div>
@@ -1291,7 +1612,7 @@ function buildEquipmentQcViewHtml(filtered, { isCycling, activeOutlierFlags = ["
       <div class="card-header" style="flex-direction:column;align-items:stretch;gap:10px;">
         <div class="flex-between" style="gap:10px;flex-wrap:wrap;">
           <div>
-            <h3>⚠️ 4. Outliers &amp; tests med kvalitets- eller kalibreringsflag (${visibleFlaggedRows.length}${visibleFlaggedRows.length !== allFlaggedRows.length ? ` af ${allFlaggedRows.length}` : ""})</h3>
+            <h3>⚠️ 5. Outliers &amp; tests med kvalitets- eller kalibreringsflag (${visibleFlaggedRows.length}${visibleFlaggedRows.length !== allFlaggedRows.length ? ` af ${allFlaggedRows.length}` : ""})</h3>
             <p class="card-sub">Slå fejltyper til og fra på pills herunder — klik på en række for at åbne testen, eller markér ubrugelige målinger som <strong>🚫 Dårlig test</strong>.</p>
           </div>
         </div>
@@ -1304,20 +1625,27 @@ function buildEquipmentQcViewHtml(filtered, { isCycling, activeOutlierFlags = ["
           </thead>
           <tbody>${flaggedHtml}</tbody>
         </table>
+        ${visibleFlaggedRows.length > outlierLimit ? `
+          <div style="display:flex;align-items:center;justify-content:center;gap:10px;padding:12px 8px;">
+            <span class="help-text">Viser ${outlierLimit} af ${visibleFlaggedRows.length} flaggede tests</span>
+            <button type="button" class="btn btn-secondary btn-xs" id="labOutlierShowMoreBtn">Vis 100 flere</button>
+            <button type="button" class="btn btn-ghost btn-xs" id="labOutlierShowAllBtn">Vis alle (${visibleFlaggedRows.length})</button>
+          </div>
+        ` : ""}
       </div>
     </div>
 
     <div class="card mb-16">
       <div class="card-header">
         <div>
-          <h3>📅 5. Månedlig drift-oversigt (${isCycling ? "Median GE %" : "Median Løbeøkonomi"})</h3>
+          <h3>📅 6. Månedlig drift-oversigt (${isCycling ? "Median GE %" : "Median Løbeøkonomi"})</h3>
           <p class="card-sub">Giver hurtigt overblik over om maskinen eller ergometeret driver over tid.</p>
         </div>
       </div>
       <div class="card-body table-responsive">
         <table class="data-table">
           <thead>
-            <tr><th>Måned</th><th>Iltmaskiner</th><th>Antal tests</th><th>${isCycling ? "Median GE %" : "Median Løbeøkonomi"}</th><th>Median ACSM-afv.</th><th>Kalibrering</th></tr>
+            <tr><th>Måned</th><th>Iltmaskiner</th><th>Antal tests</th><th>${isCycling ? "Median GE %" : "Median Løbeøkonomi"}</th>${isCycling ? `<th>Median ΔVO2/ΔW</th>` : ""}<th>Median ACSM-afv.</th><th>Kalibrering</th></tr>
           </thead>
           <tbody>${monthRowsHtml}</tbody>
         </table>

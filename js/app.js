@@ -1,18 +1,18 @@
-import { unpackSrmRawRows, getSrmRawCount } from "./srm-parser.js?v=143";
-import { isIpadHelperMode, initIpadHelperMode, buildFirestoreLiveCaptureRuleSnippet, cleanupExpiredLiveCaptures } from "./ipad-helper.js?v=143";
-import { installGlobalFocusGuard } from "./focus-guard.js?v=143";
+import { unpackSrmRawRows, getSrmRawCount } from "./srm-parser.js?v=164";
+import { isIpadHelperMode, initIpadHelperMode, buildFirestoreLiveCaptureRuleSnippet, cleanupExpiredLiveCaptures } from "./ipad-helper.js?v=164";
+import { installGlobalFocusGuard } from "./focus-guard.js?v=164";
 // js/app.js — Main application controller (v19: Equipment & Tester tracking, Start-Speed Wizard, Deep Single-Test Physiology & Cross-Athlete Lab Analytics)
-import { loadState, saveState, initPrimaryStorage, flushPrimaryStorageNow, getStorageStats, onCrossTabStorageUpdate, ensureLabSettings, getSeedState, resetStorageToSeed, clearStorageCompletely, createTestOption, PROTOCOLS_BY_MODALITY, parseAthleteTags, normalizeSexValue, isExampleAthlete, isArchivedAthlete, areTestsSameProtocolKind, STATIC_DEFAULT_LOGO_CANDIDATES } from "./storage.js?v=143";
-import { renderTestsHubPage } from "./views/tests-hub-view.js?v=143";
-import { analyzeTest, calcTheoreticalMaxHr, calculateWizardProtocol, speedToPaceMmSs } from "./physiology.js?v=143";
-import { renderDataPage } from "./views/data-view.js?v=143";
-import { renderAnalysisPage } from "./views/analysis-view.js?v=143";
-import { renderZonesPage } from "./views/zones-view.js?v=143";
-import { renderOverviewReportPage } from "./views/overview-report-view.js?v=143";
-import { renderComparePage } from "./views/compare-view.js?v=143";
-import { renderUsersPage } from "./views/users-view.js?v=143";
-import { renderLabAnalyticsPage } from "./views/lab-analytics-view.js?v=143";
-import { initCloudSync, getCloudState, saveCloudConfig, parseFirebaseConfigInput, onCloudStatusChange, pushFullStateToCloud, queueCloudSync, deleteAthleteFromCloud, unmarkAthleteDeleted, syncDeletedIdsFromState, signInWithGoogle, signOutFromGoogle, stopCloudSync, pingCloudNow } from "./cloud-sync.js?v=143";
+import { loadState, saveState, initPrimaryStorage, flushPrimaryStorageNow, getStorageStats, onCrossTabStorageUpdate, ensureLabSettings, getSeedState, resetStorageToSeed, clearStorageCompletely, createTestOption, PROTOCOLS_BY_MODALITY, parseAthleteTags, normalizeSexValue, isExampleAthlete, isArchivedAthlete, areTestsSameProtocolKind, STATIC_DEFAULT_LOGO_CANDIDATES } from "./storage.js?v=164";
+import { renderTestsHubPage } from "./views/tests-hub-view.js?v=164";
+import { analyzeTest, calcTheoreticalMaxHr, calculateWizardProtocol, speedToPaceMmSs } from "./physiology.js?v=164";
+import { renderDataPage } from "./views/data-view.js?v=164";
+import { renderAnalysisPage } from "./views/analysis-view.js?v=164";
+import { renderZonesPage } from "./views/zones-view.js?v=164";
+import { renderOverviewReportPage } from "./views/overview-report-view.js?v=164";
+import { renderComparePage } from "./views/compare-view.js?v=164";
+import { renderUsersPage } from "./views/users-view.js?v=164";
+import { renderLabAnalyticsPage } from "./views/lab-analytics-view.js?v=164";
+import { initCloudSync, getCloudState, saveCloudConfig, parseFirebaseConfigInput, onCloudStatusChange, pushFullStateToCloud, queueCloudSync, deleteAthleteFromCloud, unmarkAthleteDeleted, syncDeletedIdsFromState, signInWithGoogle, signOutFromGoogle, stopCloudSync, pingCloudNow } from "./cloud-sync.js?v=164";
 
 const TAB_ACTIVE_SEL_KEY = "vo2_tab_active_selection_v1";
 
@@ -485,12 +485,23 @@ function persist(options = false) {
       }
     }
     saveState(state, { fullSync: true });
-  } else if (opts.syncMeta || opts.skipCloud) {
-    saveState(state, { fullSync: true });
+  } else if (opts.syncMeta) {
+    // Metadata, trash or athlete deletion: only write targeted athletes + prune deleted keys (no 650-test rewrite!)
+    saveState(state, {
+      athleteIds: touchedAthletes.map((a) => a.id),
+      fullSync: Boolean(opts.fullSync),
+      pruneDeleted: true
+    });
+  } else if (opts.skipCloud) {
+    // Fast navigation / local active-selection save (e.g. persist(true)): meta-only unless athleteIds were explicitly passed
+    saveState(state, {
+      athleteIds: touchedAthletes.map((a) => a.id),
+      fullSync: false
+    });
   } else {
     saveState(state, {
-      athleteIds: touchedAthletes.length > 0 ? touchedAthletes.map((a) => a.id) : null,
-      fullSync: touchedAthletes.length === 0
+      athleteIds: touchedAthletes.map((a) => a.id),
+      fullSync: false
     });
   }
 
@@ -1247,6 +1258,7 @@ function renderTestsHubNow(caretPos = null) {
       persist(true);
       setSubTab(subTab);
       renderHeaderAndTabs();
+      window.scrollTo({ top: 0, behavior: "instant" });
     },
     onCloseTestsHub: () => toggleTestsHubPage(false)
   });
@@ -1291,6 +1303,7 @@ function renderLabPageNow(caretPos = null) {
       persist(true);
       setSubTab("analysis");
       renderHeaderAndTabs();
+      window.scrollTo({ top: 0, behavior: "instant" });
     },
     onCloseLabPage: () => toggleLabPage(false)
   });
@@ -1870,9 +1883,9 @@ function renderActivePanel() {
 function openNewTestModal() {
   const ath = getActiveAthlete();
   const currTest = getActiveTest();
-  modalModality = currTest?.modality || "running";
+  modalModality = "cycling";
   const choices = PROTOCOLS_BY_MODALITY[modalModality] || [];
-  modalSelectedTplKey = choices[0]?.key || "run_submax_to_max";
+  modalSelectedTplKey = choices.find((c) => c.key === "cycle_combined")?.key || choices[0]?.key || "cycle_combined";
 
   wizardState.showCalcTool = false;
   wizardState.knownLt2Kmh = null;
@@ -2244,6 +2257,7 @@ function updateCloudUiIndicator(cloudSnap) {
 
   const st = cloudSnap.status || "local";
   const isErr = st === "error";
+  const isOffline = st === "offline";
   const isOn = st === "online";
   const isSync = st === "syncing" || st === "auth_required";
   const cleanMsg = stripEmailsFromText(cloudSnap.message);
@@ -2251,18 +2265,20 @@ function updateCloudUiIndicator(cloudSnap) {
   if (dot) {
     dot.className = "cloud-status-dot";
     if (isOn) dot.classList.add("online");
+    else if (isOffline) dot.classList.add("offline");
     else if (isSync) dot.classList.add("syncing");
     else if (isErr) dot.classList.add("error");
   }
   if (btn) {
     btn.title = `${cleanMsg} — Klik for Generelle indstillinger (Cloud & Logo)`;
     btn.classList.toggle("is-online", isOn);
+    btn.classList.toggle("is-offline", isOffline);
     btn.classList.toggle("is-error", isErr);
   }
   if (banner) {
-    const icon = isOn ? "🟢" : isErr ? "🔴" : st === "local" ? "⚪" : "🟠";
+    const icon = isOn ? "🟢" : isOffline ? "🟡" : isErr ? "🔴" : st === "local" ? "⚪" : "🟠";
     const pingSuffix = isOn && cloudSnap.telemetry?.pingMs ? ` · ${cloudSnap.telemetry.pingMs} ms` : "";
-    banner.className = `cloud-status-pill ${isOn ? "st-online" : isErr ? "st-error" : "st-local"}`;
+    banner.className = `cloud-status-pill ${isOn ? "st-online" : isOffline ? "st-offline" : isErr ? "st-error" : "st-local"}`;
     banner.textContent = `${icon} ${cleanMsg}${pingSuffix}`;
   }
   if (signedInTxt) {
@@ -2278,7 +2294,7 @@ function updateCloudUiIndicator(cloudSnap) {
   // Update Visual Cloud Dashboard inside #settingsTabCloud
   const hero = document.getElementById("cloudVisualHero");
   if (hero) {
-    hero.className = `cloud-hero-card mb-12 ${isOn ? "is-online" : isErr ? "is-error" : isSync ? "is-syncing" : "is-local"}`;
+    hero.className = `cloud-hero-card mb-12 ${isOn ? "is-online" : isOffline ? "is-offline" : isErr ? "is-error" : isSync ? "is-syncing" : "is-local"}`;
     const headline = document.getElementById("cloudHeroHeadline");
     const subtext = document.getElementById("cloudHeroSubtext");
     const projBadge = document.getElementById("cloudHeroProjectBadge");
@@ -2299,6 +2315,8 @@ function updateCloudUiIndicator(cloudSnap) {
     if (headline) {
       headline.textContent = isOn
         ? "Forbundet til Firebase Cloud"
+        : isOffline
+        ? "Offline-tilstand (gemmer lokalt)"
         : isErr
         ? "Forbindelsesfejl"
         : st === "auth_required"
@@ -3786,7 +3804,7 @@ function bindEvents() {
 
 function esc(s) { return String(s || "").replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;"); }
 
-const APP_BUILD_VERSION = "v143";
+const APP_BUILD_VERSION = "v164";
 const LS_LATEST_SEEN_VERSION_KEY = "vo2_latest_seen_app_version";
 let activeSwRegistration = null;
 

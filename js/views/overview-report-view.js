@@ -1,9 +1,9 @@
-import { areTestsSameProtocolKind } from "../storage.js?v=143";
+import { areTestsSameProtocolKind } from "../storage.js?v=164";
 // js/views/overview-report-view.js — Tab 4: Clean Overview & Athlete Feedback Report (Photo / PNG / PDF)
-import { analyzeTest, calcTheoreticalMaxHr } from "../physiology.js?v=143";
-import { svgLactateAndHrChart, svgFatChoAreaChart, svgHrAndVo2Chart, buildTaylorTrafficLightsHtml, svgHighResMaxGasChart, svgCyclingPowerProfileChart } from "../charts-svg.js?v=143";
-import { buildZonesTablesHtml } from "./zones-view.js?v=143";
-import { buildAnomalyAlertsHtml, bindAnomalyAlertEvents } from "../anomaly-banner.js?v=143";
+import { analyzeTest, calcTheoreticalMaxHr, speedToPaceMmSs } from "../physiology.js?v=164";
+import { svgLactateAndHrChart, svgFatChoAreaChart, svgHrAndVo2Chart, buildTaylorTrafficLightsHtml, svgHighResMaxGasChart, svgCyclingPowerProfileChart } from "../charts-svg.js?v=164";
+import { buildZonesTablesHtml } from "./zones-view.js?v=164";
+import { buildAnomalyAlertsHtml, bindAnomalyAlertEvents } from "../anomaly-banner.js?v=164";
 
 const KOND_NORMS_MALE = [
   { ageGroup: "5-14", minAge: 5, maxAge: 14, cuts: [38, 43, 51, 56] },
@@ -65,21 +65,34 @@ function classifyKonditalBand(kond, cuts) {
   return { idx, label: KOND_LABELS[idx], pctPos };
 }
 
-function buildKonditalOwnAgeCompactHtml(kondital, prof, testDate, { basedOnVo2Peak = false } = {}) {
+function buildKonditalOwnAgeCompactHtml(kondital, prof, testDate, { basedOnVo2Peak = false, weightKg = null, showHeroVal = false } = {}) {
   const { row, age, sexNoun } = getAthleteAgeGroupRow(prof, testDate);
   const hasKond = typeof kondital === "number" && Number.isFinite(kondital) && kondital > 0;
   const val = hasKond ? +kondital.toFixed(1) : (row.cuts[2] + 2);
   const info = classifyKonditalBand(val, row.cuts);
   const [a, b, c, d] = row.cuts;
   const bandTexts = [`< ${a}`, `${a}–${b}`, `${b + 1}–${c}`, `${c + 1}–${d}`, `> ${d}`];
+  const metaParts = [];
+  if (typeof weightKg === "number" && Number.isFinite(weightKg) && weightKg > 0) metaParts.push(`Vægt: ${weightKg} kg`);
+  if (age !== null) metaParts.push(`${age} år`);
 
   return `
-    <div class="rep-section-bar" style="margin-top:0;">Kondital · Alder ${esc(row.ageGroup)} år (${esc(sexNoun)})</div>
+    <div class="rep-section-bar" style="margin-top:0;">Kondital${basedOnVo2Peak ? " (*)" : ""} · Alder ${esc(row.ageGroup)} år (${esc(sexNoun)})</div>
     <div class="kond-compact-box">
-      <div class="flex-between" style="gap:6px;">
-        <span class="badge ${info.idx >= 3 ? "badge-success" : info.idx === 2 ? "badge-warning" : "badge-neutral"}">${esc(info.label)}</span>
-        <strong class="unit-nowrap" style="font-size:11px;">${hasKond ? `${val.toFixed(1)} mL/kg/min` : "–"}${age !== null ? ` · ${age} år` : ""}</strong>
-      </div>
+      ${showHeroVal ? `
+        <div class="kond-merged-top">
+          <div>
+            <div class="kond-merged-val">${hasKond ? `${val.toFixed(1)} mL/kg/min` : "–"}</div>
+            ${metaParts.length ? `<div class="kond-merged-sub">${esc(metaParts.join(" · "))}</div>` : ""}
+          </div>
+          <span class="badge ${info.idx >= 3 ? "badge-success" : info.idx === 2 ? "badge-warning" : "badge-neutral"}" style="font-size:11px;padding:3px 9px;">${esc(info.label)}</span>
+        </div>
+      ` : `
+        <div class="flex-between" style="gap:6px;">
+          <span class="badge ${info.idx >= 3 ? "badge-success" : info.idx === 2 ? "badge-warning" : "badge-neutral"}">${esc(info.label)}</span>
+          <strong class="unit-nowrap" style="font-size:11px;">${hasKond ? `${val.toFixed(1)} mL/kg/min` : "–"}${age !== null ? ` · ${age} år` : ""}</strong>
+        </div>
+      `}
 
       <div class="kond-gauge-wrap" aria-hidden="true">
         <div class="kond-gauge-pin" style="left:${info.pctPos.toFixed(1)}%;">
@@ -175,18 +188,52 @@ export function renderOverviewReportPage({ athlete, test, logoSrc = "", logoFall
   const unit = isRunning ? "km/t" : "Watt";
   const steps = analysis.enrichedSteps || [];
 
-  const otherSameModTests = (athlete?.tests || []).filter((t) => t.id !== test.id && !t.isInvalidTest && areTestsSameProtocolKind(t, test));
-  const compareEnabled = Boolean(test.reportCompareEnabled) && otherSameModTests.length > 0;
+  const sortTestsChrono = (a, b) => {
+    const da = String(a?.date || "").trim();
+    const db = String(b?.date || "").trim();
+    if (da && db && da !== db) return da.localeCompare(db);
+    if (da && !db) return -1;
+    if (!da && db) return 1;
+    return (Number(a?.testNumber) || 0) - (Number(b?.testNumber) || 0);
+  };
 
-  const defaultRef = otherSameModTests[otherSameModTests.length - 1] || null;
-  const refTest = compareEnabled
-    ? (otherSameModTests.find((t) => t.id === test.compareWithTestId) || defaultRef)
-    : null;
-  const refAn = refTest ? analyzeTest(refTest, prof) : null;
+  // Show ALL valid tests of the same modality so the user can freely pick any tests for chart + comparison table
+  const otherSameModTests = (athlete?.tests || [])
+    .filter((t) => t.id !== test.id && !t.isInvalidTest && t.modality === test.modality)
+    .sort(sortTestsChrono);
 
-  const chartPrevTests = refTest && refAn
-    ? [{ label: refTest.date || refTest.label || "Sml.", steps: refAn.enrichedSteps, lt1: refAn.lt1, lt2: refAn.lt2 }]
-    : [];
+  const validOtherIds = new Set(otherSameModTests.map((t) => t.id));
+  let selectedCompareIds = [];
+  if (Array.isArray(test.reportCompareTestIds)) {
+    selectedCompareIds = test.reportCompareTestIds.filter((id) => validOtherIds.has(id));
+  } else if (test.reportCompareEnabled !== false && otherSameModTests.length > 0) {
+    // Smart default before user customizes: prefer prior same-protocol tests (up to 2 most recent) or compareWithTestId
+    const sameProto = otherSameModTests.filter((t) => areTestsSameProtocolKind(t, test));
+    const pool = sameProto.length > 0 ? sameProto : otherSameModTests;
+    const priorPool = test.date ? pool.filter((t) => !t.date || t.date <= test.date) : pool;
+    const pickFrom = priorPool.length > 0 ? priorPool : pool;
+    if (pickFrom.length > 0) {
+      selectedCompareIds = pickFrom.slice(-2).map((t) => t.id);
+    }
+    if (test.compareWithTestId && validOtherIds.has(test.compareWithTestId) && !selectedCompareIds.includes(test.compareWithTestId)) {
+      selectedCompareIds.push(test.compareWithTestId);
+    }
+  }
+
+  const selectedCompareSet = new Set(selectedCompareIds);
+  const selectedCompareTests = otherSameModTests.filter((t) => selectedCompareSet.has(t.id));
+  const selectedCompareEntries = selectedCompareTests.map((t) => ({
+    test: t,
+    analysis: analyzeTest(t, prof)
+  }));
+  const deltaBasis = test.reportDeltaBasis === "prev" ? "prev" : "first";
+
+  const chartPrevTests = selectedCompareEntries.map(({ test: ct, analysis: ca }) => ({
+    label: ct.date || ct.label || "Sml.",
+    steps: ca.enrichedSteps,
+    lt1: ca.lt1,
+    lt2: ca.lt2
+  }));
 
   const lt1PctHr = analysis.lt1?.hr && analysis.maxHr ? `${Math.round((analysis.lt1.hr / analysis.maxHr) * 100)}%` : "–";
   const lt2PctHr = analysis.lt2?.hr && analysis.maxHr ? `${Math.round((analysis.lt2.hr / analysis.maxHr) * 100)}%` : "–";
@@ -202,7 +249,7 @@ export function renderOverviewReportPage({ athlete, test, logoSrc = "", logoFall
     return `
       <tr>
         <td><strong>${esc(s.name)}</strong>${s.isIncomplete ? ` <span class="incomplete-step-badge">⚠ Ufuldstændig</span>` : ""}</td>
-        <td>${Number.isFinite(Number(s.intensity)) ? Number(s.intensity).toFixed(1) : "–"}</td>
+        <td>${Number.isFinite(Number(s.intensity)) ? (isRunning ? Number(s.intensity).toFixed(1) : Math.round(Number(s.intensity))) : "–"}</td>
         ${isPureMax && isRunning ? `<td>${Number(s.inclineOrWkg ?? 0).toFixed(1)}%</td>` : ""}
         ${!isPureMax ? `<td>${Number.isFinite(Number(s.lactate)) ? Number(s.lactate).toFixed(1) : "–"}</td>` : ""}
         <td>${Number.isFinite(Number(s.hr)) ? Math.round(Number(s.hr)) : "–"}</td>
@@ -259,18 +306,9 @@ export function renderOverviewReportPage({ athlete, test, logoSrc = "", logoFall
     return [...valid].sort((a, b) => (Number(b.avgWatt) || Number(b.maxWatt) || 0) - (Number(a.avgWatt) || Number(a.maxWatt) || 0))[0];
   })();
 
-  const refBestSprintAtt = (() => {
-    if (!refTest) return null;
-    const valid = (refTest.peakPowerAttempts || []).filter((a) => a && (Number(a.avgWatt) > 0 || Number(a.maxWatt) > 0));
-    if (!valid.length) return null;
-    return [...valid].sort((a, b) => (Number(b.avgWatt) || Number(b.maxWatt) || 0) - (Number(a.avgWatt) || Number(a.maxWatt) || 0))[0];
-  })();
-
-  const hasRefPowerCols = Boolean(refAn && (refAn.allOut5MinWatt || refBestSprintAtt));
   const peakPowerSummary = !isRunning && (Boolean(bestSprintAtt) || (isCombined && analysis.allOut5MinWatt))
     ? (() => {
         const wKgCur = analysis.weightKg > 0 ? analysis.weightKg : null;
-        const wKgRef = refAn?.weightKg > 0 ? refAn.weightKg : null;
         const durS = bestSprintAtt?.durationSec || 6;
         const hasDistinctPeak = Boolean(
           bestSprintAtt?.maxWatt &&
@@ -289,7 +327,6 @@ export function renderOverviewReportPage({ athlete, test, logoSrc = "", logoFall
                   <th>Watt</th>
                   <th>W/kg</th>
                   <th>RPM</th>
-                  ${hasRefPowerCols ? `<th class="unit-nowrap">${esc(refTest?.date || refTest?.label || "Sml.")}</th>` : ""}
                 </tr>
               </thead>
               <tbody>
@@ -299,7 +336,6 @@ export function renderOverviewReportPage({ athlete, test, logoSrc = "", logoFall
                     <td class="unit-nowrap"><strong>${Math.round(analysis.allOut5MinWatt)} W</strong></td>
                     <td class="unit-nowrap"><strong>${fmtWkg(analysis.allOut5MinWatt, wKgCur)}</strong></td>
                     <td class="unit-nowrap">${analysis.allOut5MinSummary?.avgCadence ? Math.round(analysis.allOut5MinSummary.avgCadence) : "–"}</td>
-                    ${hasRefPowerCols ? `<td class="unit-nowrap" style="font-size:10px;color:#475569;">${refAn?.allOut5MinWatt ? `${Math.round(refAn.allOut5MinWatt)} W (${fmtWkg(refAn.allOut5MinWatt, wKgRef)})` : "–"}</td>` : ""}
                   </tr>` : ""}
                 ${bestSprintAtt?.avgWatt ? `
                   <tr>
@@ -307,7 +343,6 @@ export function renderOverviewReportPage({ athlete, test, logoSrc = "", logoFall
                     <td class="unit-nowrap"><strong>${Math.round(bestSprintAtt.avgWatt)} W</strong></td>
                     <td class="unit-nowrap"><strong>${fmtWkg(bestSprintAtt.avgWatt, wKgCur)}</strong></td>
                     <td class="unit-nowrap">${bestSprintAtt.avgRpm ? Math.round(bestSprintAtt.avgRpm) : (bestSprintAtt.maxRpm ? Math.round(bestSprintAtt.maxRpm) : "–")}</td>
-                    ${hasRefPowerCols ? `<td class="unit-nowrap" style="font-size:10px;color:#475569;">${refBestSprintAtt?.avgWatt ? `${Math.round(refBestSprintAtt.avgWatt)} W (${fmtWkg(refBestSprintAtt.avgWatt, wKgRef)})` : "–"}</td>` : ""}
                   </tr>` : ""}
                 ${(hasDistinctPeak || (bestSprintAtt?.maxWatt && !bestSprintAtt?.avgWatt)) ? `
                   <tr>
@@ -315,7 +350,6 @@ export function renderOverviewReportPage({ athlete, test, logoSrc = "", logoFall
                     <td class="unit-nowrap"><strong>${Math.round(bestSprintAtt.maxWatt)} W</strong></td>
                     <td class="unit-nowrap">${fmtWkg(bestSprintAtt.maxWatt, wKgCur)}</td>
                     <td class="unit-nowrap">${bestSprintAtt.maxRpm ? Math.round(bestSprintAtt.maxRpm) : "–"}</td>
-                    ${hasRefPowerCols ? `<td class="unit-nowrap" style="font-size:10px;color:#475569;">${refBestSprintAtt?.maxWatt ? `${Math.round(refBestSprintAtt.maxWatt)} W` : "–"}</td>` : ""}
                   </tr>` : ""}
                 ${analysis.powerProfile?.aprWatt ? `
                   <tr>
@@ -323,61 +357,52 @@ export function renderOverviewReportPage({ athlete, test, logoSrc = "", logoFall
                     <td class="unit-nowrap">+${Math.round(analysis.powerProfile.aprWatt)} W</td>
                     <td class="unit-nowrap">${analysis.powerProfile.aprWkg ? `+${analysis.powerProfile.aprWkg.toFixed(2)}` : "–"}</td>
                     <td>–</td>
-                    ${hasRefPowerCols ? `<td class="unit-nowrap" style="font-size:10px;color:#475569;">${refAn?.powerProfile?.aprWatt ? `+${Math.round(refAn.powerProfile.aprWatt)} W` : "–"}</td>` : ""}
                   </tr>` : ""}
               </tbody>
             </table>
           </div>`;
       })()
     : "";
-
-
-  const colDateLbl = refTest?.date || refTest?.label || "Sml.";
   const hwText = `${test.sessionMetrics?.heightCm ?? "–"} cm<span class="rep-hw-sep">·</span>${test.sessionMetrics?.weightKg ?? "–"} kg`;
+  const ageAtTest = calcAgeYears(prof?.dob, test.date);
+  const dateAgeText = `${esc(test.date || "–")}${ageAtTest !== null ? `<span class="rep-hw-sep">·</span>${ageAtTest} år` : ""}`;
 
   let leftResultsHtml = "";
   let rightContentHtml = "";
+  let midBottomRowHtml = "";
 
   if (isPureMax) {
     leftResultsHtml = `
-      ${buildCompareHeaderBarHtml("Maksimale resultater", refTest)}
+      <div class="rep-section-bar" style="margin-top:0;">Maksimale resultater</div>
       <table class="rep-kv-table">
-        ${refAn ? `<thead><tr><th>Parameter</th><th>Denne test</th><th class="unit-nowrap">${esc(colDateLbl)} (Δ)</th></tr></thead>` : ""}
         <tbody>
           <tr style="background:#f0f7fc;">
             <td><strong>VO2max</strong></td>
             <td class="unit-nowrap"><strong>${analysis.vo2MaxLmin ? `${analysis.vo2MaxLmin.toFixed(2)} L/min` : "–"}</strong></td>
-            ${refAn ? `<td class="unit-nowrap">${refAn.vo2MaxLmin ? `${refAn.vo2MaxLmin.toFixed(2)}` : "–"} ${fmtDelta(analysis.vo2MaxLmin, refAn.vo2MaxLmin, 2)}</td>` : ""}
           </tr>
           <tr style="background:#f0fdfa;">
             <td><strong>Kondital</strong></td>
             <td class="unit-nowrap"><strong>${analysis.kondital ? `${analysis.kondital.toFixed(1)} mL/kg/min` : "–"}</strong></td>
-            ${refAn ? `<td class="unit-nowrap">${refAn.kondital ? `${refAn.kondital.toFixed(1)}` : "–"} ${fmtDelta(analysis.kondital, refAn.kondital, 1)}</td>` : ""}
           </tr>
           <tr style="background:#fff5f5;">
             <td><strong>Max puls</strong></td>
             <td class="unit-nowrap"><strong>${Math.round(analysis.maxHr)} slag/min</strong></td>
-            ${refAn ? `<td class="unit-nowrap">${Math.round(refAn.maxHr)} bpm</td>` : ""}
           </tr>
           <tr>
             <td>Max ventilation (VE)</td>
             <td class="unit-nowrap">${analysis.peakVe ? `${Math.round(analysis.peakVe)} L/min` : "–"}</td>
-            ${refAn ? `<td class="unit-nowrap">${refAn.peakVe ? `${Math.round(refAn.peakVe)} L/min` : "–"}</td>` : ""}
           </tr>
           <tr>
             <td>VE/VO2 ved max</td>
             <td>${analysis.peakVeVo2 ? analysis.peakVeVo2.toFixed(1) : "–"}</td>
-            ${refAn ? `<td class="unit-nowrap">${refAn.peakVeVo2 ? refAn.peakVeVo2.toFixed(1) : "–"}</td>` : ""}
           </tr>
           <tr>
             <td class="unit-nowrap">Max R-værdi</td>
             <td>${analysis.peakRq ? analysis.peakRq.toFixed(2) : "–"}</td>
-            ${refAn ? `<td class="unit-nowrap">${refAn.peakRq ? refAn.peakRq.toFixed(2) : "–"}</td>` : ""}
           </tr>
           <tr>
             <td>Slut-laktat</td>
             <td class="unit-nowrap">${analysis.peakLactate ? `${analysis.peakLactate.toFixed(1)} mmol/L` : "–"}</td>
-            ${refAn ? `<td class="unit-nowrap">${refAn.peakLactate ? `${refAn.peakLactate.toFixed(1)} mM` : "–"}</td>` : ""}
           </tr>
         </tbody>
       </table>
@@ -431,46 +456,45 @@ export function renderOverviewReportPage({ athlete, test, logoSrc = "", logoFall
 
     const maxBoxHtml = showMaxBox
       ? `
-        ${buildCompareHeaderBarHtml(stepMaxTitle, !isSubmaxCutoff ? refTest : null)}
+        <div class="rep-section-bar" style="margin-top:10px;">${esc(stepMaxTitle)}</div>
         <table class="rep-kv-table">
-          ${refAn && !isSubmaxCutoff ? `<thead><tr><th>Parameter</th><th>Denne test</th><th class="unit-nowrap">${esc(colDateLbl)} (Δ)</th></tr></thead>` : ""}
           <tbody>
             <tr style="background:#f0f7fc;">
               <td><strong>${analysis.isMaxStepTest ? "VO2peak (*)" : (isSubmaxCutoff ? "Est. VO2max" : "VO2max")}</strong></td>
               <td class="unit-nowrap"><strong>${dispVo2Max ? `${isSubmaxCutoff ? "~" : ""}${dispVo2Max.toFixed(2)} L/min` : "–"}</strong></td>
-              ${refAn && !isSubmaxCutoff ? `<td class="unit-nowrap">${refAn.vo2MaxLmin ? `${refAn.vo2MaxLmin.toFixed(2)}` : "–"} ${fmtDelta(dispVo2Max, refAn.vo2MaxLmin, 2)}</td>` : ""}
             </tr>
             <tr style="background:#f0fdfa;">
               <td><strong>${isSubmaxCutoff ? "Est. Kondital" : (analysis.isMaxStepTest ? "Kondital (*)" : "Kondital")}</strong></td>
               <td class="unit-nowrap"><strong>${dispKond ? `${isSubmaxCutoff ? "~" : ""}${dispKond.toFixed(1)} mL/kg/min` : "–"}</strong></td>
-              ${refAn && !isSubmaxCutoff ? `<td class="unit-nowrap">${refAn.kondital ? `${refAn.kondital.toFixed(1)}` : "–"} ${fmtDelta(dispKond, refAn.kondital, 1)}</td>` : ""}
             </tr>
             ${dispVvo2 ? `
             <tr>
               <td>Est. ${isRunning ? "vVO2max" : "wVO2max"}</td>
-              <td class="unit-nowrap"><strong>${isSubmaxCutoff ? "~" : ""}${dispVvo2.toFixed(1)} ${unit}</strong></td>
-              ${refAn && !isSubmaxCutoff ? `<td class="unit-nowrap">${refAn.estVvo2Max ? `${refAn.estVvo2Max.toFixed(1)}` : "–"} ${fmtDelta(dispVvo2, refAn.estVvo2Max, 1)}</td>` : ""}
+              <td class="unit-nowrap">
+                <strong>${isSubmaxCutoff ? "~" : ""}${isRunning ? dispVvo2.toFixed(1) : Math.round(dispVvo2)} ${unit}</strong>
+                ${isRunning ? `<div class="rep-sub-meta">${esc(speedToPaceMmSs(dispVvo2))} /km</div>` : ""}
+              </td>
             </tr>` : ""}
             <tr style="background:#fff5f5;">
               <td><strong>${isSubmaxCutoff ? `Anvendt HRmax (${esc(analysis.maxHrSource)})` : "Højeste puls"}</strong></td>
               <td class="unit-nowrap"><strong>${Math.round(analysis.maxHr)} slag/min</strong></td>
-              ${refAn && !isSubmaxCutoff ? `<td>${Math.round(refAn.maxHr)} bpm</td>` : ""}
             </tr>
             ${!isSubmaxCutoff ? `
             <tr>
+              <td>Max O2-puls</td>
+              <td class="unit-nowrap">${analysis.maxO2Pulse ? `${analysis.maxO2Pulse.toFixed(1)} mL/slag` : "–"}</td>
+            </tr>
+            <tr>
               <td>Max ventilation</td>
               <td class="unit-nowrap">${analysis.peakVe ? `${Math.round(analysis.peakVe)} L/min` : "–"}</td>
-              ${refAn ? `<td class="unit-nowrap">${refAn.peakVe ? `${Math.round(refAn.peakVe)} L/min` : "–"}</td>` : ""}
             </tr>
             <tr>
               <td class="unit-nowrap">Max R-værdi</td>
               <td>${analysis.peakRq ? analysis.peakRq.toFixed(2) : "–"}</td>
-              ${refAn ? `<td class="unit-nowrap">${refAn.peakRq ? refAn.peakRq.toFixed(2) : "–"}</td>` : ""}
             </tr>
             <tr>
               <td>Max laktat</td>
               <td class="unit-nowrap">${analysis.peakLactate ? `${analysis.peakLactate.toFixed(1)} mmol/L` : "–"}</td>
-              ${refAn ? `<td class="unit-nowrap">${refAn.peakLactate ? `${refAn.peakLactate.toFixed(1)} mM` : "–"}</td>` : ""}
             </tr>` : ""}
           </tbody>
         </table>
@@ -480,153 +504,309 @@ export function renderOverviewReportPage({ athlete, test, logoSrc = "", logoFall
           </div>` : ""}`
       : "";
 
-    const econLbl = isRunning ? "Gennemsnitlig løbeøkonomi" : "Gennemsnitlig effektivitet";
+    const econLbl = isRunning ? "Gns. løbeøkonomi" : "Gns. effektivitet";
     const econValTxt = analysis.meanEconomy
       ? (isRunning ? `${Math.round(analysis.meanEconomy)} ml/kg/km` : `${analysis.meanEconomy.toFixed(1)} % GE`)
       : "–";
-    const refEconTxt = refAn?.meanEconomy
-      ? (isRunning ? `${Math.round(refAn.meanEconomy)}` : `${refAn.meanEconomy.toFixed(1)}`)
-      : null;
+
+    const hasMaxHrForFrac = Boolean(!isSubmaxCutoff && analysis.maxHr > 0);
+    const hasMaxVo2ForFrac = Boolean(!isSubmaxCutoff && analysis.vo2MaxLmin > 0);
+    const showMapPct = Boolean(!isSubmaxCutoff && !isRunning && isCombined && analysis.allOut5MinWatt > 0);
+
+    const fmtIntWithMap = (intVal) => {
+      if (!intVal) return "–";
+      const base = isRunning ? intVal.toFixed(1) : String(Math.round(intVal));
+      const mapSuffix = showMapPct ? ` <span class="rep-sub-pct">(${Math.round((intVal / analysis.allOut5MinWatt) * 100)}%)</span>` : "";
+      let subLine = "";
+      if (isRunning) {
+        subLine = `<div class="rep-sub-meta">${esc(speedToPaceMmSs(intVal))} /km</div>`;
+      } else if (analysis.weightKg > 0) {
+        subLine = `<div class="rep-sub-meta">${(intVal / analysis.weightKg).toFixed(2)} W/kg</div>`;
+      }
+      return `<strong>${base}</strong>${mapSuffix}${subLine}`;
+    };
+    const fmtHrWithPct = (hrVal) => {
+      if (!hrVal) return "–";
+      const base = Math.round(hrVal);
+      if (hasMaxHrForFrac) {
+        const pct = Math.round((hrVal / analysis.maxHr) * 100);
+        return `${base} <span class="rep-sub-pct">(${pct}%)</span>`;
+      }
+      return `${base}`;
+    };
+    const fmtVo2WithPct = (vo2Val) => {
+      if (!vo2Val) return "–";
+      const base = vo2Val.toFixed(1);
+      if (hasMaxVo2ForFrac) {
+        const pct = Math.round((vo2Val / analysis.vo2MaxLmin) * 100);
+        return `${base} <span class="rep-sub-pct">(${pct}%)</span>`;
+      }
+      return `${base}`;
+    };
+
+    const showStepMaxExtras = Boolean((analysis.isMaxStepTest || isCombined) && !analysis.stoppedBeforeMax);
 
     leftResultsHtml = `
-      ${maxBoxHtml}
-      ${buildCompareHeaderBarHtml("Submaksimale resultater", refTest)}
+      <div class="rep-section-bar" style="margin-top:0;">Submaksimale resultater</div>
       <table class="rep-kv-table">
         <thead>
           <tr>
             <th>Tærskel</th>
-            <th>Intensitet (${unit})</th>
-            <th>Puls</th>
-            <th>VO2 (L)</th>
-            ${refAn ? `<th class="unit-nowrap">${esc(colDateLbl)}</th>` : ""}
+            <th>${showMapPct ? `Watt (% 5m)` : `Intensitet (${unit})`}</th>
+            <th>${hasMaxHrForFrac ? "Puls (% max)" : "Puls"}</th>
+            <th>${hasMaxVo2ForFrac ? "VO2 (% max)" : "VO2 (L)"}</th>
           </tr>
         </thead>
         <tbody>
           <tr>
             <td><strong>LT1</strong></td>
-            <td class="unit-nowrap"><strong>${analysis.lt1?.intensity ? analysis.lt1.intensity.toFixed(isRunning ? 1 : 0) : "–"}</strong></td>
-            <td>${analysis.lt1?.hr ? Math.round(analysis.lt1.hr) : "–"}</td>
-            <td>${analysis.lt1?.vo2 ? analysis.lt1.vo2.toFixed(1) : "–"}</td>
-            ${refAn ? `<td class="unit-nowrap" style="font-size:10.5px;color:#475569;">${refAn.lt1?.intensity ? `${refAn.lt1.intensity.toFixed(isRunning ? 1 : 0)} ${unit}` : "–"}</td>` : ""}
+            <td class="unit-nowrap">${fmtIntWithMap(analysis.lt1?.intensity)}</td>
+            <td class="unit-nowrap">${fmtHrWithPct(analysis.lt1?.hr)}</td>
+            <td class="unit-nowrap">${fmtVo2WithPct(analysis.lt1?.vo2)}</td>
           </tr>
           <tr>
             <td><strong>LT2</strong></td>
-            <td class="unit-nowrap"><strong>${analysis.lt2?.intensity ? analysis.lt2.intensity.toFixed(isRunning ? 1 : 0) : "–"}</strong></td>
-            <td>${analysis.lt2?.hr ? Math.round(analysis.lt2.hr) : "–"}</td>
-            <td>${analysis.lt2?.vo2 ? analysis.lt2.vo2.toFixed(1) : "–"}</td>
-            ${refAn ? `<td class="unit-nowrap" style="font-size:10.5px;color:#475569;">${refAn.lt2?.intensity ? `${refAn.lt2.intensity.toFixed(isRunning ? 1 : 0)} ${unit}` : "–"}</td>` : ""}
+            <td class="unit-nowrap">${fmtIntWithMap(analysis.lt2?.intensity)}</td>
+            <td class="unit-nowrap"><strong>${fmtHrWithPct(analysis.lt2?.hr)}</strong></td>
+            <td class="unit-nowrap"><strong>${fmtVo2WithPct(analysis.lt2?.vo2)}</strong></td>
           </tr>
-          ${!isSubmaxCutoff ? `
-          <tr>
-            <td><strong>Max</strong></td>
-            <td class="unit-nowrap">${analysis.peakIntensity ? analysis.peakIntensity.toFixed(isRunning ? 1 : 0) : "–"}</td>
-            <td><strong>${Math.round(analysis.maxHr)}</strong></td>
-            <td>${analysis.vo2MaxLmin ? analysis.vo2MaxLmin.toFixed(1) : "–"}</td>
-            ${refAn ? `<td class="unit-nowrap" style="font-size:10.5px;color:#475569;">${refAn.peakIntensity ? `${refAn.peakIntensity.toFixed(isRunning ? 1 : 0)} ${unit}` : "–"}</td>` : ""}
-          </tr>` : ""}
           <tr>
             <td colspan="2" class="unit-nowrap"><strong>${esc(econLbl)}</strong></td>
             <td colspan="2" class="unit-nowrap" style="text-align:right;"><strong>${esc(econValTxt)}</strong></td>
-            ${refAn ? `<td class="unit-nowrap" style="font-size:10.5px;color:#475569;">${refEconTxt ? `${esc(refEconTxt)} ${isRunning ? "ml/kg/km" : "% GE"}` : "–"}</td>` : ""}
           </tr>
         </tbody>
       </table>
-      ${!isSubmaxCutoff ? (() => {
-        const showMapPctCol = Boolean(!isRunning && isCombined && analysis.allOut5MinWatt);
-        const lt1PctMap = showMapPctCol && analysis.lt1?.intensity ? `${Math.round((analysis.lt1.intensity / analysis.allOut5MinWatt) * 100)}%` : "–";
-        const lt2PctMap = showMapPctCol && analysis.lt2?.intensity ? `${Math.round((analysis.lt2.intensity / analysis.allOut5MinWatt) * 100)}%` : "–";
-
-        const refLt1Hr = refAn?.lt1?.hr && refAn?.maxHr ? `${Math.round((refAn.lt1.hr / refAn.maxHr) * 100)}%` : null;
-        const refLt1Vo2 = refAn?.lt1?.vo2 && refAn?.vo2MaxLmin ? `${Math.round((refAn.lt1.vo2 / refAn.vo2MaxLmin) * 100)}%` : null;
-        const refLt1Map = showMapPctCol && refAn?.lt1?.intensity && refAn?.allOut5MinWatt ? `${Math.round((refAn.lt1.intensity / refAn.allOut5MinWatt) * 100)}%` : null;
-
-        const refLt2Hr = refAn?.lt2?.hr && refAn?.maxHr ? `${Math.round((refAn.lt2.hr / refAn.maxHr) * 100)}%` : null;
-        const refLt2Vo2 = refAn?.lt2?.vo2 && refAn?.vo2MaxLmin ? `${Math.round((refAn.lt2.vo2 / refAn.vo2MaxLmin) * 100)}%` : null;
-        const refLt2Map = showMapPctCol && refAn?.lt2?.intensity && refAn?.allOut5MinWatt ? `${Math.round((refAn.lt2.intensity / refAn.allOut5MinWatt) * 100)}%` : null;
-
-        const fmtRefFrac = (rHr, rVo2, rMap) => {
-          const parts = [rHr || "–", rVo2 || "–"];
-          if (showMapPctCol) parts.push(rMap || "–");
-          return parts.every((x) => x === "–") ? "–" : parts.join(" / ");
-        };
-
-        return `
-          <div style="margin-top:8px;">
-            <div class="rep-section-bar" style="margin-top:0;">Fraktionel udnyttelse (% af max)</div>
-            <table class="rep-kv-table">
-              <thead>
-                <tr>
-                  <th>Tærskel</th>
-                  <th>% Puls</th>
-                  <th>% VO2</th>
-                  ${showMapPctCol ? `<th>% 5m MAP</th>` : ""}
-                  ${refAn ? `<th class="unit-nowrap">${esc(colDateLbl)}</th>` : ""}
-                </tr>
-              </thead>
-              <tbody>
-                <tr>
-                  <td><strong>LT1</strong></td>
-                  <td>${lt1PctHr}</td>
-                  <td>${lt1PctVo2}</td>
-                  ${showMapPctCol ? `<td>${lt1PctMap}</td>` : ""}
-                  ${refAn ? `<td class="unit-nowrap" style="font-size:10px;color:#475569;">${fmtRefFrac(refLt1Hr, refLt1Vo2, refLt1Map)}</td>` : ""}
-                </tr>
-                <tr>
-                  <td><strong>LT2</strong></td>
-                  <td><strong>${lt2PctHr}</strong></td>
-                  <td><strong>${lt2PctVo2}</strong></td>
-                  ${showMapPctCol ? `<td><strong>${lt2PctMap}</strong></td>` : ""}
-                  ${refAn ? `<td class="unit-nowrap" style="font-size:10px;color:#475569;">${fmtRefFrac(refLt2Hr, refLt2Vo2, refLt2Map)}</td>` : ""}
-                </tr>
-              </tbody>
-            </table>
-          </div>`;
-      })() : ""}
-      ${peakPowerSummary}
+      ${maxBoxHtml}
     `;
 
-    const stepHeroHighlight = ((analysis.isMaxStepTest || isCombined) && !analysis.stoppedBeforeMax)
-      ? `
-        <div class="rep-hero-kpis" style="grid-template-columns: repeat(2, minmax(0, 1fr));margin-bottom:8px;">
-          <div class="rep-hero-kpi kpi-kond">
-            <div class="rep-hero-kpi-lbl">${isCombined ? "Kondital (VO2max)" : "Kondital (*)"}</div>
-            <div class="rep-hero-kpi-val" style="color:#059669;">${dispKond ? `${dispKond.toFixed(1)} mL/kg/min` : "–"}</div>
-            <div class="rep-hero-kpi-sub">Vægt: ${analysis.weightKg ? `${analysis.weightKg} kg` : "–"}</div>
-          </div>
-          <div class="rep-hero-kpi kpi-hr">
-            <div class="rep-hero-kpi-lbl">Højeste puls</div>
-            <div class="rep-hero-kpi-val" style="color:#dc2626;">${Math.round(analysis.maxHr)} slag/min</div>
-            <div class="rep-hero-kpi-sub">${esc(analysis.maxHrSource)}</div>
-          </div>
-        </div>`
-      : "";
-
-    const stepCriteriaAndNormRow = ((analysis.isMaxStepTest || isCombined) && !analysis.stoppedBeforeMax)
-      ? `
-        <div class="step-criteria-and-norm-row">
-          ${buildCompactCriteriaColumnHtml(analysis.taylorCriteria)}
-          <div class="kond-panel-equal">
-            ${buildKonditalOwnAgeCompactHtml(dispKond, prof, test.date, { basedOnVo2Peak: analysis.isMaxStepTest && !isCombined })}
-          </div>
-        </div>`
-      : "";
+    // Build compact cycling sprint/power items (placed as 3rd column next to Kondital when max-extras row is shown)
+    const sprintPowerItems = !isRunning && (Boolean(bestSprintAtt) || (isCombined && analysis.allOut5MinWatt))
+      ? (() => {
+          const wKgCur = analysis.weightKg > 0 ? analysis.weightKg : null;
+          const fmtWkg = (w) => (typeof w === "number" && w > 0 && wKgCur ? `${(w / wKgCur).toFixed(2)} W/kg` : "");
+          const durS = bestSprintAtt?.durationSec || 6;
+          const hasDistinctPeak = Boolean(
+            bestSprintAtt?.maxWatt &&
+            bestSprintAtt?.avgWatt &&
+            Math.round(bestSprintAtt.maxWatt) !== Math.round(bestSprintAtt.avgWatt)
+          );
+          const items = [];
+          if (isCombined && analysis.allOut5MinWatt) {
+            const rpm = analysis.allOut5MinSummary?.avgCadence ? ` · ${Math.round(analysis.allOut5MinSummary.avgCadence)} rpm` : "";
+            items.push({ lbl: "5 min All-Out", val: `${Math.round(analysis.allOut5MinWatt)} W`, sub: `${fmtWkg(analysis.allOut5MinWatt)}${rpm}`, accent: "#d97706" });
+          }
+          if (bestSprintAtt?.avgWatt) {
+            const rpm = bestSprintAtt.avgRpm ? ` · ${Math.round(bestSprintAtt.avgRpm)} rpm` : (bestSprintAtt.maxRpm ? ` · ${Math.round(bestSprintAtt.maxRpm)} rpm` : "");
+            items.push({ lbl: `Sprint (${durS}s)`, val: `${Math.round(bestSprintAtt.avgWatt)} W`, sub: `${fmtWkg(bestSprintAtt.avgWatt)}${rpm}`, accent: "#7c3aed" });
+          }
+          if (hasDistinctPeak || (bestSprintAtt?.maxWatt && !bestSprintAtt?.avgWatt)) {
+            const dtLbl = (bestSprintAtt.srmBurst?.dt || test.srmPeakSummary?.sampleIntervalSec || 0.5) >= 1
+              ? `${bestSprintAtt.srmBurst?.dt || test.srmPeakSummary?.sampleIntervalSec}s`
+              : "0,5s";
+            const rpm = bestSprintAtt.maxRpm ? ` · ${Math.round(bestSprintAtt.maxRpm)} rpm` : "";
+            items.push({ lbl: `Peak (${dtLbl})`, val: `${Math.round(bestSprintAtt.maxWatt)} W`, sub: `${fmtWkg(bestSprintAtt.maxWatt)}${rpm}`, accent: "#dc2626" });
+          }
+          if (items.length < 3 && analysis.powerProfile?.aprWatt) {
+            const aprWkg = analysis.powerProfile.aprWkg ? `+${analysis.powerProfile.aprWkg.toFixed(2)} W/kg` : "";
+            items.push({ lbl: "Anaerob reserve", val: `+${Math.round(analysis.powerProfile.aprWatt)} W`, sub: aprWkg, accent: "#059669" });
+          }
+          return items.slice(0, 3);
+        })()
+      : [];
 
     rightContentHtml = `
-      ${stepHeroHighlight}
-      <div class="chart-card" style="box-shadow:none;">
+      <div class="chart-card rep-mid-chart-card" style="box-shadow:none;">
         <div class="chart-header">
           <h3 class="chart-title">Puls og laktat i løbet af testen</h3>
-          <div class="chart-legend">
+          <div class="chart-legend" style="flex-wrap:wrap;gap:8px;">
             <span class="legend-item"><span class="legend-swatch" style="background:#2563eb"></span>Laktat</span>
             <span class="legend-item"><span class="legend-swatch" style="background:#b91c1c"></span>Puls</span>
-            ${refAn ? `<span class="legend-item" style="opacity:0.7;"><span class="legend-swatch" style="background:#3b82f6"></span>Sml.: ${esc(colDateLbl)}</span>` : ""}
+            ${chartPrevTests.map((pt, idx) => {
+              const rankFromNewest = chartPrevTests.length - 1 - idx;
+              const borderStyle = rankFromNewest === 0 ? "solid" : (rankFromNewest === 1 ? "dashed" : "dotted");
+              return `<span class="legend-item" style="opacity:0.78;"><span style="display:inline-block;width:14px;border-top:2px ${borderStyle} #3b82f6;vertical-align:middle;margin-right:3px;"></span>${esc(pt.label)}</span>`;
+            }).join("")}
           </div>
         </div>
-        ${svgLactateAndHrChart(steps, unit, analysis.lt1, analysis.lt2, { width: 580, height: 265, prevTests: chartPrevTests })}
+        ${svgLactateAndHrChart(steps, unit, analysis.lt1, analysis.lt2, { width: 680, height: showStepMaxExtras ? 275 : 245, prevTests: chartPrevTests })}
       </div>
-      ${stepCriteriaAndNormRow}
     `;
+
+    const sprintColHtml = sprintPowerItems.length > 0
+      ? `
+        <div class="rep-bottom-sprint-col">
+          <div class="rep-section-bar" style="margin-top:0;">${isCombined && analysis.allOut5MinWatt ? "5m &amp; Sprint" : "Peak Sprint"}</div>
+          <div class="rep-sprint-stack">
+            ${sprintPowerItems.map((it) => `
+              <div class="rep-sprint-card" style="border-left-color:${it.accent};">
+                <div class="rep-sprint-card-lbl">${esc(it.lbl)}</div>
+                <div class="rep-sprint-card-val mono">${esc(it.val)}</div>
+                ${it.sub ? `<div class="rep-sprint-card-sub mono">${esc(it.sub)}</div>` : ""}
+              </div>`).join("")}
+          </div>
+        </div>`
+      : "";
+
+    midBottomRowHtml = showStepMaxExtras
+      ? `
+        <div class="rep-mid-bottom-row ${sprintPowerItems.length > 0 ? "has-sprint-col" : ""}">
+          <div class="rep-bottom-criteria-col">
+            ${analysis.taylorCriteria ? buildCompactCriteriaColumnHtml(analysis.taylorCriteria) : ""}
+          </div>
+          <div class="kond-panel-equal">
+            ${buildKonditalOwnAgeCompactHtml(dispKond, prof, test.date, { basedOnVo2Peak: analysis.isMaxStepTest && !isCombined, weightKg: analysis.weightKg, showHeroVal: true })}
+          </div>
+          ${sprintColHtml}
+        </div>`
+      : (sprintPowerItems.length > 0
+        ? `
+          <div class="rep-power-strip">
+            <div class="rep-power-strip-title">
+              <span>${isCombined ? "Effektprofil (5m All-Out &amp; Sprint)" : "Bedste Peak Sprint (uden maske)"}</span>
+              ${analysis.powerProfile?.riderTypeShort ? `<span class="rep-rider-pill">🚴 ${esc(analysis.powerProfile.riderTypeShort)}</span>` : ""}
+            </div>
+            <div class="rep-power-strip-grid">
+              ${sprintPowerItems.map((it) => `
+                <div class="rep-power-strip-item" style="border-left-color:${it.accent};">
+                  <div class="rep-power-strip-lbl">${esc(it.lbl)}</div>
+                  <div class="rep-power-strip-val mono">${esc(it.val)}</div>
+                  ${it.sub ? `<div class="rep-power-strip-sub mono">${esc(it.sub)}</div>` : ""}
+                </div>`).join("")}
+            </div>
+          </div>`
+        : "");
   }
+
+  const showCyclingProfileCard = Boolean(
+    !isPureMax &&
+    !isRunning &&
+    (isCombined || (analysis.isMaxStepTest && (analysis.powerProfile?.riderType || analysis.powerProfile?.bestPeakWatt || analysis.powerProfile?.bestAvgSprintWatt)))
+  );
+
+  // Variant B: Full-width "Udvikling over tid" comparison table (shown when >= 1 comparison test is selected)
+  const progressionTableHtml = selectedCompareEntries.length > 0 ? (() => {
+    const allEntries = [
+      ...selectedCompareEntries.map((e) => ({ ...e, isCurrent: false })),
+      { test, analysis, isCurrent: true }
+    ].sort((a, b) => sortTestsChrono(a.test, b.test));
+
+    const getMetrics = (tObj, anObj) => {
+      const wKg = Number(tObj.sessionMetrics?.weightKg);
+      const weight = Number.isFinite(wKg) && wKg > 0 ? wKg : null;
+      const vo2 = anObj.vo2MaxLmin || anObj.submaxExtrapolation?.extrapolatedVo2MaxLmin || null;
+      const kond = anObj.kondital || anObj.submaxExtrapolation?.extrapolatedKondital || null;
+      const lt1 = anObj.lt1?.intensity || null;
+      const lt2 = anObj.lt2?.intensity || null;
+      const econ = typeof anObj.meanEconomy === "number" && Number.isFinite(anObj.meanEconomy) ? anObj.meanEconomy : null;
+      const maxInt = (!isRunning && anObj.isCombinedTest && anObj.allOut5MinWatt)
+        ? anObj.allOut5MinWatt
+        : (anObj.peakIntensity || null);
+
+      let sprint6 = null;
+      let peakSprint = null;
+      if (!isRunning) {
+        const validAtts = (tObj.peakPowerAttempts || []).filter((a) => a && (Number(a.avgWatt) > 0 || Number(a.maxWatt) > 0));
+        if (validAtts.length) {
+          const bestAtt = [...validAtts].sort((a, b) => (Number(b.avgWatt) || Number(b.maxWatt) || 0) - (Number(a.avgWatt) || Number(a.maxWatt) || 0))[0];
+          const avgW = Number(bestAtt?.avgWatt);
+          const maxW = Number(bestAtt?.maxWatt);
+          if (Number.isFinite(avgW) && avgW > 0) sprint6 = avgW;
+          if (Number.isFinite(maxW) && maxW > 0) peakSprint = maxW;
+        }
+        if (peakSprint === null && typeof anObj.peakWatt === "number" && Number.isFinite(anObj.peakWatt) && anObj.peakWatt > 0) {
+          peakSprint = anObj.peakWatt;
+        }
+      }
+      return { weight, vo2, kond, lt1, lt2, econ, maxInt, sprint6, peakSprint };
+    };
+
+    const entriesWithMetrics = allEntries.map((e) => ({ ...e, m: getMetrics(e.test, e.analysis) }));
+    const showSprint6Col = !isRunning && entriesWithMetrics.some((e) => typeof e.m.sprint6 === "number" && e.m.sprint6 > 0);
+    const showPeakSprintCol = !isRunning && entriesWithMetrics.some((e) => typeof e.m.peakSprint === "number" && e.m.peakSprint > 0);
+
+    const curEntry = entriesWithMetrics.find((e) => e.isCurrent);
+    const curM = curEntry ? curEntry.m : getMetrics(test, analysis);
+    const curIdx = entriesWithMetrics.findIndex((e) => e.isCurrent);
+    const firstOther = entriesWithMetrics.find((e) => !e.isCurrent) || null;
+    const prevOther = curIdx > 0 ? entriesWithMetrics[curIdx - 1] : firstOther;
+    const baseEntry = deltaBasis === "prev" && prevOther ? prevOther : (firstOther || prevOther);
+    const baseM = baseEntry ? baseEntry.m : null;
+    const baseDateLbl = baseEntry?.test?.date || baseEntry?.test?.label || "";
+
+    const fmtVal = (v, dec, suf = "") => (typeof v === "number" && Number.isFinite(v) ? `${v.toFixed(dec)}${suf}` : "–");
+    const fmtDeltaCell = (curV, refV, dec, suf = "", { higherIsBetter = true, neutral = false } = {}) => {
+      if (typeof curV !== "number" || typeof refV !== "number" || !Number.isFinite(curV) || !Number.isFinite(refV)) return `<span class="rep-delta-neu">–</span>`;
+      const d = curV - refV;
+      if (Math.abs(d) < Math.pow(10, -dec) * 0.5) return `<span class="rep-delta-neu">0${suf}</span>`;
+      const sign = d > 0 ? "+" : "";
+      const cls = neutral ? "rep-delta-neu" : ((higherIsBetter ? d > 0 : d < 0) ? "rep-delta-pos" : "rep-delta-neg");
+      return `<span class="${cls}">${sign}${d.toFixed(dec)}${suf}</span>`;
+    };
+
+    const intDec = isRunning ? 1 : 0;
+    const intSuf = isRunning ? " km/t" : " W";
+    const econDec = isRunning ? 0 : 1;
+    const econSuf = isRunning ? " ml/kg/km" : " %";
+
+    return `
+      <div class="rep-prog-section">
+        <div class="rep-section-bar" style="margin-top:0;display:flex;justify-content:space-between;align-items:center;">
+          <span>Udvikling over tid (${entriesWithMetrics.length} tests)</span>
+          <span style="font-size:10.5px;font-weight:600;opacity:0.88;">Δ målt ift. ${deltaBasis === "prev" ? "forrige" : "første"} valgte (${esc(baseDateLbl)})</span>
+        </div>
+        <div class="table-responsive">
+          <table class="rep-prog-table">
+            <thead>
+              <tr>
+                <th>Dato / Test</th>
+                <th>Vægt</th>
+                <th>VO2max</th>
+                <th>Kondital</th>
+                <th>LT1</th>
+                <th>LT2</th>
+                <th>${isRunning ? "Løbeøkonomi" : "Effektivitet"}</th>
+                <th>${isRunning ? "Max hast." : "Max / 5m"}</th>
+                ${showSprint6Col ? `<th>6s Sprint</th>` : ""}
+                ${showPeakSprintCol ? `<th>Peak sprint</th>` : ""}
+              </tr>
+            </thead>
+            <tbody>
+              ${entriesWithMetrics.map((e) => {
+                const m = e.m;
+                const rowTitle = e.test.date ? `${e.test.date}` : (e.test.label || "Test");
+                const subLbl = e.test.date && e.test.label ? ` <span style="font-weight:400;color:#64748b;font-size:10.2px;">· ${esc(e.test.label.replace(/\s*\(\d{4}-\d{2}-\d{2}\)\s*$/, ""))}</span>` : "";
+                return `
+                  <tr class="${e.isCurrent ? "is-current-row" : ""}">
+                    <td><span class="mono">${esc(rowTitle)}</span>${subLbl}${e.isCurrent ? `<span class="rep-now-tag">nu</span>` : ""}</td>
+                    <td class="mono">${fmtVal(m.weight, 1, " kg")}</td>
+                    <td class="mono">${fmtVal(m.vo2, 2, " L")}</td>
+                    <td class="mono">${fmtVal(m.kond, 1)}</td>
+                    <td class="mono">${fmtVal(m.lt1, intDec, intSuf)}${!isRunning && m.lt1 && m.weight ? ` <span class="rep-sub-pct">(${(m.lt1 / m.weight).toFixed(2)})</span>` : ""}</td>
+                    <td class="mono">${fmtVal(m.lt2, intDec, intSuf)}${!isRunning && m.lt2 && m.weight ? ` <span class="rep-sub-pct">(${(m.lt2 / m.weight).toFixed(2)})</span>` : ""}</td>
+                    <td class="mono">${fmtVal(m.econ, econDec, econSuf)}</td>
+                    <td class="mono">${fmtVal(m.maxInt, intDec, intSuf)}</td>
+                    ${showSprint6Col ? `<td class="mono">${fmtVal(m.sprint6, 0, " W")}</td>` : ""}
+                    ${showPeakSprintCol ? `<td class="mono">${fmtVal(m.peakSprint, 0, " W")}</td>` : ""}
+                  </tr>`;
+              }).join("")}
+              ${baseM ? `
+                <tr class="is-delta-row">
+                  <td>Ændring (Δ ift. ${deltaBasis === "prev" ? "forrige" : "første"})</td>
+                  <td class="mono">${fmtDeltaCell(curM.weight, baseM.weight, 1, " kg", { neutral: true })}</td>
+                  <td class="mono">${fmtDeltaCell(curM.vo2, baseM.vo2, 2, " L")}</td>
+                  <td class="mono">${fmtDeltaCell(curM.kond, baseM.kond, 1)}</td>
+                  <td class="mono">${fmtDeltaCell(curM.lt1, baseM.lt1, intDec, intSuf)}</td>
+                  <td class="mono">${fmtDeltaCell(curM.lt2, baseM.lt2, intDec, intSuf)}</td>
+                  <td class="mono">${fmtDeltaCell(curM.econ, baseM.econ, econDec, econSuf, { higherIsBetter: !isRunning })}</td>
+                  <td class="mono">${fmtDeltaCell(curM.maxInt, baseM.maxInt, intDec, intSuf)}</td>
+                  ${showSprint6Col ? `<td class="mono">${fmtDeltaCell(curM.sprint6, baseM.sprint6, 0, " W")}</td>` : ""}
+                  ${showPeakSprintCol ? `<td class="mono">${fmtDeltaCell(curM.peakSprint, baseM.peakSprint, 0, " W")}</td>` : ""}
+                </tr>` : ""}
+            </tbody>
+          </table>
+        </div>
+      </div>`;
+  })() : "";
 
   container.innerHTML = `
     ${buildAnomalyAlertsHtml(test, analysis)}
@@ -638,22 +818,30 @@ export function renderOverviewReportPage({ athlete, test, logoSrc = "", logoFall
           <div class="help-text">Klar til skærmfoto, PNG-download eller A4 PDF-print.</div>
         </div>
         <div class="btn-group">
-          ${otherSameModTests.length > 0 ? `
-            <label class="toggle-pill-label" title="Sammenligner kun med tests af samme testtype/protokol">
-              <input type="checkbox" id="repToggleCompare" ${compareEnabled ? "checked" : ""} />
-              <span>Sammenlign med tilsvarende test${compareEnabled && otherSameModTests.length === 1 && refTest ? `: ${esc(refTest.label)}${refTest.date ? ` (${esc(refTest.date)})` : ""}` : ""}</span>
-            </label>
-            ${compareEnabled && otherSameModTests.length > 1 ? `
-              <select id="repCompareSelect" class="select-input" style="width:auto;padding:4px 8px;font-size:12px;" title="Kun tests med samme testprotokol vises her">
-                ${otherSameModTests.map((st) => `<option value="${st.id}" ${(refTest?.id === st.id) ? "selected" : ""}>${esc(st.label)} (${esc(st.date || "")})</option>`).join("")}
-              </select>
-            ` : ""}
-          ` : ""}
           <button type="button" id="repDownloadPngBtn" class="btn btn-secondary btn-sm">Download PNG</button>
           <button type="button" id="repPrintPdfBtn" class="btn btn-primary btn-sm">Gem som PDF / Udskriv</button>
         </div>
       </div>
-      <div style="padding:0 16px 12px;">
+      ${otherSameModTests.length > 0 ? `
+        <div class="rep-compare-picker-bar" role="group" aria-label="Vælg tests til graf og sammenligningstabel">
+          <span class="help-text" style="font-weight:700;margin-right:2px;">Sammenlign i graf &amp; oversigt:</span>
+          <button type="button" class="rep-cmp-pill is-util ${selectedCompareTests.length === 0 ? "active" : ""}" id="repCmpNoneBtn">Ingen</button>
+          ${otherSameModTests.length > 1 ? `<button type="button" class="rep-cmp-pill is-util" id="repCmpAllBtn">${otherSameModTests.length <= 5 ? `Alle (${otherSameModTests.length})` : "Seneste 5"}</button>` : ""}
+          ${otherSameModTests.map((st) => {
+            const isSel = selectedCompareSet.has(st.id);
+            const shortLbl = st.date ? `${st.date}${st.testNumber ? ` (#${st.testNumber})` : ""}` : (st.label || "Test");
+            return `<button type="button" class="rep-cmp-pill rep-cmp-test-pill ${isSel ? "active" : ""}" data-cid="${esc(st.id)}" title="${esc(st.label || "Test")}${st.date ? ` (${esc(st.date)})` : ""}">${isSel ? "✓ " : "+ "}${esc(shortLbl)}</button>`;
+          }).join("")}
+          ${selectedCompareTests.length >= 2 ? `
+            <span style="margin-left:auto;display:inline-flex;align-items:center;gap:4px;">
+              <span class="help-text" style="font-size:11px;">Δ ift.:</span>
+              <button type="button" class="rep-cmp-pill is-util rep-delta-basis-btn ${deltaBasis === "first" ? "active" : ""}" data-basis="first">Første</button>
+              <button type="button" class="rep-cmp-pill is-util rep-delta-basis-btn ${deltaBasis === "prev" ? "active" : ""}" data-basis="prev">Forrige</button>
+            </span>
+          ` : ""}
+        </div>
+      ` : ""}
+      <div style="padding:10px 16px 12px;">
         <label class="help-text"><strong>Trænerkommentar på feedbackarket</strong></label>
         <textarea id="repCoachComment" rows="2" class="text-input mt-4" placeholder="Skriv kommentar og træningsanbefaling til udøveren...">${esc(test.coachFeedback || "")}</textarea>
       </div>
@@ -665,7 +853,7 @@ export function renderOverviewReportPage({ athlete, test, logoSrc = "", logoFall
         <div>
           <h1 class="rep-main-title">${esc(buildReportMainTitle(test, prof, isRunning))}</h1>
           <div class="rep-meta-pairs">
-            <span><strong>Dato:</strong></span><span>${esc(test.date || "–")}</span>
+            <span><strong>Testdato / alder:</strong></span><span class="rep-hw-inline">${dateAgeText}</span>
             <span><strong>Højde / Vægt:</strong></span><span class="rep-hw-inline">${hwText}</span>
             <span><strong>Protokol:</strong></span><span>${analysis.stoppedBeforeMax ? (isCombined ? "Kombineret (Stoppet før max)" : "Submax → Max (Stoppet før max)") : (isCombined ? (isRunning ? "Kombineret (Submax + Max-Rampe)" : "Kombineret (Submax → 5 min All-Out → Peak Power)") : (isPureMax ? "Maksimal Rampetest" : (analysis.isMaxTest ? "Submax → Max" : "Submax trappetest")))}${isRunning && !isPureMax && test.fixedInclinePct ? ` (${test.fixedInclinePct}% submax hældning)` : ""}</span>
           </div>
@@ -709,20 +897,21 @@ export function renderOverviewReportPage({ athlete, test, logoSrc = "", logoFall
         </table>
       </div>
 
-      <!-- Middle Grid: Left = Summary boxes | Right = Protocol & Kondital overview -->
+      <!-- Middle Grid: Left = Summary boxes | Right = Lactate/HR chart -->
       <div class="rep-mid-grid">
-        <div>
+        <div class="rep-mid-left-col">
           ${leftResultsHtml}
         </div>
-        <div>
+        <div class="rep-mid-right-col">
           ${rightContentHtml}
         </div>
       </div>
+      ${midBottomRowHtml}
 
       <!-- Bottom Charts ONLY on step/submax tests (hidden on Pure VO2max test!) -->
       ${!isPureMax ? `
         <div class="rep-charts-2col mb-12">
-          <div class="chart-card" style="box-shadow:none;">
+          <div class="chart-card rep-fat-cho-card" style="box-shadow:none;">
             <div class="chart-header">
               <h3 class="chart-title">Distribution fedt og kulhydrat (kcal/min)</h3>
               <div class="chart-legend">
@@ -730,28 +919,82 @@ export function renderOverviewReportPage({ athlete, test, logoSrc = "", logoFall
                 <span class="legend-item"><span class="legend-swatch" style="background:#dc2626"></span>+ CHO (stablet)</span>
               </div>
             </div>
-            ${svgFatChoAreaChart(steps, unit, { width: 500, height: 215 })}
+            ${(() => {
+              const choPts = (steps || [])
+                .filter((s) => !s.isIncomplete && !s.metrics?.hasGasAnomaly && Number.isFinite(Number(s.intensity)) && typeof s.metrics?.choGMin === "number" && Number.isFinite(s.metrics.choGMin))
+                .map((s) => ({ x: Number(s.intensity), y: s.metrics.choGMin }))
+                .sort((a, b) => a.x - b.x);
+
+              const interpChoGPerHr = (targetInt) => {
+                if (!targetInt || !Number.isFinite(targetInt) || choPts.length < 2) return null;
+                const minX = choPts[0].x;
+                const maxX = choPts[choPts.length - 1].x;
+                const avgStep = (maxX - minX) / Math.max(1, choPts.length - 1);
+                if (targetInt < minX - avgStep * 0.6 || targetInt > maxX + avgStep * 0.6) return null;
+                let gMin = null;
+                if (targetInt <= minX) {
+                  const p0 = choPts[0], p1 = choPts[1];
+                  const t = p1.x !== p0.x ? (targetInt - p0.x) / (p1.x - p0.x) : 0;
+                  gMin = p0.y + t * (p1.y - p0.y);
+                } else if (targetInt >= maxX) {
+                  const p0 = choPts[choPts.length - 2], p1 = choPts[choPts.length - 1];
+                  const t = p1.x !== p0.x ? (targetInt - p0.x) / (p1.x - p0.x) : 0;
+                  gMin = p0.y + t * (p1.y - p0.y);
+                } else {
+                  for (let i = 0; i < choPts.length - 1; i++) {
+                    const p0 = choPts[i], p1 = choPts[i + 1];
+                    if (targetInt >= p0.x && targetInt <= p1.x) {
+                      const t = p1.x !== p0.x ? (targetInt - p0.x) / (p1.x - p0.x) : 0;
+                      gMin = p0.y + t * (p1.y - p0.y);
+                      break;
+                    }
+                  }
+                }
+                if (gMin === null || !Number.isFinite(gMin)) return null;
+                return Math.max(0, Math.round(gMin * 60));
+              };
+
+              const fuelParts = [];
+              const fm = analysis.fatMaxStep;
+              if (fm && typeof fm.fatGMin === "number" && fm.fatGMin > 0.01 && Number.isFinite(fm.intensity)) {
+                const fmIntTxt = isRunning ? `${fm.intensity.toFixed(1)} km/t` : `${Math.round(fm.intensity)} W`;
+                const fmPrefix = fm.alreadyAboveAtStart ? "≤" : "";
+                fuelParts.push(`<span><strong>FatMax:</strong> ${fmPrefix}${fmIntTxt} (${fm.fatGMin.toFixed(2)} g/min)</span>`);
+              }
+              const choLt1 = interpChoGPerHr(analysis.lt1?.intensity);
+              if (choLt1 !== null) {
+                fuelParts.push(`<span><strong>CHO ved LT1:</strong> ${choLt1} g/t</span>`);
+              }
+              const choLt2 = interpChoGPerHr(analysis.lt2?.intensity);
+              if (choLt2 !== null) {
+                fuelParts.push(`<span><strong>CHO ved LT2:</strong> ${choLt2} g/t</span>`);
+              }
+              const chartH = fuelParts.length > 0
+                ? (showCyclingProfileCard ? 215 : 196)
+                : (showCyclingProfileCard ? 235 : 215);
+              return `
+                ${svgFatChoAreaChart(steps, unit, { width: 500, height: chartH })}
+                ${fuelParts.length > 0 ? `<div class="rep-fat-cho-summary">${fuelParts.join(`<span class="rep-fuel-sep">·</span>`)}</div>` : ""}
+              `;
+            })()}
           </div>
 
-          <div class="chart-card" style="box-shadow:none;">
-            ${isCombined && !isRunning ? (() => {
+          <div class="chart-card rep-right-bottom-card" style="box-shadow:none;">
+            ${showCyclingProfileCard ? (() => {
               const pp = analysis.powerProfile;
               const cp = pp?.cogganProfile;
-              const chipItems = [
-                cp?.ftp ? `LT2: <strong>${esc(cp.ftp.tierLabel)}</strong>` : "",
-                cp?.map5 ? `5m MAP: <strong>${esc(cp.map5.tierLabel)}</strong>` : "",
-                cp?.sprint ? `Sprint: <strong>${esc(cp.sprint.tierLabel)}</strong>` : ""
-              ].filter(Boolean);
               return `
                 <div class="chart-header" style="gap:6px;flex-wrap:wrap;">
-                  <h3 class="chart-title">Effektprofil (W/kg): LT1 → LT2 → 5m All-Out → Sprint</h3>
+                  <div style="display:flex;align-items:baseline;gap:6px;flex-wrap:wrap;">
+                    <h3 class="chart-title">Effektprofil (W/kg)</h3>
+                    ${cp?.basisLabel ? `<span style="font-size:10px;color:#64748b;font-weight:600;">Coggan: ${esc(cp.basisLabel)}</span>` : ""}
+                  </div>
                   ${pp?.riderTypeShort ? `<span class="badge badge-primary" style="font-size:10px;padding:1px 7px;">🚴 ${esc(pp.riderTypeShort)}</span>` : ""}
                 </div>
-                ${svgCyclingPowerProfileChart(pp, analysis.weightKg, { width: 500, height: 192 })}
-                ${(pp?.riderType || chipItems.length) ? `
+                ${svgCyclingPowerProfileChart(pp, analysis.weightKg, { width: 500, height: 180 })}
+                ${pp?.riderType ? `
                   <div class="rep-rider-type-strip">
-                    ${pp?.riderType ? `<div style="font-size:10.5px;color:#0f1d2d;line-height:1.35;"><strong>${esc(pp.riderType)}:</strong> ${esc(pp.riderAdvice || "")}</div>` : ""}
-                    ${chipItems.length ? `<div style="font-size:10px;color:#475569;margin-top:3px;"><strong>Coggan (${esc(cp.basisLabel)}):</strong> ${chipItems.join(" · ")}</div>` : ""}
+                    <div style="font-size:10.3px;color:#0f1d2d;line-height:1.32;"><strong>${esc(pp.riderType)}:</strong> ${esc(pp.riderAdvice || "")}</div>
                   </div>` : ""}`;
             })() : `
               <div class="chart-header">
@@ -759,7 +1002,7 @@ export function renderOverviewReportPage({ athlete, test, logoSrc = "", logoFall
                 <div class="chart-legend">
                   <span class="legend-item"><span class="legend-swatch" style="background:#2563eb"></span>VO2</span>
                   <span class="legend-item"><span class="legend-swatch" style="background:#b91c1c"></span>Puls</span>
-                  ${refAn ? `<span class="legend-item" style="opacity:0.7;"><span class="legend-swatch" style="background:#64748b"></span>Sml.: ${esc(colDateLbl)}</span>` : ""}
+                  ${chartPrevTests.length ? `<span class="legend-item" style="opacity:0.7;"><span class="legend-swatch" style="background:#64748b"></span>Sml.: ${esc(chartPrevTests.map((p) => p.label).join(", "))}</span>` : ""}
                 </div>
               </div>
               ${svgHrAndVo2Chart(steps, unit, analysis.hrReg, analysis.vo2Reg, { width: 500, height: 215, prevTests: chartPrevTests })}
@@ -768,8 +1011,11 @@ export function renderOverviewReportPage({ athlete, test, logoSrc = "", logoFall
         </div>
       ` : ""}
 
-      <!-- Colorful 5-zone and 3-zone training tables -->
+      <!-- Colorful 5-zone / 7-zone / 3-zone training tables -->
       ${buildZonesTablesHtml(analysis, isRunning, unit)}
+
+      <!-- Variant B: Full-width multi-test progression table at the very bottom -->
+      ${progressionTableHtml}
     </article>
   `;
 
@@ -794,17 +1040,43 @@ export function renderOverviewReportPage({ athlete, test, logoSrc = "", logoFall
     }
   });
 
-  document.getElementById("repToggleCompare")?.addEventListener("change", (e) => {
-    test.reportCompareEnabled = e.target.checked;
+  const applyCompareSelection = (nextIds) => {
+    const clean = Array.from(new Set(nextIds)).filter((id) => validOtherIds.has(id));
+    test.reportCompareTestIds = clean;
+    test.reportCompareEnabled = clean.length > 0;
+    test.compareWithTestId = clean.length > 0 ? clean[clean.length - 1] : null;
     onSave();
     renderOverviewReportPage({ athlete, test, logoSrc, logoFallbackUrl, showLogo, onSave });
+  };
+
+  document.getElementById("repCmpNoneBtn")?.addEventListener("click", () => {
+    applyCompareSelection([]);
   });
 
-  document.getElementById("repCompareSelect")?.addEventListener("change", (e) => {
-    test.compareWithTestId = e.target.value || null;
-    test.reportCompareEnabled = true;
-    onSave();
-    renderOverviewReportPage({ athlete, test, logoSrc, logoFallbackUrl, showLogo, onSave });
+  document.getElementById("repCmpAllBtn")?.addEventListener("click", () => {
+    const targetIds = otherSameModTests.slice(-5).map((t) => t.id);
+    applyCompareSelection(targetIds);
+  });
+
+  container.querySelectorAll(".rep-cmp-test-pill").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const cid = btn.dataset.cid;
+      if (!cid) return;
+      const next = new Set(selectedCompareIds);
+      if (next.has(cid)) next.delete(cid);
+      else next.add(cid);
+      applyCompareSelection(Array.from(next));
+    });
+  });
+
+  container.querySelectorAll(".rep-delta-basis-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const b = btn.dataset.basis === "prev" ? "prev" : "first";
+      if (b === deltaBasis) return;
+      test.reportDeltaBasis = b;
+      onSave();
+      renderOverviewReportPage({ athlete, test, logoSrc, logoFallbackUrl, showLogo, onSave });
+    });
   });
 
   document.getElementById("repCoachComment")?.addEventListener("change", (e) => {
@@ -903,7 +1175,7 @@ export function renderOverviewReportPage({ athlete, test, logoSrc = "", logoFall
     try {
       // Method 1 (Primary): html2canvas — renders DOM + inline SVG charts pixel-accurately without SVG foreignObject SecurityError!
       let h2c = window.html2canvas;
-      if (typeof h2c !== "function") {
+      if (typeof h2c !== "function" && (typeof navigator === "undefined" || navigator.onLine !== false)) {
         try {
           await new Promise((resolve, reject) => {
             const sc = document.createElement("script");
@@ -1028,12 +1300,8 @@ function buildReportMainTitle(test, prof, isRunning) {
   const athName = String(prof?.name || "UDØVER").trim();
   const prefix = isRunning ? "LØBETEST" : "CYKELTEST";
   const lbl = String(test?.label || "").trim();
-  const numMatch = lbl.match(/#\s*([0-9]+(?:[.,][0-9]+)?)/);
-  if (numMatch) {
-    return `${prefix} #${numMatch[1]} – ${athName}`;
-  }
-  if (lbl && !/^test\s*$/i.test(lbl)) {
-    return `${lbl.toUpperCase()} – ${athName}`;
+  if (lbl) {
+    return `${lbl} – ${athName}`;
   }
   return `${prefix} #${test?.testNumber || 1} – ${athName}`;
 }

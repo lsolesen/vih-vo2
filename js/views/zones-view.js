@@ -1,5 +1,5 @@
 // js/views/zones-view.js — Tab 3: Running (5-zone & 3-zone) and Cycling (Andrew Coggan 7-zone Indendørs & Udendørs with adjustable Watt offset)
-import { analyzeTest } from "../physiology.js?v=143";
+import { analyzeTest } from "../physiology.js?v=164";
 
 export function renderZonesPage({ athlete, test, onSave }) {
   const container = document.getElementById("zonesContent");
@@ -39,7 +39,7 @@ export function renderZonesPage({ athlete, test, onSave }) {
     <div class="card mb-16">
       <div class="card-header" style="flex-wrap:wrap;gap:12px;">
         <div>
-          <h2>${isRunning ? "Træningszoner — 5-zone &amp; 3-zone model (Løb)" : "Træningszoner — 7-zone model (Andrew Coggan · Indendørs &amp; Udendørs)"}</h2>
+          <h2>${isRunning ? "Træningszoner — 5-zone &amp; 3-zone model (Løb)" : "Træningszoner — 7-zone (Coggan) &amp; 3-zone model (Cykling)"}</h2>
           <p class="card-sub">Beregnet ud fra: <strong>${subDesc}</strong></p>
         </div>
         <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
@@ -50,7 +50,7 @@ export function renderZonesPage({ athlete, test, onSave }) {
         </div>
       </div>
       <div class="card-body">
-        ${buildZonesTablesHtml(analysis, isRunning, unit)}
+        ${buildZonesTablesHtml(analysis, isRunning, unit, { includeCycling3Zone: true })}
       </div>
     </div>
   `;
@@ -116,7 +116,7 @@ function buildCyclingCogganRowsHtml(zoneRows = [], hideWatt = false) {
   }).join("");
 }
 
-export function buildZonesTablesHtml(analysis, isRunning, unit) {
+export function buildZonesTablesHtml(analysis, isRunning, unit, { includeCycling3Zone = false } = {}) {
   const hideSpeed = Boolean(analysis.hideSpeedAndPaceInZones);
   const isHrMaxBased = analysis.zoneMode !== "lactate_thresholds";
   const hrMaxNote = isHrMaxBased
@@ -134,13 +134,28 @@ export function buildZonesTablesHtml(analysis, isRunning, unit) {
     const indoorRows = analysis.cyclingZonesIndoor || [];
     const outdoorRows = analysis.cyclingZonesOutdoor || [];
 
+    const zMeta = analysis.zoneInterpolationMeta || {};
+    const hasInterpCyc = Boolean(isHrMaxBased && zMeta.hasInterpolatedIntensities);
+    const measSpanTxtCyc = (typeof zMeta.minMeasuredHr === "number" && typeof zMeta.maxMeasuredHr === "number")
+      ? `${Math.round(zMeta.minMeasuredHr)}–${Math.round(zMeta.maxMeasuredHr)} bpm`
+      : "";
     const ltBasisNoteCyc = !isHrMaxBased
-      ? `<div style="background:#f8fafc;border:1px solid #cbd5e1;border-bottom:none;padding:6px 10px;font-size:11.2px;color:#334155;">
+      ? `<div class="zone-basis-bar" style="background:#f8fafc;border:1px solid #cbd5e1;border-bottom:none;padding:6px 10px;font-size:11.2px;color:#334155;">
            <strong>Zonernes grundlag:</strong> Beregnet ud fra <strong>LT2</strong> (${analysis.lt2?.hr ? `${Math.round(analysis.lt2.hr)} bpm` : "–"}${inFtp ? ` · Indendørs: <strong>${inFtp} W</strong>` : ""}${outFtp ? ` · Udendørs (${signStr} W): <strong>${outFtp} W</strong>` : ""}).
          </div>`
-      : `<div style="background:#fffbeb;border:1px solid #fde68a;border-bottom:none;padding:6px 10px;font-size:11.2px;color:#92400e;">
-           <strong>Bemærk:</strong> LT2 er ikke fastsat endnu — pulszoner er estimeret ud fra maxpuls (${Math.round(analysis.maxHr)} bpm). Sæt LT2 på Analyse-fanen for præcise watt- og pulszoner.
-         </div>`;
+      : hasInterpCyc
+        ? `<div class="zones-note-banner" style="background:#fffbeb;border:1px solid #fde68a;border-bottom:none;padding:6px 10px;font-size:11.2px;color:#92400e;">
+             <strong>Interpolerede watt-zoner (~):</strong> LT2 er ikke fastsat — zoner bygger på ${zMeta.hasKnownMaxHr ? `<strong>kendt/målt maxpuls (${Math.round(analysis.maxHr)} bpm)</strong> og interpoleret/ekstrapoleret watt fra puls–watt-kurven (inkl. højere zoner)` : `<strong>teoretisk maxpuls (${Math.round(analysis.maxHr)} bpm)</strong> med <strong>interpolerede watt (~)</strong> kun inden for det målte pulsområde (${measSpanTxtCyc}) — højere zoner udelades`}. Sæt LT2 på Analyse-fanen for præcise zoner.
+           </div>`
+        : `<div class="zones-note-banner" style="background:#fffbeb;border:1px solid #fde68a;border-bottom:none;padding:6px 10px;font-size:11.2px;color:#92400e;">
+             <strong>Bemærk:</strong> LT2 er ikke fastsat endnu — pulszoner er estimeret ud fra ${esc(analysis.maxHrSource || "maxpuls").toLowerCase()} (${Math.round(analysis.maxHr)} bpm). Sæt LT2 på Analyse-fanen for præcise watt- og pulszoner.
+           </div>`;
+
+    const fmtMaybeTilde = (v, isInterp) => {
+      if (v === null || v === undefined || v === "" || v === "–") return "";
+      if (String(v).toLowerCase() === "max") return "max";
+      return isInterp ? `~${v}` : String(v);
+    };
 
     const unifiedRowsHtml = indoorRows.map((z, idx) => {
       const oz = outdoorRows[idx] || {};
@@ -150,11 +165,12 @@ export function buildZonesTablesHtml(analysis, isRunning, unit) {
         : `<span class="zone-range-single"><strong>${esc(z.hrBased ? "–" : "Ikke pulsbaseret")}</strong></span>`;
 
       const wPctCell = fmtArrowPair(z.wPctFrom, z.wPctTo);
+      const isIntInterp = Boolean(z.isInterpolated);
       const inWattCell = !hideSpeed && z.intFrom !== null
-        ? fmtArrowPair(z.intFrom, z.intTo, { bold: true })
+        ? fmtArrowPair(fmtMaybeTilde(z.intFrom, isIntInterp), fmtMaybeTilde(z.intTo, isIntInterp), { bold: true })
         : "–";
       const outWattCell = !hideSpeed && oz.intFrom !== null
-        ? fmtArrowPair(oz.intFrom, oz.intTo, { bold: true })
+        ? fmtArrowPair(fmtMaybeTilde(oz.intFrom, isIntInterp), fmtMaybeTilde(oz.intTo, isIntInterp), { bold: true })
         : "–";
 
       return `
@@ -175,7 +191,7 @@ export function buildZonesTablesHtml(analysis, isRunning, unit) {
         <span>Vejledende træningszoner — 7-zone model (Andrew Coggan)</span>
         <span class="rep-bar-corr-tag">Udendørs korrektion: ${esc(signStr)} W</span>
       </div>
-      <div class="table-responsive">
+      <div class="table-responsive ${includeCycling3Zone ? "mb-16" : ""}">
         <table class="data-table zone-model-table">
           <thead>
             <tr>
@@ -183,23 +199,78 @@ export function buildZonesTablesHtml(analysis, isRunning, unit) {
               <th>% Puls</th>
               <th>Puls (slag/min) ♥</th>
               <th>% Effekt</th>
-              <th>Indendørs (Watt)</th>
-              <th>Udendørs (${esc(signStr)} W)</th>
+              <th>Indendørs (${hasInterpCyc ? "~Watt" : "Watt"})</th>
+              <th>Udendørs (${hasInterpCyc ? `~${esc(signStr)} W` : `${esc(signStr)} W`})</th>
               <th>RPE (1-10)</th>
             </tr>
           </thead>
           <tbody>${unifiedRowsHtml}</tbody>
         </table>
       </div>
+      ${includeCycling3Zone ? (() => {
+        const rows3Cyc = (analysis.zones3 || []).map((z) => {
+          const pctCell = z.fromPct || z.toPct ? fmtArrowPair(z.fromPct, z.toPct) : "–";
+          const hrCell = fmtArrowPair(z.hrFrom, z.hrTo, { bold: true });
+          const hasInt = typeof z.intFrom === "number" && Number.isFinite(z.intFrom);
+          const hasIntTo = typeof z.intTo === "number" && Number.isFinite(z.intTo);
+          const isZ3Interp = Boolean(z.isInterpolated);
+          const inWattCell = !hideSpeed && hasInt
+            ? fmtArrowPair(fmtMaybeTilde(Math.round(z.intFrom), isZ3Interp), hasIntTo ? fmtMaybeTilde(Math.round(z.intTo), isZ3Interp) : null, { bold: true })
+            : "–";
+          const outWattCell = !hideSpeed && hasInt
+            ? fmtArrowPair(fmtMaybeTilde(Math.round(z.intFrom + offsetW), isZ3Interp), hasIntTo ? fmtMaybeTilde(Math.round(z.intTo + offsetW), isZ3Interp) : null, { bold: true })
+            : "–";
+          return `
+            <tr class="${z.cls}">
+              <td><strong>${esc(z.zone)}</strong></td>
+              <td class="mono">${pctCell}</td>
+              <td class="mono">${hrCell}</td>
+              <td class="mono">${inWattCell}</td>
+              <td class="mono">${outWattCell}</td>
+              <td><strong>${esc(z.rpe)}</strong></td>
+            </tr>`;
+        }).join("");
+        return `
+          <div class="rep-section-bar rep-section-bar-split">
+            <span>Vejledende træningszoner — 3-zone model (Polariseret / Seiler)</span>
+            <span class="rep-bar-corr-tag">Udendørs korrektion: ${esc(signStr)} W</span>
+          </div>
+          <div class="table-responsive">
+            <table class="data-table zone-model-table">
+              <thead>
+                <tr>
+                  <th>Zone</th>
+                  <th>% Interval</th>
+                  <th>Puls (slag/min) ♥</th>
+                  <th>Indendørs (${hasInterpCyc ? "~Watt" : "Watt"})</th>
+                  <th>Udendørs (${hasInterpCyc ? `~${esc(signStr)} W` : `${esc(signStr)} W`})</th>
+                  <th>RPE (1-10)</th>
+                </tr>
+              </thead>
+              <tbody>${rows3Cyc}</tbody>
+            </table>
+          </div>`;
+      })() : ""}
     `;
   }
 
   // ============================================================================
   // RUNNING: 5-Zone & 3-Zone Models
   // ============================================================================
-  const fmtIntVal = (v) => {
+  const zMetaRun = analysis.zoneInterpolationMeta || {};
+  const hasInterpRun = Boolean(isHrMaxBased && zMetaRun.hasInterpolatedIntensities);
+  const measSpanTxtRun = (typeof zMetaRun.minMeasuredHr === "number" && typeof zMetaRun.maxMeasuredHr === "number")
+    ? `${Math.round(zMetaRun.minMeasuredHr)}–${Math.round(zMetaRun.maxMeasuredHr)} bpm`
+    : "";
+
+  const fmtIntVal = (v, isInterp = false) => {
     if (typeof v !== "number" || !Number.isFinite(v)) return "";
-    return isRunning ? v.toFixed(1) : String(Math.round(v));
+    const txt = isRunning ? v.toFixed(1) : String(Math.round(v));
+    return isInterp ? `~${txt}` : txt;
+  };
+  const fmtPaceVal = (p, isInterp = false) => {
+    if (!p || p === "–") return "–";
+    return isInterp ? `~${p}` : p;
   };
 
   const rows5 = analysis.zones5
@@ -210,19 +281,20 @@ export function buildZonesTablesHtml(analysis, isRunning, unit) {
         ? fmtArrowPair(z.hrFrom, z.hrTo, { bold: true })
         : `<span class="zone-range-single"><strong>${esc(z.hrRange || "Ikke pulsbaseret")}</strong></span>`;
 
+      const isZInterp = Boolean(z.isInterpolated);
       let intCell = "–";
       if (z.intFrom) {
         if (z.hrFrom === null && !z.intTo) {
-          intCell = `<span class="zone-range-single"><strong>&gt; ${esc(fmtIntVal(z.intFrom))}</strong></span>`;
+          intCell = `<span class="zone-range-single"><strong>&gt; ${esc(fmtIntVal(z.intFrom, isZInterp))}</strong></span>`;
         } else {
-          intCell = fmtArrowPair(fmtIntVal(z.intFrom), fmtIntVal(z.intTo), { bold: true });
+          intCell = fmtArrowPair(fmtIntVal(z.intFrom, isZInterp), fmtIntVal(z.intTo, isZInterp), { bold: true });
         }
       }
 
       const paceRawFrom = String(z.paceFrom || "").replace(/^>\s*/, "< ");
       const paceCell = z.hrFrom === null && !z.paceTo
         ? `<span class="zone-range-single">${esc(paceRawFrom || "–")}</span>`
-        : fmtArrowPair(z.paceFrom, z.paceTo);
+        : fmtArrowPair(fmtPaceVal(z.paceFrom, isZInterp), fmtPaceVal(z.paceTo, isZInterp));
 
       return `
         <tr class="${z.cls}">
@@ -252,10 +324,11 @@ export function buildZonesTablesHtml(analysis, isRunning, unit) {
           <td>–</td>
         </tr>`;
     }
+    const isZInterp = Boolean(z.isInterpolated);
     const pctCell = z.fromPct || z.toPct ? fmtArrowPair(z.fromPct, z.toPct) : "–";
     const hrCell = fmtArrowPair(z.hrFrom, z.hrTo, { bold: true });
-    const intCell = z.intFrom ? fmtArrowPair(fmtIntVal(z.intFrom), fmtIntVal(z.intTo), { bold: true }) : "–";
-    const paceCell = fmtArrowPair(z.paceFrom, z.paceTo);
+    const intCell = z.intFrom ? fmtArrowPair(fmtIntVal(z.intFrom, isZInterp), fmtIntVal(z.intTo, isZInterp), { bold: true }) : "–";
+    const paceCell = fmtArrowPair(fmtPaceVal(z.paceFrom, isZInterp), fmtPaceVal(z.paceTo, isZInterp));
 
     return `
       <tr class="${z.cls}">
@@ -271,10 +344,17 @@ export function buildZonesTablesHtml(analysis, isRunning, unit) {
   }).join("");
 
   const ltBasisNote = !isHrMaxBased
-    ? `<div style="background:#f8fafc;border:1px solid #cbd5e1;border-bottom:none;padding:5px 10px;font-size:11px;color:#334155;">
+    ? `<div class="zone-basis-bar" style="background:#f8fafc;border:1px solid #cbd5e1;border-bottom:none;padding:5px 10px;font-size:11px;color:#334155;">
          <strong>Zonernes grundlag:</strong> Beregnet ud fra de målte laktattærskler <strong>LT1</strong> (${analysis.lt1?.hr ? `${Math.round(analysis.lt1.hr)} bpm` : "–"}${analysis.lt1?.intensity ? ` · ${analysis.lt1.intensity.toFixed(1)} ${unit}` : ""}) og <strong>LT2</strong> (${analysis.lt2?.hr ? `${Math.round(analysis.lt2.hr)} bpm` : "–"}${analysis.lt2?.intensity ? ` · ${analysis.lt2.intensity.toFixed(1)} ${unit}` : ""}).
        </div>`
-    : "";
+    : hasInterpRun
+      ? `<div class="zones-note-banner" style="background:#fffbeb;border:1px solid #fde68a;border-bottom:none;padding:5px 10px;font-size:11px;color:#92400e;">
+           <strong>Interpolerede hastigheder (~):</strong> LT1/LT2 er ikke fastsat — zoner bygger på ${zMetaRun.hasKnownMaxHr ? `<strong>kendt/målt maxpuls (${Math.round(analysis.maxHr)} bpm)</strong> med interpolerede/ekstrapolerede hastigheder fra puls–hastighedskurven (inkl. højere trin)` : `<strong>teoretisk maxpuls (${Math.round(analysis.maxHr)} bpm)</strong> med <strong>interpolerede hastigheder (~)</strong> kun inden for det målte pulsområde (${measSpanTxtRun}) — højere zoner udelades`}. Sæt LT1/LT2 eller indtast kendt maxpuls for fulde zoner.
+         </div>`
+      : "";
+
+  const intColHdr = hasInterpRun ? `Intensitet (~${unit})` : `Intensitet (${unit})`;
+  const paceColHdr = hasInterpRun ? `Pace (~min/km) 🏃` : `Pace (min/km) 🏃`;
 
   return `
     ${ltBasisNote}
@@ -286,8 +366,8 @@ export function buildZonesTablesHtml(analysis, isRunning, unit) {
             <th>Zone</th>
             <th>% Interval</th>
             <th>Puls (slag/min) ♥</th>
-            ${!hideSpeed ? `<th>Intensitet (${unit})</th>` : ""}
-            ${!hideSpeed && isRunning ? `<th>Pace (min/km) 🏃</th>` : ""}
+            ${!hideSpeed ? `<th>${intColHdr}</th>` : ""}
+            ${!hideSpeed && isRunning ? `<th>${paceColHdr}</th>` : ""}
             <th>RPE (1-10)</th>
           </tr>
         </thead>
@@ -303,8 +383,8 @@ export function buildZonesTablesHtml(analysis, isRunning, unit) {
             <th>Zone</th>
             <th>% Interval</th>
             <th>Puls (slag/min) ♥</th>
-            ${!hideSpeed ? `<th>Intensitet (${unit})</th>` : ""}
-            ${!hideSpeed && isRunning ? `<th>Pace (min/km) 🏃</th>` : ""}
+            ${!hideSpeed ? `<th>${intColHdr}</th>` : ""}
+            ${!hideSpeed && isRunning ? `<th>${paceColHdr}</th>` : ""}
             <th>RPE (1-10)</th>
           </tr>
         </thead>

@@ -1,12 +1,12 @@
-import { areTestsSameProtocolKind } from "../storage.js?v=143";
-import { installGlobalFocusGuard, restorePendingFocus } from "../focus-guard.js?v=143";
+import { areTestsSameProtocolKind } from "../storage.js?v=164";
+import { installGlobalFocusGuard, restorePendingFocus } from "../focus-guard.js?v=164";
 // js/views/analysis-view.js — Tab 2: Visual curves, quick calculation table (NO 2/4 mM), manual LT1/LT2, supporting threshold graphs & protocol-aware diagnostics
-import { analyzeTest, analyzeFatigueAndRecovery, toFiniteNum } from "../physiology.js?v=143";
-import { svgLactateAndHrChart, svgHrAndVo2Chart, svgWassermanChart, svgFatChoAreaChart, svgVentilationRfChart, svgMaxTestMultiDevelopmentChart, svgHighResMaxGasChart, svgCyclingPowerProfileChart, buildCogganBenchmarkCardHtml, buildTaylorTrafficLightsHtml } from "../charts-svg.js?v=143";
+import { analyzeTest, analyzeFatigueAndRecovery, toFiniteNum } from "../physiology.js?v=164";
+import { svgLactateAndHrChart, svgHrAndVo2Chart, svgWassermanChart, svgFatChoAreaChart, svgVentilationRfChart, svgMaxTestMultiDevelopmentChart, svgHighResMaxGasChart, svgCyclingPowerProfileChart, buildCogganBenchmarkCardHtml, buildTaylorTrafficLightsHtml } from "../charts-svg.js?v=164";
 
 let activeCombinedAnalysisSubTab = "submax";
 let visualThresholdClickTarget = null; // null | "lt1" | "lt2"
-import { buildAnomalyAlertsHtml, bindAnomalyAlertEvents } from "../anomaly-banner.js?v=143";
+import { buildAnomalyAlertsHtml, bindAnomalyAlertEvents } from "../anomaly-banner.js?v=164";
 
 export function renderAnalysisPage({ athlete, test, onSave }) {
   installGlobalFocusGuard();
@@ -908,6 +908,16 @@ function buildDeepPhysiologyCardHtml(test, analysis, unit) {
     });
   }
 
+  // 6) Soft physiological observation (NO flag): relatively high RQ at low submax lactate
+  if (dp.submaxRqObservation) {
+    const obs = dp.submaxRqObservation;
+    cards.push({
+      title: "Substratvalg · Relativt høj RQ ved lav laktat",
+      val: `Gns. RQ ${obs.meanRq.toFixed(2)} (${obs.stepCount} trin ≤ 1,5 mM)`,
+      detail: obs.note
+    });
+  }
+
   if (!cards.length && !dp.predictions) return "";
 
   const predHtml = dp.predictions
@@ -1129,6 +1139,10 @@ function renderCombinedMaxSubTab(container, test, analysis, insights, fatigueRep
         <span class="mk-lbl">Maxpuls</span>
         <span class="mk-val" style="color:#b91c1c;">${Math.round(analysis.maxHr)} bpm</span>
         <span class="mk-sub">${esc(analysis.maxHrSource)}</span>
+      </div>
+      <div class="max-kpi-box">
+        <span class="mk-lbl">Max O2-puls</span>
+        <span class="mk-val">${analysis.maxO2Pulse ? `${analysis.maxO2Pulse.toFixed(1)} mL/slag` : "–"}</span>
       </div>
       ${isCycling ? `
         <div class="max-kpi-mini">

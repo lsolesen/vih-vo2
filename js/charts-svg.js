@@ -1,4 +1,4 @@
-import { isMaskOffOrSpikeSample } from "./innocor-parser.js?v=143";
+import { isMaskOffOrSpikeSample } from "./innocor-parser.js?v=164";
 function toampNum(v) { if (v === null || v === undefined || v === "") return null; const n = Number(v); return Number.isFinite(n) ? n : null; }
 // js/charts-svg.js — Reusable SVG graphs matching your spreadsheet charts (with optional faded previous-test overlays on Lactate+HR and HR+VO2!)
 
@@ -83,26 +83,31 @@ export function svgLactateAndHrChart(steps, unit, lt1, lt2, { width = 580, heigh
       : "";
   };
 
-  const prevOverlaysSvg = prevValidList.map((pt) => {
+  const prevOverlaysSvg = prevValidList.map((pt, idx) => {
+    // Most recent prior test (last in chronological list) gets clearest faded solid line; older ones get dashed/dotted
+    const rankFromNewest = prevValidList.length - 1 - idx;
+    const dash = rankFromNewest === 0 ? "" : (rankFromNewest === 1 ? "5 3" : "2.5 2.5");
+    const opHr = rankFromNewest === 0 ? 0.38 : (rankFromNewest === 1 ? 0.30 : 0.24);
+    const opLac = rankFromNewest === 0 ? 0.42 : (rankFromNewest === 1 ? 0.33 : 0.26);
     const pDots = pt.validSteps.map((s) => {
       const x = xPos(Number(s.intensity));
       const lac = Number(s.lactate);
       const hr = Number(s.hr);
       let out = "";
       if (Number.isFinite(hr) && hr > 0) {
-        out += `<rect x="${(x - 2.3).toFixed(1)}" y="${(yHr(hr) - 2.3).toFixed(1)}" width="4.6" height="4.6" fill="#dc2626" fill-opacity="0.32" />`;
+        out += `<rect x="${(x - 2.2).toFixed(1)}" y="${(yHr(hr) - 2.2).toFixed(1)}" width="4.4" height="4.4" fill="#dc2626" fill-opacity="${opHr}" />`;
       }
       if (Number.isFinite(lac)) {
-        out += `<circle cx="${x.toFixed(1)}" cy="${yLac(lac).toFixed(1)}" r="3.2" fill="#3b82f6" fill-opacity="0.35" />`;
+        out += `<circle cx="${x.toFixed(1)}" cy="${yLac(lac).toFixed(1)}" r="3.0" fill="#3b82f6" fill-opacity="${opLac}" />`;
       }
       return out;
     }).join("");
 
     return `
-      ${thBar(pt.lt1, "LT1", true)}
-      ${thBar(pt.lt2, "LT2", true)}
-      ${polyFor(pt.validSteps, (s) => (Number(s.hr) > 0 ? Number(s.hr) : null), yHr, "#dc2626", 1.6, 0.32)}
-      ${polyFor(pt.validSteps, (s) => Number(s.lactate), yLac, "#3b82f6", 1.7, 0.35)}
+      ${prevValidList.length === 1 ? thBar(pt.lt1, "LT1", true) : ""}
+      ${prevValidList.length === 1 ? thBar(pt.lt2, "LT2", true) : ""}
+      ${polyFor(pt.validSteps, (s) => (Number(s.hr) > 0 ? Number(s.hr) : null), yHr, "#dc2626", 1.6, opHr, dash)}
+      ${polyFor(pt.validSteps, (s) => Number(s.lactate), yLac, "#3b82f6", 1.7, opLac, dash)}
       ${pDots}
     `;
   }).join("");
@@ -1026,51 +1031,80 @@ export function svgCyclingPowerProfileChart(powerProfile, weightKg = 75, { width
   const bars = [
     { label: "LT1 (Aerob base)", sub: "Udholdenhed", watt: powerProfile.lt1Watt, wkg: powerProfile.lt1Wkg, color: "#0284c7" },
     { label: "LT2 (~FTP)", sub: powerProfile.cogganProfile?.ftp ? `40–60 min · ${powerProfile.cogganProfile.ftp.tierLabel}` : "40–60 min kapacitet", watt: powerProfile.lt2Watt, wkg: powerProfile.lt2Wkg, color: "#059669" },
-    { label: "5 min All-Out", sub: powerProfile.cogganProfile?.map5 ? `MAP · ${powerProfile.cogganProfile.map5.tierLabel}` : "VO2max-effekt (MAP)", watt: powerProfile.map5MinWatt, wkg: powerProfile.map5MinWkg, color: "#d97706" },
-    { label: sprintLabel, sub: sprintSub, watt: sprintWatt, wkg: sprintWkg, color: "#7c3aed" }
+    { label: powerProfile.is5MinMap === false ? "Max-effekt (MAP)" : "5 min All-Out", sub: powerProfile.cogganProfile?.map5 ? `MAP · ${powerProfile.cogganProfile.map5.tierLabel}` : "VO2max-effekt (MAP)", watt: powerProfile.map5MinWatt, wkg: powerProfile.map5MinWkg, color: "#d97706" },
+    { label: sprintLabel, sub: sprintSub, watt: sprintWatt, wkg: sprintWkg, color: "#7c3aed", isSprint: true }
   ].filter((b) => typeof b.watt === "number" && b.watt > 0);
 
   if (!bars.length) return `<p class="help-text">Indtast watt-værdier på submax, 5-min All-Out eller Peak Power for at vise effektprofilen.</p>`;
 
   const hasWkg = bars.some((b) => typeof b.wkg === "number" && b.wkg > 0) || weightKg > 0;
-  const maxW = Math.max(400, ...bars.map((b) => b.watt)) * 1.10;
+  const maxW = Math.max(400, ...bars.map((b) => b.watt)) * 1.06;
 
   const summaryParts = [];
   if (typeof powerProfile.lt2PctOfMap === "number") {
-    summaryParts.push(`LT2 = ${Math.round(powerProfile.lt2PctOfMap)}% af 5m MAP`);
+    summaryParts.push(`LT2 = ${Math.round(powerProfile.lt2PctOfMap)}% af ${powerProfile.is5MinMap === false ? "MAP" : "5m MAP"}`);
   }
   if (powerProfile.lt1Watt && powerProfile.lt2Watt) {
     summaryParts.push(`LT1/LT2 = ${Math.round((powerProfile.lt1Watt / powerProfile.lt2Watt) * 100)}%`);
   }
   if (typeof powerProfile.aprWatt === "number" && powerProfile.aprWatt > 0) {
     const aprWkgTxt = typeof powerProfile.aprWkg === "number" ? ` (+${powerProfile.aprWkg.toFixed(2)} W/kg)` : "";
-    summaryParts.push(`APR: +${Math.round(powerProfile.aprWatt)} W${aprWkgTxt}`);
+    summaryParts.push(`APR (lilla): +${Math.round(powerProfile.aprWatt)} W${aprWkgTxt}`);
   }
   const hasFooter = summaryParts.length > 0;
 
   // Grey background tracks extend ALL THE WAY to the right margin (`padR = 8`)!
-  const padL = 128, padR = 8, padT = 8, padB = hasFooter ? 30 : 8;
+  const padL = 126, padR = 8, padT = 6, padB = hasFooter ? 28 : 6;
   const pw = Math.max(160, width - padL - padR);
   const availH = height - padT - padB;
   const rowH = availH / Math.max(1, bars.length);
 
   const rowsSvg = bars.map((b, i) => {
-    const y = padT + i * rowH + 3;
-    const barH = Math.max(20, Math.min(28, rowH - 10));
+    const y = padT + i * rowH + 2.5;
+    const barH = Math.max(20, Math.min(27, rowH - 8));
     const bw = Math.max(12, Math.min(pw, (b.watt / maxW) * pw));
     const wkgNum = typeof b.wkg === "number" && b.wkg > 0 ? b.wkg : (weightKg > 0 ? b.watt / weightKg : null);
     const valTxt = hasWkg && wkgNum
       ? `${wkgNum.toFixed(2)} W/kg · ${Math.round(b.watt)} W`
       : `${Math.round(b.watt)} W`;
-    const textOverBar = bw > pw - 118;
-    const valColor = textOverBar ? "#ffffff" : "#334155";
+    const estTxtW = valTxt.length * 6.0 + 16;
+    const fitsRight = (pw - bw) >= estTxtW;
+    const valX = fitsRight ? (padL + pw - 8) : (padL + bw - 8);
+    const valColor = fitsRight ? "#334155" : "#ffffff";
+
+    // Visual APR split on Sprint bar: orange = aerobic MAP base, purple = Anaerobic Power Reserve (APR)
+    let barVisualSvg = `<rect x="${padL}" y="${y.toFixed(1)}" width="${bw.toFixed(1)}" height="${barH.toFixed(1)}" rx="6" fill="${b.color}" />`;
+    if (b.isSprint && typeof powerProfile.map5MinWatt === "number" && powerProfile.map5MinWatt > 0 && b.watt > powerProfile.map5MinWatt) {
+      const mapBw = Math.max(10, Math.min(bw - 18, (powerProfile.map5MinWatt / maxW) * pw));
+      const aprSpanPx = bw - mapBw;
+      const aprLabelSpace = fitsRight ? aprSpanPx : (aprSpanPx - estTxtW);
+      const aprInlineTxt = typeof powerProfile.aprWatt === "number" && powerProfile.aprWatt > 0
+        ? `APR +${Math.round(powerProfile.aprWatt)} W`
+        : "APR";
+      const showAprInline = aprLabelSpace >= (aprInlineTxt.length * 5.6 + 12);
+      const clipId = `sprClip_${i}_${Math.round(b.watt)}`;
+      barVisualSvg = `
+        <defs>
+          <clipPath id="${clipId}">
+            <rect x="${padL}" y="${y.toFixed(1)}" width="${bw.toFixed(1)}" height="${barH.toFixed(1)}" rx="6" />
+          </clipPath>
+        </defs>
+        <g clip-path="url(#${clipId})">
+          <rect x="${padL}" y="${y.toFixed(1)}" width="${bw.toFixed(1)}" height="${barH.toFixed(1)}" fill="${b.color}" />
+          <rect x="${padL}" y="${y.toFixed(1)}" width="${mapBw.toFixed(1)}" height="${barH.toFixed(1)}" fill="#d97706" fill-opacity="0.92" />
+          <line x1="${(padL + mapBw).toFixed(1)}" y1="${y.toFixed(1)}" x2="${(padL + mapBw).toFixed(1)}" y2="${(y + barH).toFixed(1)}" stroke="#ffffff" stroke-width="1.8" />
+        </g>
+        ${showAprInline ? `<text x="${(padL + mapBw + 7).toFixed(1)}" y="${(y + barH / 2 + 3.4).toFixed(1)}" text-anchor="start" font-size="9.2" font-weight="700" fill="#ede9fe">${esc(aprInlineTxt)}</text>` : ""}
+      `;
+    }
+
     return `
       <g>
         <text x="${padL - 8}" y="${(y + barH / 2 - 1).toFixed(1)}" text-anchor="end" font-size="10.5" font-weight="700" fill="#0f1d2d">${esc(b.label)}</text>
         <text x="${padL - 8}" y="${(y + barH / 2 + 9.5).toFixed(1)}" text-anchor="end" font-size="8.6" fill="#64748b">${esc(b.sub)}</text>
         <rect x="${padL}" y="${y.toFixed(1)}" width="${pw.toFixed(1)}" height="${barH.toFixed(1)}" rx="6" fill="#f1f5f9" stroke="#e2e8f0" stroke-width="0.8" />
-        <rect x="${padL}" y="${y.toFixed(1)}" width="${bw.toFixed(1)}" height="${barH.toFixed(1)}" rx="6" fill="${b.color}" />
-        <text x="${(padL + pw - 9).toFixed(1)}" y="${(y + barH / 2 + 3.8).toFixed(1)}" text-anchor="end" font-size="10.5" font-weight="600" fill="${valColor}">${valTxt}</text>
+        ${barVisualSvg}
+        <text x="${valX.toFixed(1)}" y="${(y + barH / 2 + 3.8).toFixed(1)}" text-anchor="end" font-size="10.3" font-weight="700" fill="${valColor}">${valTxt}</text>
       </g>`;
   }).join("");
 

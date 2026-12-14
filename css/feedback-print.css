@@ -64,7 +64,7 @@
 
 .rep-meta-pairs {
   display: grid;
-  grid-template-columns: 95px 1fr;
+  grid-template-columns: 114px 1fr;
   row-gap: 2px;
   font-size: 12px;
 }
@@ -468,3 +468,487 @@
 .tl-slim-row.tl-green { background: #dcfce7; border-color: #4ade80; }
 .tl-slim-row.tl-yellow { background: #fef9c3; border-color: #facc15; }
 .tl-slim-row.tl-red { background: #fee2e2; border-color: #f87171; }
+
+/* Multi-test comparison picker in toolbar (no-print) */
+.rep-compare-picker-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 8px 16px 10px;
+  border-top: 1px solid #e2e8f0;
+  background: #f8fafc;
+}
+.rep-cmp-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: #334155;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.12s ease;
+  user-select: none;
+}
+.rep-cmp-pill:hover {
+  border-color: #0f5c8a;
+  color: #0f5c8a;
+}
+.rep-cmp-pill.active {
+  background: #0f5c8a;
+  border-color: #0f5c8a;
+  color: #ffffff;
+}
+.rep-cmp-pill.is-util {
+  background: #f1f5f9;
+  color: #475569;
+  font-weight: 700;
+}
+.rep-cmp-pill.is-util.active {
+  background: #0f1d2d;
+  border-color: #0f1d2d;
+  color: #ffffff;
+}
+
+/* Variant B: Full-width Udvikling over tid table (compact for 1-page A4 print) */
+.rep-prog-section {
+  margin-top: 10px;
+}
+.rep-prog-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 11.2px;
+  border: 1px solid #cbd5e1;
+}
+.rep-prog-table th {
+  background: #f1f5f9;
+  color: #0f1d2d;
+  font-weight: 700;
+  padding: 4px 7px;
+  border-bottom: 1.5px solid #cbd5e1;
+  border-right: 1px solid #e2e8f0;
+  text-align: center;
+  white-space: nowrap;
+}
+.rep-prog-table th:first-child {
+  text-align: left;
+}
+.rep-prog-table td {
+  padding: 3.5px 7px;
+  border-bottom: 1px solid #e2e8f0;
+  border-right: 1px solid #f1f5f9;
+  text-align: center;
+  white-space: nowrap;
+}
+.rep-prog-table td:first-child {
+  text-align: left;
+}
+.rep-prog-table tr.is-current-row {
+  background: #f0f7fc;
+  font-weight: 700;
+}
+.rep-prog-table tr.is-delta-row {
+  background: #f8fafc;
+  border-top: 1.5px solid #94a3b8;
+  font-weight: 700;
+}
+.rep-now-tag {
+  display: inline-block;
+  margin-left: 5px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: #0f5c8a;
+  color: #ffffff;
+  font-size: 9.5px;
+  font-weight: 700;
+  vertical-align: middle;
+}
+.rep-delta-pos { color: #15803d; }
+.rep-delta-neg { color: #b91c1c; }
+.rep-delta-neu { color: #475569; }
+
+/* Inline fractional % af max in Submaksimale resultater */
+.rep-sub-pct {
+  font-size: 10px;
+  font-weight: 500;
+  color: #64748b;
+}
+
+/* Full-width horizontal cycling sprint/power strip */
+.rep-power-strip {
+  margin-top: 10px;
+  border: 1px solid #cbd5e1;
+  border-radius: 6px;
+  overflow: hidden;
+  background: #ffffff;
+}
+.rep-power-strip-title {
+  background: #0f1d2d;
+  color: #ffffff;
+  font-size: 11.5px;
+  font-weight: 700;
+  padding: 4px 10px;
+}
+.rep-power-strip-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 8px;
+  padding: 7px 10px;
+  background: #f8fafc;
+}
+.rep-power-strip-item {
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-left: 3px solid #0f5c8a;
+  border-radius: 5px;
+  padding: 5px 8px;
+}
+.rep-power-strip-lbl {
+  font-size: 10px;
+  font-weight: 700;
+  color: #475569;
+  text-transform: uppercase;
+  letter-spacing: 0.02em;
+}
+.rep-power-strip-val {
+  font-size: 14px;
+  font-weight: 800;
+  color: #0f1d2d;
+  line-height: 1.25;
+}
+.rep-power-strip-sub {
+  font-size: 10px;
+  color: #64748b;
+}
+
+/* Merged Kondital KPI + norm rating header */
+.kond-merged-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+.kond-merged-val {
+  font-size: 18px;
+  font-weight: 900;
+  color: #059669;
+  line-height: 1.15;
+  white-space: nowrap;
+}
+.kond-merged-sub {
+  font-size: 10.5px;
+  color: #64748b;
+  margin-top: 2px;
+}
+.rep-power-strip-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.rep-rider-pill {
+  background: rgba(255, 255, 255, 0.16);
+  color: #ffffff;
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  border-radius: 999px;
+  padding: 1px 8px;
+  font-size: 10px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+/* Balanced mid-grid: Max-kriterier in left col, taller Lactate/HR chart + full-width Kondital in right col */
+.rep-mid-grid {
+  align-items: stretch;
+}
+.rep-mid-left-col {
+  display: flex;
+  flex-direction: column;
+}
+.rep-mid-right-col {
+  display: flex;
+  flex-direction: column;
+}
+.rep-left-criteria-wrap {
+  margin-top: 10px;
+}
+.rep-left-criteria-wrap .tl-slim-card {
+  height: auto;
+}
+.rep-mid-chart-card {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+}
+.rep-mid-chart-card .svg-chart {
+  flex: 1;
+  height: auto;
+}
+.rep-kond-full-wrap {
+  margin-top: 10px;
+}
+.rep-kond-full-wrap .kond-compact-box {
+  border-radius: 0 0 6px 6px;
+}
+@media print {
+  .rep-left-criteria-wrap,
+  .rep-kond-full-wrap {
+    margin-top: 7px !important;
+  }
+  .rep-mid-chart-card .svg-chart {
+    max-height: 225px !important;
+  }
+}
+
+/* Dedicated aligned row for Max-kriterier (left) + Kondital widget (right) */
+.rep-mid-bottom-row {
+  display: grid;
+  grid-template-columns: 340px 1fr;
+  gap: 16px;
+  margin-top: 10px;
+  align-items: stretch;
+}
+.rep-bottom-criteria-col {
+  display: flex;
+  flex-direction: column;
+}
+.rep-bottom-criteria-col .tl-slim-card {
+  height: 100%;
+}
+.rep-mid-bottom-row .kond-panel-equal .kond-compact-box {
+  border-radius: 0 0 6px 6px;
+}
+@media screen and (max-width: 920px) {
+  .rep-mid-bottom-row {
+    grid-template-columns: 1fr;
+  }
+}
+@media print {
+  .rep-mid-bottom-row {
+    grid-template-columns: 265px 1fr !important;
+    gap: 10px !important;
+    margin-top: 7px !important;
+  }
+}
+
+/* === v156: Visual polish, 3-col sprint row, full-height Fat/CHO, & 1-page print fit === */
+.report-sheet .chart-card {
+  border-radius: 6px;
+}
+
+/* Eliminate trailing bottom margin inside left column so mid-grid bottoms align flush on screen */
+.rep-mid-left-col > :last-child {
+  margin-bottom: 0 !important;
+}
+.rep-mid-left-col .vo2peak-step-note {
+  margin: 8px 0 0;
+}
+
+/* 3-column bottom row when cycling sprint/5m data is present */
+.rep-mid-bottom-row.has-sprint-col {
+  grid-template-columns: 340px minmax(0, 1fr) 172px;
+}
+.rep-bottom-sprint-col {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+.rep-sprint-stack {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 5px;
+  padding: 6px 7px;
+  border: 1px solid #cbd5e1;
+  border-top: none;
+  border-radius: 0 0 6px 6px;
+  background: #f8fafc;
+}
+.rep-sprint-card {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-left: 3px solid #7c3aed;
+  border-radius: 5px;
+  padding: 4px 7px;
+}
+.rep-sprint-card-lbl {
+  font-size: 9.5px;
+  font-weight: 700;
+  color: #475569;
+  text-transform: uppercase;
+  letter-spacing: 0.02em;
+  line-height: 1.15;
+}
+.rep-sprint-card-val {
+  font-size: 13.5px;
+  font-weight: 800;
+  color: #0f1d2d;
+  line-height: 1.2;
+}
+.rep-sprint-card-sub {
+  font-size: 9.6px;
+  color: #64748b;
+  line-height: 1.15;
+}
+
+/* Bottom 2-col charts: stretch equal height & let Fat/CHO fill its card height */
+.rep-charts-2col {
+  align-items: stretch;
+}
+.rep-charts-2col > .chart-card {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+.rep-fat-cho-card .svg-chart {
+  flex: 1;
+  width: 100%;
+  height: 100%;
+}
+.rep-right-bottom-card .rep-rider-type-strip {
+  margin-top: auto;
+  padding: 5px 8px;
+}
+
+@media screen and (max-width: 920px) {
+  .rep-mid-bottom-row.has-sprint-col {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media print {
+  /* Lock mid-grid row height strictly to the left column in print so Lactate/HR chart never pushes the page taller */
+  .rep-mid-right-col {
+    position: relative !important;
+    min-height: 0 !important;
+  }
+  .rep-mid-chart-card {
+    position: absolute !important;
+    inset: 0 !important;
+    padding: 7px 9px !important;
+    overflow: hidden !important;
+    display: flex !important;
+    flex-direction: column !important;
+  }
+  .rep-mid-chart-card .chart-header {
+    flex: 0 0 auto !important;
+    margin-bottom: 4px !important;
+  }
+  .rep-mid-chart-card .svg-chart {
+    flex: 1 1 auto !important;
+    min-height: 0 !important;
+    width: 100% !important;
+    height: 100% !important;
+    max-height: none !important;
+  }
+  .rep-charts-2col .svg-chart {
+    width: 100% !important;
+    height: auto !important;
+    max-height: 178px !important;
+  }
+  .rep-fat-cho-card .svg-chart {
+    max-height: none !important;
+    flex: 1 !important;
+  }
+  .rep-mid-bottom-row.has-sprint-col {
+    grid-template-columns: 255px minmax(0, 1fr) 136px !important;
+    gap: 8px !important;
+  }
+  .rep-sprint-stack {
+    padding: 4px 5px !important;
+    gap: 3px !important;
+  }
+  .rep-sprint-card {
+    padding: 2.5px 5px !important;
+  }
+  .rep-sprint-card-lbl {
+    font-size: 8.5px !important;
+  }
+  .rep-sprint-card-val {
+    font-size: 11.5px !important;
+  }
+  .rep-sprint-card-sub {
+    font-size: 8.5px !important;
+  }
+  .rep-charts-2col > .chart-card {
+    padding: 7px 9px !important;
+  }
+  .rep-rider-type-strip {
+    padding: 4px 7px !important;
+    margin-top: 4px !important;
+  }
+  .rep-prog-section {
+    margin-top: 7px !important;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+  .rep-prog-table th,
+  .rep-prog-table td {
+    padding: 2px 5px !important;
+    font-size: 9.4px !important;
+  }
+  .report-sheet .zones-note-banner,
+  .report-sheet .zone-basis-bar {
+    padding: 3px 7px !important;
+    font-size: 9.2px !important;
+    margin-bottom: 4px !important;
+  }
+}
+
+/* Compact sub-line for Pace (min/km) or W/kg under LT1/LT2/vVO2max */
+.rep-sub-meta {
+  font-size: 9.8px;
+  font-weight: 500;
+  color: #64748b;
+  line-height: 1.15;
+  margin-top: 1px;
+}
+@media print {
+  .rep-sub-meta {
+    font-size: 8.6px !important;
+  }
+}
+
+/* Compact 1-line FatMax & CHO (g/t) summary bar at bottom of Fat/CHO card */
+.rep-fat-cho-card .svg-chart {
+  min-height: 0;
+}
+.rep-fat-cho-summary {
+  margin-top: auto;
+  padding: 5px 8px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 5px;
+  font-size: 10.2px;
+  color: #334155;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  gap: 4px 7px;
+  line-height: 1.25;
+}
+.rep-fat-cho-summary strong {
+  color: #0f1d2d;
+}
+.rep-fuel-sep {
+  color: #94a3b8;
+  font-weight: 700;
+}
+@media print {
+  .rep-fat-cho-summary {
+    padding: 3.5px 6px !important;
+    font-size: 9px !important;
+    margin-top: 4px !important;
+  }
+}
