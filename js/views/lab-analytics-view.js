@@ -1,6 +1,6 @@
 // js/views/lab-analytics-view.js — Cross-athlete & cross-test Lab Analytics with Top-Measurements Leaderboards on Core Metrics, Scatterplots, Progress & Equipment check
-import { analyzeTest, speedToPaceMmSs } from "../physiology.js?v=168";
-import { parseAthleteTags, isArchivedAthlete } from "../storage.js?v=168";
+import { analyzeTest, speedToPaceMmSs } from "../physiology.js?v=170";
+import { parseAthleteTags, isArchivedAthlete } from "../storage.js?v=170";
 
 let _labSearchDebounceTimer = null;
 
@@ -827,37 +827,55 @@ export function renderLabAnalyticsPage({ state, filters = {}, onFilterChange, on
     });
   });
 
-  // Floating instant hover tooltip & click-to-open on Scatterplot dots!
+  // Floating instant hover tooltip & click-to-open on Scatterplot dots (event-delegated: 4 listeners per chart instead of 4 * N!)
   container.querySelectorAll(".cohort-scatter-wrap").forEach((wrap) => {
     const tip = wrap.querySelector(".scatter-hover-tooltip");
-    wrap.querySelectorAll(".scatter-dot-hit").forEach((dot) => {
-      dot.addEventListener("pointerenter", () => {
-        if (!tip) return;
+    let activeDot = null;
+    wrap.addEventListener("pointerover", (e) => {
+      const dot = e.target.closest?.(".scatter-dot-hit");
+      if (!dot || !tip) return;
+      if (dot !== activeDot) {
+        activeDot = dot;
         tip.innerHTML = `<strong>${esc(dot.dataset.name || "")}</strong><div class="mono" style="font-size:10.5px;opacity:0.92;">${esc(dot.dataset.sub || "")}</div>`;
-        tip.classList.remove("hidden");
-      });
-      dot.addEventListener("pointermove", (e) => {
-        if (!tip) return;
-        const rect = wrap.getBoundingClientRect();
-        const x = Math.min(rect.width - 150, Math.max(8, e.clientX - rect.left + 12));
-        const y = Math.max(6, e.clientY - rect.top - 42);
-        tip.style.left = `${x}px`;
-        tip.style.top = `${y}px`;
-      });
-      dot.addEventListener("pointerleave", () => {
-        tip?.classList.add("hidden");
-      });
-      dot.addEventListener("click", () => {
-        if (dot.dataset.aid && dot.dataset.tid) {
-          onOpenAthleteTest(dot.dataset.aid, dot.dataset.tid);
-        }
-      });
+      }
+      tip.classList.remove("hidden");
+    });
+    wrap.addEventListener("pointermove", (e) => {
+      if (!tip || !activeDot || tip.classList.contains("hidden")) return;
+      const dot = e.target.closest?.(".scatter-dot-hit");
+      if (!dot) {
+        activeDot = null;
+        tip.classList.add("hidden");
+        return;
+      }
+      const rect = wrap.getBoundingClientRect();
+      const x = Math.min(rect.width - 150, Math.max(8, e.clientX - rect.left + 12));
+      const y = Math.max(6, e.clientY - rect.top - 42);
+      tip.style.left = `${x}px`;
+      tip.style.top = `${y}px`;
+    });
+    wrap.addEventListener("pointerleave", () => {
+      activeDot = null;
+      tip?.classList.add("hidden");
+    });
+    wrap.addEventListener("click", (e) => {
+      const dot = e.target.closest?.(".scatter-dot-hit");
+      if (dot?.dataset.aid && dot?.dataset.tid) {
+        onOpenAthleteTest(dot.dataset.aid, dot.dataset.tid);
+      }
     });
   });
 
-  container.querySelectorAll(".jump-test-btn").forEach((btn) => {
-    btn.addEventListener("click", () => onOpenAthleteTest(btn.dataset.aid, btn.dataset.tid));
-  });
+  container._onOpenAthleteTest = onOpenAthleteTest;
+  if (!container._jumpDelegatedBound) {
+    container._jumpDelegatedBound = true;
+    container.addEventListener("click", (e) => {
+      const btn = e.target.closest?.(".jump-test-btn");
+      if (btn && container.contains(btn) && typeof container._onOpenAthleteTest === "function") {
+        container._onOpenAthleteTest(btn.dataset.aid, btn.dataset.tid);
+      }
+    });
+  }
 }
 
 function buildCohortScatterSvg(records, { xFn, yFn, xLabel, yLabel, color }) {

@@ -1,18 +1,19 @@
-import { unpackSrmRawRows, getSrmRawCount } from "./srm-parser.js?v=168";
-import { isIpadHelperMode, initIpadHelperMode, buildFirestoreLiveCaptureRuleSnippet, cleanupExpiredLiveCaptures } from "./ipad-helper.js?v=168";
-import { installGlobalFocusGuard } from "./focus-guard.js?v=168";
+import { APP_VERSION as CENTRAL_APP_VERSION } from "./version.js?v=170";
+import { unpackSrmRawRows, getSrmRawCount } from "./srm-parser.js?v=170";
+import { isIpadHelperMode, initIpadHelperMode, buildFirestoreLiveCaptureRuleSnippet, cleanupExpiredLiveCaptures } from "./ipad-helper.js?v=170";
+import { installGlobalFocusGuard } from "./focus-guard.js?v=170";
 // js/app.js — Main application controller (v19: Equipment & Tester tracking, Start-Speed Wizard, Deep Single-Test Physiology & Cross-Athlete Lab Analytics)
-import { loadState, saveState, initPrimaryStorage, flushPrimaryStorageNow, getStorageStats, onCrossTabStorageUpdate, ensureLabSettings, getSeedState, resetStorageToSeed, clearStorageCompletely, createTestOption, PROTOCOLS_BY_MODALITY, parseAthleteTags, normalizeSexValue, isExampleAthlete, isArchivedAthlete, areTestsSameProtocolKind, STATIC_DEFAULT_LOGO_CANDIDATES } from "./storage.js?v=168";
-import { renderTestsHubPage } from "./views/tests-hub-view.js?v=168";
-import { analyzeTest, calcTheoreticalMaxHr, calculateWizardProtocol, speedToPaceMmSs } from "./physiology.js?v=168";
-import { renderDataPage } from "./views/data-view.js?v=168";
-import { renderAnalysisPage } from "./views/analysis-view.js?v=168";
-import { renderZonesPage } from "./views/zones-view.js?v=168";
-import { renderOverviewReportPage } from "./views/overview-report-view.js?v=168";
-import { renderComparePage } from "./views/compare-view.js?v=168";
-import { renderUsersPage } from "./views/users-view.js?v=168";
-import { renderLabAnalyticsPage } from "./views/lab-analytics-view.js?v=168";
-import { initCloudSync, getCloudState, saveCloudConfig, parseFirebaseConfigInput, onCloudStatusChange, pushFullStateToCloud, queueCloudSync, deleteAthleteFromCloud, deleteAthletesBatchFromCloud, unmarkAthleteDeleted, syncDeletedIdsFromState, signInWithGoogle, signOutFromGoogle, stopCloudSync, pingCloudNow, inspectCloudPayloadSizes } from "./cloud-sync.js?v=168";
+import { loadState, saveState, initPrimaryStorage, flushPrimaryStorageNow, getStorageStats, onCrossTabStorageUpdate, ensureLabSettings, getSeedState, resetStorageToSeed, clearStorageCompletely, createTestOption, PROTOCOLS_BY_MODALITY, parseAthleteTags, normalizeSexValue, isExampleAthlete, isArchivedAthlete, areTestsSameProtocolKind, STATIC_DEFAULT_LOGO_CANDIDATES } from "./storage.js?v=170";
+import { renderTestsHubPage } from "./views/tests-hub-view.js?v=170";
+import { analyzeTest, calcTheoreticalMaxHr, calculateWizardProtocol, speedToPaceMmSs } from "./physiology.js?v=170";
+import { renderDataPage } from "./views/data-view.js?v=170";
+import { renderAnalysisPage } from "./views/analysis-view.js?v=170";
+import { renderZonesPage } from "./views/zones-view.js?v=170";
+import { renderOverviewReportPage } from "./views/overview-report-view.js?v=170";
+import { renderComparePage } from "./views/compare-view.js?v=170";
+import { renderUsersPage } from "./views/users-view.js?v=170";
+import { renderLabAnalyticsPage } from "./views/lab-analytics-view.js?v=170";
+import { initCloudSync, getCloudState, saveCloudConfig, parseFirebaseConfigInput, onCloudStatusChange, pushFullStateToCloud, queueCloudSync, deleteAthleteFromCloud, deleteAthletesBatchFromCloud, unmarkAthleteDeleted, syncDeletedIdsFromState, signInWithGoogle, signOutFromGoogle, stopCloudSync, pingCloudNow, inspectCloudPayloadSizes } from "./cloud-sync.js?v=170";
 
 const TAB_ACTIVE_SEL_KEY = "vo2_tab_active_selection_v1";
 
@@ -540,7 +541,12 @@ function refreshAutocompleteDatalists() {
   const lab = state.labSettings || {};
   const fillList = (id, items) => {
     const el = document.getElementById(id);
-    if (el) el.innerHTML = (items || []).map((v) => `<option value="${esc(v)}"></option>`).join("");
+    if (!el) return;
+    const list = items || [];
+    const sig = list.join("\u0001");
+    if (el._lastSig === sig) return;
+    el._lastSig = sig;
+    el.innerHTML = list.map((v) => `<option value="${esc(v)}"></option>`).join("");
   };
   fillList("knownTestersList", lab.knownTesters);
   fillList("knownMachinesList", lab.knownGasAnalyzers);
@@ -614,25 +620,109 @@ function quickCreateAthleteAndOpenModal(rawName) {
   openNewTestModal();
 }
 
+function getAthleteLatestActivityScore(ath) {
+  let bestTestDateMs = 0;
+  let bestTestUpdMs = 0;
+  for (const t of ath?.tests || []) {
+    const dStr = String(t?.date || "").slice(0, 10);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(dStr)) {
+      const ms = Date.parse(`${dStr}T12:00:00Z`);
+      if (ms > bestTestDateMs) bestTestDateMs = ms;
+    }
+    const u = Number(t?.updatedAt) || 0;
+    if (u > bestTestUpdMs) bestTestUpdMs = u;
+  }
+  const athUpd = Number(ath?.updatedAt) || 0;
+  // Prioritize actual latest test date / test activity, with athlete updatedAt as tie-breaker
+  return Math.max(bestTestDateMs, bestTestUpdMs, athUpd);
+}
+
+function getAthleteLatestTestDateStr(ath) {
+  let best = "";
+  for (const t of ath?.tests || []) {
+    const d = String(t?.date || "").slice(0, 10);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(d) && d > best) best = d;
+  }
+  return best;
+}
+
+const TOPBAR_RECENT_ATHLETES_LIMIT = 20;
+const TOPBAR_SEARCH_RESULTS_LIMIT = 50;
+
+function bindAthleteDropdownDelegationOnce(menu) {
+  if (!menu || menu._delegatedBound) return;
+  menu._delegatedBound = true;
+  menu.addEventListener("click", (e) => {
+    const createBtn = e.target.closest(".athlete-dd-create");
+    if (createBtn) {
+      const n = createBtn.dataset.createName;
+      menu.classList.add("hidden");
+      if (n) quickCreateAthleteAndOpenModal(n);
+      else openUserFormModal(null);
+      return;
+    }
+    const optBtn = e.target.closest(".athlete-dd-option[data-uid]");
+    if (optBtn && optBtn.dataset.uid) {
+      selectAthleteById(optBtn.dataset.uid);
+      menu.classList.add("hidden");
+    }
+  });
+}
+
 function renderAthleteDropdownMenu(filterText = "") {
   const menu = document.getElementById("athleteDropdownMenu");
   if (!menu) return;
+  bindAthleteDropdownDelegationOnce(menu);
+
   const raw = filterText.trim();
   const q = raw.toLowerCase();
-  const matches = getActiveSelectAthletes().filter((a) => {
-    if (!q) return true;
-    const p = a.profile || {};
-    return `${p.name || ""} ${p.category || ""} ${p.groupTag || ""}`.toLowerCase().includes(q);
-  });
+  const allActive = getActiveSelectAthletes();
+
+  let matches;
+  if (!q) {
+    matches = [...allActive].sort((a, b) => {
+      if (a.id === state.activeAthleteId) return -1;
+      if (b.id === state.activeAthleteId) return 1;
+      const diff = getAthleteLatestActivityScore(b) - getAthleteLatestActivityScore(a);
+      if (diff !== 0) return diff;
+      return String(a.profile?.name || "").localeCompare(String(b.profile?.name || ""), "da");
+    });
+  } else {
+    matches = allActive
+      .filter((a) => {
+        const p = a.profile || {};
+        return `${p.name || ""} ${p.category || ""} ${p.groupTag || ""}`.toLowerCase().includes(q);
+      })
+      .sort((a, b) => {
+        const aStarts = String(a.profile?.name || "").toLowerCase().startsWith(q) ? 1 : 0;
+        const bStarts = String(b.profile?.name || "").toLowerCase().startsWith(q) ? 1 : 0;
+        if (bStarts !== aStarts) return bStarts - aStarts;
+        return getAthleteLatestActivityScore(b) - getAthleteLatestActivityScore(a);
+      });
+  }
+
+  const maxShow = q ? TOPBAR_SEARCH_RESULTS_LIMIT : TOPBAR_RECENT_ATHLETES_LIMIT;
+  const shown = matches.slice(0, maxShow);
+  const hiddenCount = Math.max(0, matches.length - shown.length);
   const exactExists = (state.athletes || []).some((a) => (a.profile?.name || "").toLowerCase() === q);
 
-  let html = matches.map((a) => {
+  let html = shown.map((a) => {
     const isAct = a.id === state.activeAthleteId;
-    return `<button type="button" class="athlete-dd-option ${isAct ? "active" : ""}" data-uid="${a.id}">
+    const latestDate = getAthleteLatestTestDateStr(a);
+    const tCount = (a.tests || []).length;
+    const badgeLabel = latestDate ? `${tCount} test · ${latestDate}` : `${tCount} test`;
+    return `<button type="button" class="athlete-dd-option ${isAct ? "active" : ""}" data-uid="${esc(a.id)}">
       <span>${esc(stripEmailsFromText(a.profile?.name) || "Udøver")}</span>
-      <span class="badge badge-neutral">${(a.tests || []).length} test</span>
+      <span class="badge badge-neutral">${esc(badgeLabel)}</span>
     </button>`;
   }).join("");
+
+  if (hiddenCount > 0) {
+    const hintMsg = q
+      ? `Viser top ${shown.length} af ${matches.length} træffere — skriv mere for at indsnævre`
+      : `Viser ${shown.length} senest testede af ${matches.length} aktive — skriv for at søge i alle`;
+    html += `<div class="help-text" style="padding:6px 12px;font-size:11px;border-top:1px solid #e2e8f0;background:#f8fafc;color:#475569;">${esc(hintMsg)}</div>`;
+  }
 
   if (raw.length >= 2 && !exactExists) {
     html += `<button type="button" class="athlete-dd-option athlete-dd-create" data-create-name="${esc(raw)}">
@@ -645,20 +735,6 @@ function renderAthleteDropdownMenu(filterText = "") {
   }
 
   menu.innerHTML = html;
-
-  menu.querySelectorAll(".athlete-dd-option[data-uid]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      selectAthleteById(btn.dataset.uid);
-      menu.classList.add("hidden");
-    });
-  });
-
-  menu.querySelector(".athlete-dd-create")?.addEventListener("click", (e) => {
-    const n = e.currentTarget.dataset.createName;
-    menu.classList.add("hidden");
-    if (n) quickCreateAthleteAndOpenModal(n);
-    else openUserFormModal(null);
-  });
 }
 
 function syncNavigationVisibility() {
@@ -853,17 +929,36 @@ function populateMoveTestExistingSelect(sourceUid, query = "") {
       const hay = `${a.profile?.name || ""} ${a.profile?.category || ""} ${a.profile?.groupTag || ""}`.toLowerCase();
       return hay.includes(q);
     })
-    .sort((a, b) => String(a.profile?.name || "").localeCompare(String(b.profile?.name || ""), "da"));
-  sel.innerHTML = candidates.length
-    ? candidates
-        .map((a) => {
-          const tags = parseAthleteTags(a.profile).join(", ");
-          const meta = [a.profile?.category, tags].filter(Boolean).join(" · ");
-          const label = meta ? `${a.profile?.name || "Udøver"} (${meta})` : (a.profile?.name || "Udøver");
-          return `<option value="${a.id}">${label.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")}</option>`;
-        })
-        .join("")
-    : `<option value="">Ingen matchende udøvere</option>`;
+    .sort((a, b) => {
+      if (!q) {
+        const diff = getAthleteLatestActivityScore(b) - getAthleteLatestActivityScore(a);
+        if (diff !== 0) return diff;
+      }
+      return String(a.profile?.name || "").localeCompare(String(b.profile?.name || ""), "da");
+    });
+
+  const MAX_MOVE_OPTS = 60;
+  const shown = candidates.slice(0, MAX_MOVE_OPTS);
+  const moreCount = Math.max(0, candidates.length - shown.length);
+
+  if (!shown.length) {
+    sel.innerHTML = `<option value="">Ingen matchende udøvere</option>`;
+    return;
+  }
+
+  let optsHtml = shown
+    .map((a) => {
+      const tags = parseAthleteTags(a.profile).join(", ");
+      const meta = [a.profile?.category, tags].filter(Boolean).join(" · ");
+      const label = meta ? `${a.profile?.name || "Udøver"} (${meta})` : (a.profile?.name || "Udøver");
+      return `<option value="${esc(a.id)}">${esc(label)}</option>`;
+    })
+    .join("");
+
+  if (moreCount > 0) {
+    optsHtml += `<option value="" disabled>— +${moreCount} flere udøvere (brug søgefeltet ovenfor) —</option>`;
+  }
+  sel.innerHTML = optsHtml;
 }
 
 function openMoveTestModal(sourceUid, tid) {
@@ -951,13 +1046,13 @@ function bindMoveTestModalOnce() {
       const targetId = document.getElementById("mtExistingSelect")?.value || "";
       targetAth = (state.athletes || []).find((a) => a.id === targetId && a.id !== sourceUid);
       if (!targetAth) {
-        alert("Vælg en modtager-udøver.");
+        showLabNotice("Vælg en modtager-udøver.", "warn");
         return;
       }
     } else {
       const newName = String(document.getElementById("mtNewNameInput")?.value || "").trim();
       if (!newName) {
-        alert("Indtast et navn til den nye udøver.");
+        showLabNotice("Indtast et navn til den nye udøver.", "warn");
         return;
       }
       const newSex = document.getElementById("mtNewSexInput")?.value === "Kvinde" ? "Kvinde" : "Mand";
@@ -1585,29 +1680,56 @@ function openRawInnocorModal(arg = null) {
           <thead>
             <tr><th>#</th><th>Tid</th><th>Effekt (Watt)</th><th>Kadence (RPM)</th><th>Puls (bpm)</th><th>Fart (km/t)</th><th>Fase</th></tr>
           </thead>
-          <tbody>
-            ${srmRows.map((r) => {
-              const inAllOut = aoFromSec !== null && aoToSec !== null && r.sec >= aoFromSec - 0.1 && r.sec <= aoToSec + 0.1;
-              const isSprintHit = sprintTimesSet.has(r.timeStr);
-              const rowBg = isSprintHit ? "background:#faf5ff;" : (inAllOut ? "background:#fffbeb;" : "");
-              const phasePill = isSprintHit
-                ? `<span class="badge badge-neutral" style="background:#f3e8ff;color:#6b21a8;border-color:#d8b4fe;font-size:10px;">⚡ Peak Sprint</span>`
-                : (inAllOut ? `<span class="badge badge-warning" style="font-size:10px;">🔥 5m All-Out</span>` : "");
-              return `
-                <tr style="${rowBg}">
-                  <td class="mono"><strong>${r.seq}</strong></td>
-                  <td class="mono">${esc(r.timeStr)}</td>
-                  <td class="mono"><strong>${r.watt} W</strong></td>
-                  <td class="mono">${r.cad > 0 ? `${r.cad} rpm` : "–"}</td>
-                  <td class="mono">${r.hr ?? "–"}</td>
-                  <td class="mono">${typeof r.speed === "number" ? r.speed.toFixed(1) : "–"}</td>
-                  <td>${phasePill}</td>
-                </tr>`;
-            }).join("")}
-          </tbody>
+          <tbody id="rawSrmModalTbody"></tbody>
         </table>
       </div>
+      <div id="rawSrmModalPager" class="flex-between mt-8 hidden" style="gap:8px;flex-wrap:wrap;"></div>
     `;
+
+    let srmVisibleLimit = 300;
+    const renderSrmRowHtml = (r) => {
+      const inAllOut = aoFromSec !== null && aoToSec !== null && r.sec >= aoFromSec - 0.1 && r.sec <= aoToSec + 0.1;
+      const isSprintHit = sprintTimesSet.has(r.timeStr);
+      const rowBg = isSprintHit ? "background:#faf5ff;" : (inAllOut ? "background:#fffbeb;" : "");
+      const phasePill = isSprintHit
+        ? `<span class="badge badge-neutral" style="background:#f3e8ff;color:#6b21a8;border-color:#d8b4fe;font-size:10px;">⚡ Peak Sprint</span>`
+        : (inAllOut ? `<span class="badge badge-warning" style="font-size:10px;">🔥 5m All-Out</span>` : "");
+      return `
+        <tr style="${rowBg}">
+          <td class="mono"><strong>${r.seq}</strong></td>
+          <td class="mono">${esc(r.timeStr)}</td>
+          <td class="mono"><strong>${r.watt} W</strong></td>
+          <td class="mono">${r.cad > 0 ? `${r.cad} rpm` : "–"}</td>
+          <td class="mono">${r.hr ?? "–"}</td>
+          <td class="mono">${typeof r.speed === "number" ? r.speed.toFixed(1) : "–"}</td>
+          <td>${phasePill}</td>
+        </tr>`;
+    };
+    const updateSrmTableDom = () => {
+      const tb = document.getElementById("rawSrmModalTbody");
+      const pg = document.getElementById("rawSrmModalPager");
+      if (!tb) return;
+      const slice = srmRows.slice(0, srmVisibleLimit);
+      tb.innerHTML = slice.map(renderSrmRowHtml).join("");
+      if (pg) {
+        const rem = srmRows.length - slice.length;
+        if (rem > 0) {
+          pg.classList.remove("hidden");
+          pg.innerHTML = `
+            <span class="help-text">Viser ${slice.length} af ${srmRows.length} målinger (CSV-eksport og Kopiér tager altid alle ${srmRows.length} rækker med)</span>
+            <div class="btn-group">
+              <button type="button" id="rawSrmMoreBtn" class="btn btn-secondary btn-xs">Vis ${Math.min(500, rem)} flere</button>
+              <button type="button" id="rawSrmAllBtn" class="btn btn-ghost btn-xs">Vis alle (${srmRows.length})</button>
+            </div>`;
+          document.getElementById("rawSrmMoreBtn")?.addEventListener("click", () => { srmVisibleLimit += 500; updateSrmTableDom(); });
+          document.getElementById("rawSrmAllBtn")?.addEventListener("click", () => { srmVisibleLimit = srmRows.length; updateSrmTableDom(); });
+        } else {
+          pg.classList.add("hidden");
+          pg.innerHTML = "";
+        }
+      }
+    };
+    updateSrmTableDom();
 
     modal.classList.remove("hidden");
 
@@ -1629,7 +1751,7 @@ function openRawInnocorModal(arg = null) {
           setTimeout(() => { btn.textContent = orig; }, 1800);
         }
       } catch {
-        alert("Kunne ikke kopiere automatisk — brug Eksportér CSV i stedet.");
+        showLabNotice("Kunne ikke kopiere automatisk — brug Eksportér CSV i stedet.", "warn");
       }
     });
     document.getElementById("rawModalExportCsvBtn")?.addEventListener("click", () => {
@@ -1730,24 +1852,51 @@ function openRawInnocorModal(arg = null) {
         <thead>
           <tr><th>#</th><th>Tid</th><th>VO2 (L/min)</th><th>VCO2 (L/min)</th><th>VE (L/min)</th><th>R-værdi</th><th>Puls</th><th>VE/VO2</th><th>VE/VCO2</th><th>Rf</th></tr>
         </thead>
-        <tbody>
-          ${series.map((r) => `
-            <tr>
-              <td class="mono"><strong>${r.seqRow}</strong></td>
-              <td class="mono">${esc(r.time)}</td>
-              <td class="mono">${typeof r.vo2Lmin === "number" ? r.vo2Lmin.toFixed(3) : "–"}</td>
-              <td class="mono">${typeof r.vco2Lmin === "number" ? r.vco2Lmin.toFixed(3) : "–"}</td>
-              <td class="mono">${typeof r.veLmin === "number" ? r.veLmin.toFixed(1) : "–"}</td>
-              <td class="mono">${typeof r.rq === "number" ? r.rq.toFixed(2) : "–"}</td>
-              <td class="mono">${r.hr ?? "–"}</td>
-              <td class="mono">${typeof r.veVo2 === "number" ? r.veVo2.toFixed(1) : "–"}</td>
-              <td class="mono">${typeof r.veVco2 === "number" ? r.veVco2.toFixed(1) : "–"}</td>
-              <td class="mono">${typeof r.rf === "number" ? r.rf.toFixed(1) : "–"}</td>
-            </tr>`).join("")}
-        </tbody>
+        <tbody id="rawInnocorModalTbody"></tbody>
       </table>
     </div>
+    <div id="rawInnocorModalPager" class="flex-between mt-8 hidden" style="gap:8px;flex-wrap:wrap;"></div>
   `;
+
+  let innVisibleLimit = 300;
+  const renderInnRowHtml = (r) => `
+    <tr>
+      <td class="mono"><strong>${r.seqRow}</strong></td>
+      <td class="mono">${esc(r.time)}</td>
+      <td class="mono">${typeof r.vo2Lmin === "number" ? r.vo2Lmin.toFixed(3) : "–"}</td>
+      <td class="mono">${typeof r.vco2Lmin === "number" ? r.vco2Lmin.toFixed(3) : "–"}</td>
+      <td class="mono">${typeof r.veLmin === "number" ? r.veLmin.toFixed(1) : "–"}</td>
+      <td class="mono">${typeof r.rq === "number" ? r.rq.toFixed(2) : "–"}</td>
+      <td class="mono">${r.hr ?? "–"}</td>
+      <td class="mono">${typeof r.veVo2 === "number" ? r.veVo2.toFixed(1) : "–"}</td>
+      <td class="mono">${typeof r.veVco2 === "number" ? r.veVco2.toFixed(1) : "–"}</td>
+      <td class="mono">${typeof r.rf === "number" ? r.rf.toFixed(1) : "–"}</td>
+    </tr>`;
+  const updateInnTableDom = () => {
+    const tb = document.getElementById("rawInnocorModalTbody");
+    const pg = document.getElementById("rawInnocorModalPager");
+    if (!tb) return;
+    const slice = series.slice(0, innVisibleLimit);
+    tb.innerHTML = slice.map(renderInnRowHtml).join("");
+    if (pg) {
+      const rem = series.length - slice.length;
+      if (rem > 0) {
+        pg.classList.remove("hidden");
+        pg.innerHTML = `
+          <span class="help-text">Viser ${slice.length} af ${series.length} rækker (CSV-eksport og Kopiér tager altid alle ${series.length} rækker med)</span>
+          <div class="btn-group">
+            <button type="button" id="rawInnMoreBtn" class="btn btn-secondary btn-xs">Vis ${Math.min(500, rem)} flere</button>
+            <button type="button" id="rawInnAllBtn" class="btn btn-ghost btn-xs">Vis alle (${series.length})</button>
+          </div>`;
+        document.getElementById("rawInnMoreBtn")?.addEventListener("click", () => { innVisibleLimit += 500; updateInnTableDom(); });
+        document.getElementById("rawInnAllBtn")?.addEventListener("click", () => { innVisibleLimit = series.length; updateInnTableDom(); });
+      } else {
+        pg.classList.add("hidden");
+        pg.innerHTML = "";
+      }
+    }
+  };
+  updateInnTableDom();
 
   modal.classList.remove("hidden");
 
@@ -2463,12 +2612,17 @@ function renderTrashTabContent() {
     return;
   }
 
+  const trashLimit = box._showAllTrash ? Infinity : 50;
+  const shownAth = trashedAthletes.slice(0, trashLimit);
+  const shownTests = trashedTests.slice(0, trashLimit);
+  const hiddenTrashTotal = (trashedAthletes.length - shownAth.length) + (trashedTests.length - shownTests.length);
+
   const athHtml = trashedAthletes.length
     ? `
       <div class="mb-12">
         <strong style="display:block;margin-bottom:6px;">Slettede brugere (${trashedAthletes.length})</strong>
         <div style="display:flex;flex-direction:column;gap:6px;">
-          ${trashedAthletes.map((item) => {
+          ${shownAth.map((item) => {
             const pName = item.athlete?.profile?.name || "Udøver";
             const tCnt = (item.athlete?.tests || []).length;
             return `
@@ -2492,7 +2646,7 @@ function renderTrashTabContent() {
       <div>
         <strong style="display:block;margin-bottom:6px;">Slettede tests (${trashedTests.length})</strong>
         <div style="display:flex;flex-direction:column;gap:6px;">
-          ${trashedTests.map((item) => {
+          ${shownTests.map((item) => {
             const tLbl = item.test?.label || "Test";
             const tDate = item.test?.date || "";
             return `
@@ -2511,81 +2665,93 @@ function renderTrashTabContent() {
       </div>`
     : "";
 
-  box.innerHTML = athHtml + testHtml;
+  const moreTrashHtml = hiddenTrashTotal > 0
+    ? `<div class="mt-8"><button type="button" id="trashShowAllItemsBtn" class="btn btn-secondary btn-xs">Vis resterende ${hiddenTrashTotal} elementer i papirkurven</button></div>`
+    : "";
 
-  box.querySelectorAll(".restore-trash-ath-btn").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const idx = state.trash.athletes.findIndex((x) => x.trashId === btn.dataset.tid);
-      if (idx === -1) return;
-      const [restoredEntry] = state.trash.athletes.splice(idx, 1);
-      const athObj = restoredEntry.athlete;
-      if (athObj?.id) {
-        unmarkAthleteDeleted(athObj.id);
-        state.deletedIds.athletes = (state.deletedIds.athletes || []).filter((id) => String(id) !== String(athObj.id));
-        if (state.deletedTimestamps?.athletes) delete state.deletedTimestamps.athletes[String(athObj.id)];
-        const existingIdx = state.athletes.findIndex((a) => a.id === athObj.id);
-        if (existingIdx >= 0) state.athletes[existingIdx] = athObj;
-        else state.athletes.push(athObj);
-        athObj.updatedAt = Date.now();
-        state.activeAthleteId = athObj.id;
-        state.activeTestId = athObj.tests?.[0]?.id || "";
-      }
-      persist({ athleteIds: athObj?.id ? [athObj.id] : [], testId: null, syncMeta: true });
-      refreshAutocompleteDatalists();
-      renderHeaderAndTabs();
-      renderTrashTabContent();
-      if (usersPageOpen) renderUsersViewNow();
-    });
+  box.innerHTML = athHtml + testHtml + moreTrashHtml;
+  document.getElementById("trashShowAllItemsBtn")?.addEventListener("click", () => {
+    box._showAllTrash = true;
+    renderTrashTabContent();
   });
 
-  box.querySelectorAll(".purge-trash-ath-btn").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const idx = state.trash.athletes.findIndex((x) => x.trashId === btn.dataset.tid);
-      if (idx === -1) return;
-      if (!confirm("Slet denne bruger permanent? Det kan ikke fortrydes.")) return;
-      state.trash.athletes.splice(idx, 1);
-      persist({ athleteIds: [], syncMeta: true });
-      renderTrashTabContent();
-    });
-  });
-
-  box.querySelectorAll(".restore-trash-test-btn").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const idx = state.trash.tests.findIndex((x) => x.trashId === btn.dataset.tid);
-      if (idx === -1) return;
-      const [restoredEntry] = state.trash.tests.splice(idx, 1);
-      const tObj = restoredEntry.test;
-      if (tObj) {
-        if (tObj.id) {
-          state.deletedIds.tests = (state.deletedIds.tests || []).filter((id) => String(id) !== String(tObj.id));
-          if (state.deletedTimestamps?.tests) delete state.deletedTimestamps.tests[String(tObj.id)];
+  if (!box._trashDelegatedBound) {
+    box._trashDelegatedBound = true;
+    box.addEventListener("click", (e) => {
+      const rAthBtn = e.target.closest(".restore-trash-ath-btn");
+      if (rAthBtn) {
+        const idx = state.trash.athletes.findIndex((x) => x.trashId === rAthBtn.dataset.tid);
+        if (idx === -1) return;
+        const [restoredEntry] = state.trash.athletes.splice(idx, 1);
+        const athObj = restoredEntry.athlete;
+        if (athObj?.id) {
+          unmarkAthleteDeleted(athObj.id);
+          state.deletedIds.athletes = (state.deletedIds.athletes || []).filter((id) => String(id) !== String(athObj.id));
+          if (state.deletedTimestamps?.athletes) delete state.deletedTimestamps.athletes[String(athObj.id)];
+          const existingIdx = state.athletes.findIndex((a) => a.id === athObj.id);
+          if (existingIdx >= 0) state.athletes[existingIdx] = athObj;
+          else state.athletes.push(athObj);
+          athObj.updatedAt = Date.now();
+          state.activeAthleteId = athObj.id;
+          state.activeTestId = athObj.tests?.[0]?.id || "";
         }
-        let targetAth = state.athletes.find((a) => a.id === restoredEntry.athleteId) || getActiveAthlete();
-        if (targetAth) {
-          if (!Array.isArray(targetAth.tests)) targetAth.tests = [];
-          tObj.updatedAt = Date.now();
-          if (!targetAth.tests.some((x) => x.id === tObj.id)) targetAth.tests.push(tObj);
-          state.activeAthleteId = targetAth.id;
-          state.activeTestId = tObj.id;
-        }
+        persist({ athleteIds: athObj?.id ? [athObj.id] : [], testId: null, syncMeta: true });
+        refreshAutocompleteDatalists();
+        renderHeaderAndTabs();
+        renderTrashTabContent();
+        if (usersPageOpen) renderUsersViewNow();
+        return;
       }
-      persist({ athleteIds: [state.activeAthleteId].filter(Boolean), testId: tObj?.id || null, syncMeta: true });
-      renderHeaderAndTabs();
-      renderTrashTabContent();
-      if (usersPageOpen) renderUsersViewNow();
-    });
-  });
 
-  box.querySelectorAll(".purge-trash-test-btn").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const idx = state.trash.tests.findIndex((x) => x.trashId === btn.dataset.tid);
-      if (idx === -1) return;
-      if (!confirm("Slet denne test permanent? Det kan ikke fortrydes.")) return;
-      state.trash.tests.splice(idx, 1);
-      persist({ athleteIds: [], syncMeta: true });
-      renderTrashTabContent();
+      const pAthBtn = e.target.closest(".purge-trash-ath-btn");
+      if (pAthBtn) {
+        const idx = state.trash.athletes.findIndex((x) => x.trashId === pAthBtn.dataset.tid);
+        if (idx === -1) return;
+        if (!confirm("Slet denne bruger permanent? Det kan ikke fortrydes.")) return;
+        state.trash.athletes.splice(idx, 1);
+        persist({ athleteIds: [], syncMeta: true });
+        renderTrashTabContent();
+        return;
+      }
+
+      const rTestBtn = e.target.closest(".restore-trash-test-btn");
+      if (rTestBtn) {
+        const idx = state.trash.tests.findIndex((x) => x.trashId === rTestBtn.dataset.tid);
+        if (idx === -1) return;
+        const [restoredEntry] = state.trash.tests.splice(idx, 1);
+        const tObj = restoredEntry.test;
+        if (tObj) {
+          if (tObj.id) {
+            state.deletedIds.tests = (state.deletedIds.tests || []).filter((id) => String(id) !== String(tObj.id));
+            if (state.deletedTimestamps?.tests) delete state.deletedTimestamps.tests[String(tObj.id)];
+          }
+          const targetAth = state.athletes.find((a) => a.id === restoredEntry.athleteId) || getActiveAthlete();
+          if (targetAth) {
+            if (!Array.isArray(targetAth.tests)) targetAth.tests = [];
+            tObj.updatedAt = Date.now();
+            if (!targetAth.tests.some((x) => x.id === tObj.id)) targetAth.tests.push(tObj);
+            state.activeAthleteId = targetAth.id;
+            state.activeTestId = tObj.id;
+          }
+        }
+        persist({ athleteIds: [state.activeAthleteId].filter(Boolean), testId: tObj?.id || null, syncMeta: true });
+        renderHeaderAndTabs();
+        renderTrashTabContent();
+        if (usersPageOpen) renderUsersViewNow();
+        return;
+      }
+
+      const pTestBtn = e.target.closest(".purge-trash-test-btn");
+      if (pTestBtn) {
+        const idx = state.trash.tests.findIndex((x) => x.trashId === pTestBtn.dataset.tid);
+        if (idx === -1) return;
+        if (!confirm("Slet denne test permanent? Det kan ikke fortrydes.")) return;
+        state.trash.tests.splice(idx, 1);
+        persist({ athleteIds: [], syncMeta: true });
+        renderTrashTabContent();
+      }
     });
-  });
+  }
 }
 
 
@@ -3278,7 +3444,7 @@ function bindEvents() {
       refreshBrandingSettingsPreview();
       if (activeSubTab === "overview") renderActivePanel();
     } catch (err) {
-      alert("Kunne ikke indlæse logo-filen: " + (err.message || err));
+      showLabNotice("Kunne ikke indlæse logo-filen: " + (err.message || err), "error");
     } finally {
       e.target.value = "";
     }
@@ -3312,7 +3478,7 @@ function bindEvents() {
     // Save current typed config before triggering Google login popup
     const rawFb = document.getElementById("cloudFirebaseConfigInput")?.value || "";
     const parsedFb = parseFirebaseConfigInput(rawFb);
-    if (!parsedFb) return alert("Indsæt først din Firebase Konfiguration (apiKey, projectId osv.) nedenfor.");
+    if (!parsedFb) { showLabNotice("Indsæt først din Firebase Konfiguration (apiKey, projectId osv.) nedenfor.", "warn"); return; }
     saveCloudConfig({
       enabled: document.getElementById("cloudEnableToggle")?.checked ?? true,
       requireGoogleAuth: document.getElementById("cloudRequireAuthToggle")?.checked ?? true,
@@ -3436,7 +3602,7 @@ function bindEvents() {
       pushBtn.textContent = ok ? "✓ Synkroniseret!" : "⚠️ Fejl";
       setTimeout(() => { if (pushBtn) pushBtn.textContent = "🔄 Synkronisér nu"; }, 2200);
     }
-    if (!ok) alert("Kunne ikke skubbe data endnu — tjek at Cloud er slået til og forbundet.");
+    if (!ok) showLabNotice("Kunne ikke skubbe data endnu — tjek at Cloud er slået til og forbundet.", "warn");
   });
 
   document.getElementById("openLabPageBtn")?.addEventListener("click", () => toggleLabPage(null, "cohort"));
@@ -3469,7 +3635,7 @@ function bindEvents() {
     const archived = Boolean(document.getElementById("ufArchivedCheckbox")?.checked);
     const cleanTagsArr = parseAthleteTags(rawGroupTag);
     const groupTag = cleanTagsArr.join(", ");
-    if (!name) return alert("Indtast udøverens navn.");
+    if (!name) { showLabNotice("Indtast udøverens navn.", "warn"); return; }
 
     if (editingUserId) {
       const ath = state.athletes.find((a) => a.id === editingUserId);
@@ -3653,7 +3819,7 @@ function bindEvents() {
       const inc = JSON.parse(raw);
       const check = validateVo2BackupJson(inc);
       if (!check.ok) {
-        return alert(`⛔ Import afvist!\n\n${check.reason}`);
+        { showLabNotice(`Import afvist: ${check.reason}`, "error"); return; }
       }
 
       const isMerge = Boolean(document.getElementById("mergeImportCheckbox")?.checked);
@@ -3852,8 +4018,8 @@ function bindEvents() {
       const restoredNote = restoredAthleteCount > 0 || restoredTestCount > 0
         ? ` (heraf ${restoredAthleteCount} tidligere slettet udøver${restoredAthleteCount === 1 ? "" : "e"} og ${restoredTestCount} test${restoredTestCount === 1 ? "" : "s"} gendannet)`
         : "";
-      alert(`Data indlæst i IndexedDB (${check.athleteCount} udøvere · ${check.testCount} tests)${restoredNote}.`);
-    } catch (err) { alert("JSON-fejl: " + err.message); }
+      showLabNotice(`Data indlæst i IndexedDB (${check.athleteCount} udøvere · ${check.testCount} tests)${restoredNote}.`, "info");
+    } catch (err) { showLabNotice("JSON-fejl: " + err.message, "error"); }
   };
   document.getElementById("importJsonFileInput")?.addEventListener("change", (e) => {
     const f = e.target.files?.[0]; if (!f) return;
@@ -3891,9 +4057,67 @@ function bindEvents() {
   });
 }
 
+function showLabNotice(message, tone = "info") {
+  const text = String(message || "").trim();
+  if (!text) return;
+  if (typeof document === "undefined" || !document.body) {
+    console.info(`[${tone}] ${text}`);
+    return;
+  }
+  let el = document.getElementById("labStatusToast");
+  if (!el) {
+    el = document.createElement("div");
+    el.id = "labStatusToast";
+    el.className = "no-print";
+    el.setAttribute("role", "status");
+    el.setAttribute("aria-live", "polite");
+    el.style.cssText = [
+      "position:fixed",
+      "bottom:18px",
+      "right:18px",
+      "z-index:9999",
+      "max-width:380px",
+      "padding:10px 14px",
+      "border-radius:8px",
+      "font-size:12.5px",
+      "font-weight:600",
+      "line-height:1.4",
+      "box-shadow:0 8px 24px rgba(15,29,45,0.18)",
+      "border:1px solid #cbd5e1",
+      "background:#ffffff",
+      "color:#0f1d2d",
+      "transition:opacity 0.2s ease"
+    ].join(";");
+    document.body.appendChild(el);
+  }
+  if (tone === "error") {
+    el.style.background = "#fef2f2";
+    el.style.borderColor = "#fca5a5";
+    el.style.color = "#991b1b";
+  } else if (tone === "warn") {
+    el.style.background = "#fffbeb";
+    el.style.borderColor = "#fcd34d";
+    el.style.color = "#92400e";
+  } else {
+    el.style.background = "#f0fdf4";
+    el.style.borderColor = "#86efac";
+    el.style.color = "#166534";
+  }
+  el.textContent = text;
+  el.style.opacity = "1";
+  el.classList.remove("hidden");
+  clearTimeout(showLabNotice._timer);
+  showLabNotice._timer = setTimeout(() => {
+    if (el) el.style.opacity = "0";
+    setTimeout(() => {
+      if (el && el.style.opacity === "0") el.classList.add("hidden");
+    }, 220);
+  }, 3600);
+}
+
 function esc(s) { return String(s || "").replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;"); }
 
-const APP_BUILD_VERSION = "v168";
+const APP_BUILD_VERSION = CENTRAL_APP_VERSION;
 const LS_LATEST_SEEN_VERSION_KEY = "vo2_latest_seen_app_version";
 let activeSwRegistration = null;
 
