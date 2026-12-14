@@ -14,11 +14,11 @@
   <link rel="apple-touch-icon" href="assets/pwa-icon.svg" />
   <link rel="preconnect" href="https://www.gstatic.com" crossorigin />
   <link rel="preconnect" href="https://firestore.googleapis.com" crossorigin />
-  <link rel="stylesheet" href="css/base.css?v=164" />
-  <link rel="stylesheet" href="css/layout.css?v=164" />
-  <link rel="stylesheet" href="css/components.css?v=164" />
-  <link rel="stylesheet" href="css/charts.css?v=164" />
-  <link rel="stylesheet" href="css/feedback-print.css?v=164" media="all" />
+  <link rel="stylesheet" href="css/base.css?v=166" />
+  <link rel="stylesheet" href="css/layout.css?v=166" />
+  <link rel="stylesheet" href="css/components.css?v=166" />
+  <link rel="stylesheet" href="css/charts.css?v=166" />
+  <link rel="stylesheet" href="css/feedback-print.css?v=166" media="all" />
   <!-- SheetJS & html2canvas are loaded lazily on-demand (and cached by sw.js) so offline boot produces zero CDN errors -->
   <script>
     if (window.location.hash && window.location.hash.indexOf("ipad=") !== -1) {
@@ -70,17 +70,17 @@
       </div>
 
       <div class="topbar-right">
-        <button type="button" id="openLabPageBtn" class="btn btn-secondary btn-sm" title="Tværgående testanalyse på tværs af udøvere, ranglister, scatterplots og fremgang">
-          📊 Tværanalyse
-        </button>
-        <button type="button" id="openEquipQcPageBtn" class="btn btn-secondary btn-sm" title="Udstyrsvurdering, kalibrering, laktatmålere, tester-overblik og outliers">
-          🔬 Udstyrsvurdering
+        <button type="button" id="openUsersPageBtn" class="btn btn-secondary btn-sm" title="Administrer aktive og arkiverede udøvere, kategorier og tags">
+          Udøvere ⚙
         </button>
         <button type="button" id="openTestsHubBtn" class="btn btn-secondary btn-sm" title="Seneste tests — søg og filtrér på disciplin, udstyr og tester">
           📋 Tests
         </button>
-        <button type="button" id="openUsersPageBtn" class="btn btn-secondary btn-sm" title="Administrer aktive og arkiverede udøvere, kategorier og tags">
-          Udøvere ⚙
+        <button type="button" id="openLabPageBtn" class="btn btn-secondary btn-sm" title="Tværgående testanalyse på tværs af udøvere, ranglister, scatterplots og fremgang">
+          📊 Tværanalyse
+        </button>
+        <button type="button" id="openEquipQcPageBtn" class="btn btn-secondary btn-sm" title="Udstyrsvurdering, kalibrering, laktatmålere, tester-overblik og outliers">
+          🔬 Udstyr
         </button>
         <button
           type="button"
@@ -483,7 +483,7 @@
         <div>
           <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
             <h2 id="cloudSettingsTitle" style="margin:0;">⚙️ Generelle indstillinger</h2>
-            <span id="appBuildVersionBadge" class="badge badge-neutral mono" title="Aktuel indlæst app-version på denne skærm">v164</span>
+            <span id="appBuildVersionBadge" class="badge badge-neutral mono" title="Aktuel indlæst app-version på denne skærm">v166</span>
           </div>
           <div id="cloudModalStatusBanner" class="help-text mt-4">Branding, rapport-logo &amp; Firebase Cloud</div>
         </div>
@@ -756,6 +756,6 @@
     </div>
   </div>
 
-  <script type="module" src="js/app.js?v=164"></script>
+  <script type="module" src="js/app.js?v=166"></script>
 </body>
 </html>

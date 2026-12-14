@@ -1,7 +1,7 @@
 // js/views/compare-view.js — Like-for-Like Protocol Curve Comparison + Bottom Cross-Protocol VO2max & Kondital Section across all Max Tests
-import { analyzeTest, toFiniteNum, speedToPaceMmSs } from "../physiology.js?v=164";
-import { getCanonicalTestKind } from "../storage.js?v=164";
-import { svgCogganProfileCompareChart, svgRiderProfileShiftChart } from "../charts-svg.js?v=164";
+import { analyzeTest, toFiniteNum, speedToPaceMmSs } from "../physiology.js?v=166";
+import { getCanonicalTestKind } from "../storage.js?v=166";
+import { svgCogganProfileCompareChart, svgRiderProfileShiftChart } from "../charts-svg.js?v=166";
 
 const PALETTE = [
   "#0f5c8a", // Primary active test (Deep Ocean Blue)

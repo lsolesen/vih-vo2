@@ -1,18 +1,18 @@
-import { unpackSrmRawRows, getSrmRawCount } from "./srm-parser.js?v=164";
-import { isIpadHelperMode, initIpadHelperMode, buildFirestoreLiveCaptureRuleSnippet, cleanupExpiredLiveCaptures } from "./ipad-helper.js?v=164";
-import { installGlobalFocusGuard } from "./focus-guard.js?v=164";
+import { unpackSrmRawRows, getSrmRawCount } from "./srm-parser.js?v=166";
+import { isIpadHelperMode, initIpadHelperMode, buildFirestoreLiveCaptureRuleSnippet, cleanupExpiredLiveCaptures } from "./ipad-helper.js?v=166";
+import { installGlobalFocusGuard } from "./focus-guard.js?v=166";
 // js/app.js — Main application controller (v19: Equipment & Tester tracking, Start-Speed Wizard, Deep Single-Test Physiology & Cross-Athlete Lab Analytics)
-import { loadState, saveState, initPrimaryStorage, flushPrimaryStorageNow, getStorageStats, onCrossTabStorageUpdate, ensureLabSettings, getSeedState, resetStorageToSeed, clearStorageCompletely, createTestOption, PROTOCOLS_BY_MODALITY, parseAthleteTags, normalizeSexValue, isExampleAthlete, isArchivedAthlete, areTestsSameProtocolKind, STATIC_DEFAULT_LOGO_CANDIDATES } from "./storage.js?v=164";
-import { renderTestsHubPage } from "./views/tests-hub-view.js?v=164";
-import { analyzeTest, calcTheoreticalMaxHr, calculateWizardProtocol, speedToPaceMmSs } from "./physiology.js?v=164";
-import { renderDataPage } from "./views/data-view.js?v=164";
-import { renderAnalysisPage } from "./views/analysis-view.js?v=164";
-import { renderZonesPage } from "./views/zones-view.js?v=164";
-import { renderOverviewReportPage } from "./views/overview-report-view.js?v=164";
-import { renderComparePage } from "./views/compare-view.js?v=164";
-import { renderUsersPage } from "./views/users-view.js?v=164";
-import { renderLabAnalyticsPage } from "./views/lab-analytics-view.js?v=164";
-import { initCloudSync, getCloudState, saveCloudConfig, parseFirebaseConfigInput, onCloudStatusChange, pushFullStateToCloud, queueCloudSync, deleteAthleteFromCloud, unmarkAthleteDeleted, syncDeletedIdsFromState, signInWithGoogle, signOutFromGoogle, stopCloudSync, pingCloudNow } from "./cloud-sync.js?v=164";
+import { loadState, saveState, initPrimaryStorage, flushPrimaryStorageNow, getStorageStats, onCrossTabStorageUpdate, ensureLabSettings, getSeedState, resetStorageToSeed, clearStorageCompletely, createTestOption, PROTOCOLS_BY_MODALITY, parseAthleteTags, normalizeSexValue, isExampleAthlete, isArchivedAthlete, areTestsSameProtocolKind, STATIC_DEFAULT_LOGO_CANDIDATES } from "./storage.js?v=166";
+import { renderTestsHubPage } from "./views/tests-hub-view.js?v=166";
+import { analyzeTest, calcTheoreticalMaxHr, calculateWizardProtocol, speedToPaceMmSs } from "./physiology.js?v=166";
+import { renderDataPage } from "./views/data-view.js?v=166";
+import { renderAnalysisPage } from "./views/analysis-view.js?v=166";
+import { renderZonesPage } from "./views/zones-view.js?v=166";
+import { renderOverviewReportPage } from "./views/overview-report-view.js?v=166";
+import { renderComparePage } from "./views/compare-view.js?v=166";
+import { renderUsersPage } from "./views/users-view.js?v=166";
+import { renderLabAnalyticsPage } from "./views/lab-analytics-view.js?v=166";
+import { initCloudSync, getCloudState, saveCloudConfig, parseFirebaseConfigInput, onCloudStatusChange, pushFullStateToCloud, queueCloudSync, deleteAthleteFromCloud, unmarkAthleteDeleted, syncDeletedIdsFromState, signInWithGoogle, signOutFromGoogle, stopCloudSync, pingCloudNow } from "./cloud-sync.js?v=166";
 
 const TAB_ACTIVE_SEL_KEY = "vo2_tab_active_selection_v1";
 
@@ -45,9 +45,8 @@ let state = ensureLabSettings(loadState());
     } else if (ath?.tests?.length) {
       state.activeTestId = ath.tests[0].id;
     }
-  } else {
-    saveTabActiveSelection(state.activeAthleteId, state.activeTestId);
   }
+  // Note: Do NOT overwrite sessionStorage here — IndexedDB (initPrimaryStorage) has not loaded yet!
 })();
 
 let detectedStaticLogo = null; // { src: dataUrl, rawPath: '/assets/default-logo.svg', path: ... }
@@ -458,6 +457,7 @@ function persist(options = false) {
   if (activeAth && activeT && state.activeTestId !== activeT.id) {
     state.activeTestId = activeT.id;
   }
+  saveTabActiveSelection(state.activeAthleteId, state.activeTestId);
 
   const targetAthIds = Array.isArray(opts.athleteIds)
     ? opts.athleteIds
@@ -3804,13 +3804,14 @@ function bindEvents() {
 
 function esc(s) { return String(s || "").replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;"); }
 
-const APP_BUILD_VERSION = "v164";
+const APP_BUILD_VERSION = "v166";
 const LS_LATEST_SEEN_VERSION_KEY = "vo2_latest_seen_app_version";
 let activeSwRegistration = null;
 
 async function applyCleanAppReload(reg = activeSwRegistration) {
   try {
     commitActiveWorkspaceInput();
+    saveTabActiveSelection(state.activeAthleteId, state.activeTestId);
     saveState(state, { fullSync: true });
     await flushPrimaryStorageNow();
   } catch {}
