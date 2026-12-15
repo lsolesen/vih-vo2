@@ -1,6 +1,6 @@
 // js/views/lab-analytics-view.js — Cross-athlete & cross-test Lab Analytics with Top-Measurements Leaderboards on Core Metrics, Scatterplots, Progress & Equipment check
-import { analyzeTest, speedToPaceMmSs } from "../physiology.js?v=170";
-import { parseAthleteTags, isArchivedAthlete } from "../storage.js?v=170";
+import { analyzeTest, speedToPaceMmSs } from "../physiology.js?v=174";
+import { parseAthleteTags, isArchivedAthlete, buildHierarchicalTagOptions, tagMatchesFilter } from "../storage.js?v=174";
 
 let _labSearchDebounceTimer = null;
 
@@ -152,7 +152,9 @@ export function renderLabAnalyticsPage({ state, filters = {}, onFilterChange, on
   const machineFilter = rawMachineFilter !== "all" && !machinesSet.has(rawMachineFilter) ? "all" : rawMachineFilter;
   const testerFilter = rawTesterFilter !== "all" && !testersSet.has(rawTesterFilter) ? "all" : rawTesterFilter;
   const categoryFilter = rawCategoryFilter !== "all" && !categoriesSet.has(rawCategoryFilter) ? "all" : rawCategoryFilter;
-  const groupFilter = rawGroupFilter !== "all" && !groupsSet.has(rawGroupFilter) ? "all" : rawGroupFilter;
+  const labTagOptions = buildHierarchicalTagOptions(allRecords.map((r) => r.tagsList || []));
+  const validLabGroupValues = new Set(labTagOptions.map((o) => o.value));
+  const groupFilter = rawGroupFilter !== "all" && !validLabGroupValues.has(rawGroupFilter) ? "all" : rawGroupFilter;
 
   if (modFilter === "running") runCountAll = allRecords.length;
   else if (modFilter === "cycling") cycCountAll = allRecords.length;
@@ -164,7 +166,7 @@ export function renderLabAnalyticsPage({ state, filters = {}, onFilterChange, on
     if (machineFilter !== "all" && r.gasAnalyzer !== machineFilter) return false;
     if (testerFilter !== "all" && r.tester !== testerFilter) return false;
     if (categoryFilter !== "all" && r.category !== categoryFilter) return false;
-    if (groupFilter !== "all" && !(r.tagsList || []).includes(groupFilter)) return false;
+    if (!tagMatchesFilter(r.tagsList || [], groupFilter)) return false;
     if (searchQ) {
       const hay = `${r.athleteName} ${r.test.label || ""} ${r.category} ${(r.tagsList || []).join(" ")} ${r.gasAnalyzer} ${r.lactateMeter} ${r.tester} ${r.test.date || ""}`.toLowerCase();
       if (!hay.includes(searchQ)) return false;
@@ -416,9 +418,9 @@ export function renderLabAnalyticsPage({ state, filters = {}, onFilterChange, on
             ${Array.from(categoriesSet).filter(Boolean).map((c) => `<option value="${esc(c)}" ${categoryFilter === c ? "selected" : ""}>${esc(c)}</option>`).join("")}
           </select>
 
-          <select id="labGroupSelect" class="compact-input hub-sel-sm" title="Filtrér på tag / gruppe">
+          <select id="labGroupSelect" class="compact-input hub-sel-sm" title="Filtrér på tag / gruppe (inkl. under-tags)">
             <option value="all">🏷️ Alle tags</option>
-            ${Array.from(groupsSet).filter(Boolean).map((g) => `<option value="${esc(g)}" ${groupFilter === g ? "selected" : ""}>🏷️ ${esc(g)}</option>`).join("")}
+            ${labTagOptions.map((o) => `<option value="${esc(o.value)}" ${groupFilter === o.value ? "selected" : ""}>${esc(o.label)}</option>`).join("")}
           </select>
 
           <select id="labMachineSelect" class="compact-input hub-sel-sm" title="Filtrér på iltmaskine">

@@ -1,4 +1,4 @@
-import { isMaskOffOrSpikeSample } from "./innocor-parser.js?v=170";
+import { isMaskOffOrSpikeSample } from "./innocor-parser.js?v=174";
 function toampNum(v) { if (v === null || v === undefined || v === "") return null; const n = Number(v); return Number.isFinite(n) ? n : null; }
 // js/charts-svg.js — Reusable SVG graphs matching your spreadsheet charts (with optional faded previous-test overlays on Lactate+HR and HR+VO2!)
 
@@ -260,7 +260,9 @@ function resolveStepAxisPositions(validSteps, unit, padL, pw) {
   const incSpan = Math.max(...incs) - Math.min(...incs);
 
   const isRunning = unit === "km/t";
-  const isInclineDriven = isRunning && intSpan < 0.25 && incSpan >= 0.4;
+  const uniqueInts = new Set(ints.map((v) => v.toFixed(2)));
+  const isCombinedRampWithRepeatedSpeeds = isRunning && incSpan >= 0.4 && uniqueInts.size < n;
+  const isInclineDriven = isRunning && ((intSpan < 0.25 && incSpan >= 0.4) || isCombinedRampWithRepeatedSpeeds);
   const isConstantBoth = intSpan < 0.25 && incSpan < 0.25 && n > 1;
 
   if (isInclineDriven || isConstantBoth) {
@@ -285,6 +287,12 @@ function resolveStepAxisPositions(validSteps, unit, padL, pw) {
       }
       const inc = incs[idx];
       const incStr = `${inc % 1 === 0 ? inc.toFixed(0) : inc.toFixed(1)}%`;
+      if (isCombinedRampWithRepeatedSpeeds && intSpan >= 0.25) {
+        return {
+          x: xAtIdx(idx),
+          label: `${ints[idx].toFixed(1)}/${incStr}`
+        };
+      }
       return {
         x: xAtIdx(idx),
         label: useEvenStageIndex ? `${incStr} (${idx + 1}')` : incStr
@@ -292,10 +300,13 @@ function resolveStepAxisPositions(validSteps, unit, padL, pw) {
     });
 
     const baseSpd = ints[0] > 0 ? ` v. ${ints[0].toFixed(1)} km/t` : "";
+    const combAxisTitle = (isCombinedRampWithRepeatedSpeeds && intSpan >= 0.25)
+      ? "Rampe-trin (km/t & hældning %)"
+      : `Hældning (%${baseSpd})`;
     return {
       xAtIdx,
       tickLabels,
-      axisTitle: isInclineDriven ? `Hældning (%${baseSpd})` : "Trin / Tid",
+      axisTitle: isInclineDriven ? combAxisTitle : "Trin / Tid",
       isInclineDriven: true
     };
   }

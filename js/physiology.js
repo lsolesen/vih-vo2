@@ -1720,8 +1720,8 @@ export function analyzeFatigueAndRecovery(test, analysis, baselineTest = null, a
     }
 
     if (matched.length >= 2) {
-      // A) Acute early submaximal HR elevation (ONLY meaningful on short retest intervals <= 21 days)
-      if (isShortInterval) {
+      // A) Acute early submaximal HR elevation (ONLY meaningful on submax/step tests with short retest intervals <= 21 days)
+      if (isShortInterval && !analysis.isPureMaxTest && !baseAn.isPureMaxTest) {
         const lowSteps = matched.slice(0, Math.min(3, Math.ceil(matched.length / 2)));
         const highSteps = matched.slice(-2);
         const lowHrDiffs = lowSteps
@@ -1746,8 +1746,8 @@ export function analyzeFatigueAndRecovery(test, analysis, baselineTest = null, a
         }
       }
 
-      // B) Acute first-step Running Economy impairment (ONLY meaningful <= 21 days)
-      if (isShortInterval && !isCycling) {
+      // B) Acute first-step Running Economy impairment (ONLY meaningful on submax/step tests <= 21 days)
+      if (isShortInterval && !isCycling && !analysis.isPureMaxTest && !baseAn.isPureMaxTest) {
         const firstMatch = matched[0];
         const curEcon1 = firstMatch.cur.metrics.economyValue;
         const prevEcon1 = firstMatch.prev.metrics.economyValue;
@@ -1765,8 +1765,8 @@ export function analyzeFatigueAndRecovery(test, analysis, baselineTest = null, a
         }
       }
 
-      // C) Upward RQ shift across submaximal steps (strict thresholds: >= +0.05 short-term warning, >= +0.06 long-term neutral info)
-      const subRqDiffs = matched
+      // C) Upward RQ shift across submaximal steps (only meaningful on submax/step tests, not pure VO2max ramps)
+      const subRqDiffs = (analysis.isPureMaxTest || baseAn.isPureMaxTest) ? [] : matched
         .slice(0, Math.max(2, matched.length - 1))
         .filter((m) => typeof m.cur.metrics.rq === "number" && typeof m.prev.metrics.rq === "number")
         .map((m) => m.cur.metrics.rq - m.prev.metrics.rq);
@@ -1833,9 +1833,10 @@ export function analyzeFatigueAndRecovery(test, analysis, baselineTest = null, a
     }
   }
 
-  // 2. Standalone single-test warning: Very high starting RQ (>= 0.92) + high starting %HRmax (>= 82%)
+  // 2. Standalone single-test warning on step/submax tests: Very high starting RQ (>= 0.92) + high starting %HRmax (>= 82%)
+  // (Skipped on pure max ramp tests where athletes intentionally start directly after warm-up at 80–85% HRmax to reach VO2max in 6–10 min!)
   const s0 = steps[0];
-  if (s0 && typeof s0.metrics.rq === "number" && Number(s0.hr) > 0 && analysis.maxHr) {
+  if (!analysis.isPureMaxTest && s0 && typeof s0.metrics.rq === "number" && Number(s0.hr) > 0 && analysis.maxHr) {
     const hrPct0 = (Number(s0.hr) / analysis.maxHr) * 100;
     const hasWarnAlready = findings.some((f) => f.severity === "warning" || f.severity === "error");
     if (s0.metrics.rq >= 0.92 && hrPct0 >= 82 && !hasWarnAlready) {

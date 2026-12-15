@@ -1,5 +1,5 @@
 // js/views/tests-hub-view.js — Sticky Unified Filter Deck (matching Tværanalyse) + Fast Recent Tests Overview + Inline Assign Tester
-import { parseAthleteTags, isArchivedAthlete, findProtocolMeta } from "../storage.js?v=170";
+import { parseAthleteTags, isArchivedAthlete, findProtocolMeta, buildHierarchicalTagOptions, tagMatchesFilter } from "../storage.js?v=174";
 
 let openAssignTesterKey = null;
 let _thubSearchDebounceTimer = null; // `${athleteId}__${testId}`
@@ -106,9 +106,11 @@ export function renderTestsHubPage({
     return (b.updatedAt || 0) - (a.updatedAt || 0);
   });
 
+  const thTagOptions = buildHierarchicalTagOptions(allEntries.map((e) => e.tags));
+  const validThGroupValues = new Set(thTagOptions.map((o) => o.value));
   const modFilter = (rawModFilter === "running" || rawModFilter === "cycling") ? rawModFilter : "all";
   const categoryFilter = (rawCategoryFilter !== "all" && !categoriesSet.has(rawCategoryFilter)) ? "all" : rawCategoryFilter;
-  const groupFilter = (rawGroupFilter !== "all" && !groupsSet.has(rawGroupFilter)) ? "all" : rawGroupFilter;
+  const groupFilter = (rawGroupFilter !== "all" && !validThGroupValues.has(rawGroupFilter)) ? "all" : rawGroupFilter;
   const gasFilter = (rawGasFilter !== "all" && rawGasFilter !== "__none__" && !gasMachinesSet.has(rawGasFilter)) ? "all" : rawGasFilter;
   const meterFilter = (rawMeterFilter !== "all" && rawMeterFilter !== "__none__" && !lactateMetersSet.has(rawMeterFilter)) ? "all" : rawMeterFilter;
 
@@ -117,7 +119,7 @@ export function renderTestsHubPage({
     if (modFilter !== "all" && e.modality !== modFilter) return false;
     if (sexFilter !== "all" && e.sex !== sexFilter) return false;
     if (categoryFilter !== "all" && e.category !== categoryFilter) return false;
-    if (groupFilter !== "all" && !e.tags.includes(groupFilter)) return false;
+    if (!tagMatchesFilter(e.tags, groupFilter)) return false;
     if (gasFilter !== "all") {
       if (gasFilter === "__none__") { if (e.gasAnalyzer) return false; }
       else if (e.gasAnalyzer !== gasFilter) return false;
@@ -270,9 +272,9 @@ export function renderTestsHubPage({
             ${Array.from(categoriesSet).map((c) => `<option value="${esc(c)}" ${categoryFilter === c ? "selected" : ""}>${esc(c)}</option>`).join("")}
           </select>
 
-          <select id="thubGroupSelect" class="compact-input hub-sel-sm" title="Filtrér på tag / gruppe">
+          <select id="thubGroupSelect" class="compact-input hub-sel-sm" title="Filtrér på tag / gruppe (inkl. under-tags)">
             <option value="all">🏷️ Alle tags</option>
-            ${Array.from(groupsSet).map((g) => `<option value="${esc(g)}" ${groupFilter === g ? "selected" : ""}>🏷️ ${esc(g)}</option>`).join("")}
+            ${thTagOptions.map((o) => `<option value="${esc(o.value)}" ${groupFilter === o.value ? "selected" : ""}>${esc(o.label)}</option>`).join("")}
           </select>
 
           <select id="thubGasSelect" class="compact-input hub-sel-sm" title="Filtrér på iltmaskine">

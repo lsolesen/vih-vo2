@@ -14,11 +14,11 @@
   <link rel="apple-touch-icon" href="assets/pwa-icon.svg" />
   <link rel="preconnect" href="https://www.gstatic.com" crossorigin />
   <link rel="preconnect" href="https://firestore.googleapis.com" crossorigin />
-  <link rel="stylesheet" href="css/base.css?v=170" />
-  <link rel="stylesheet" href="css/layout.css?v=170" />
-  <link rel="stylesheet" href="css/components.css?v=170" />
-  <link rel="stylesheet" href="css/charts.css?v=170" />
-  <link rel="stylesheet" href="css/feedback-print.css?v=170" media="all" />
+  <link rel="stylesheet" href="css/base.css?v=174" />
+  <link rel="stylesheet" href="css/layout.css?v=174" />
+  <link rel="stylesheet" href="css/components.css?v=174" />
+  <link rel="stylesheet" href="css/charts.css?v=174" />
+  <link rel="stylesheet" href="css/feedback-print.css?v=174" media="all" />
   <!-- SheetJS & html2canvas are loaded lazily on-demand (and cached by sw.js) so offline boot produces zero CDN errors -->
   <script>
     if (window.location.hash && window.location.hash.indexOf("ipad=") !== -1) {
@@ -227,6 +227,32 @@
       <div class="modal-footer" style="display:flex;justify-content:flex-end;gap:8px;padding:12px 18px;border-top:1px solid #e2e8f0;">
         <button type="button" id="cancelMoveTestBtn" class="btn btn-ghost btn-sm">Annuller</button>
         <button type="button" id="confirmMoveTestBtn" class="btn btn-primary btn-sm">Flyt test</button>
+      </div>
+    </div>
+  </div>
+
+
+  <!-- Modal: Tag Manager (Nest, Group & Rename tags across all athletes) -->
+  <div id="tagManagerModal" class="modal-backdrop hidden no-print" role="dialog" aria-modal="true" aria-labelledby="tagManagerModalTitle">
+    <div class="modal-card" style="max-width:680px;width:94vw;">
+      <div class="modal-header">
+        <h2 id="tagManagerModalTitle">🏷️ Saml &amp; nest tags</h2>
+        <button type="button" id="closeTagManagerModalBtn" class="btn btn-ghost btn-sm" aria-label="Luk">✕</button>
+      </div>
+      <div class="modal-body">
+        <p class="help-text" style="margin-top:0;margin-bottom:10px;">
+          Markér ét eller flere eksisterende tags nedenfor og læg dem ind under en fælles overgruppe (f.eks. <code>VIES Atletik</code> eller <code>Test &amp; Træning</code>) — eller omdøb et tag direkte. Standardadskiller er <code>/</code> (<code>:</code>, <code>::</code> og <code>&gt;</code> understøttes også).
+        </p>
+
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;padding:10px 12px;background:#f8fafc;border:1px solid #cbd5e1;border-radius:8px;margin-bottom:12px;">
+          <input id="tagMgrParentInput" type="text" class="text-input" style="flex:1;min-width:200px;" placeholder="Overgruppe, f.eks. Test &amp; Træning eller VIES Atletik" />
+          <button type="button" id="tagMgrNestSelectedBtn" class="btn btn-primary btn-sm">📁 Nest valgte under overgruppe</button>
+        </div>
+
+        <div id="tagManagerListBox" style="max-height:52vh;overflow-y:auto;display:flex;flex-direction:column;gap:6px;"></div>
+      </div>
+      <div class="modal-footer" style="display:flex;justify-content:flex-end;gap:8px;padding:12px 18px;border-top:1px solid #e2e8f0;">
+        <button type="button" id="doneTagManagerModalBtn" class="btn btn-secondary btn-sm">Luk</button>
       </div>
     </div>
   </div>
@@ -483,7 +509,7 @@
         <div>
           <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
             <h2 id="cloudSettingsTitle" style="margin:0;">⚙️ Generelle indstillinger</h2>
-            <span id="appBuildVersionBadge" class="badge badge-neutral mono" title="Aktuel indlæst app-version på denne skærm">v170</span>
+            <span id="appBuildVersionBadge" class="badge badge-neutral mono" title="Aktuel indlæst app-version på denne skærm">v174</span>
           </div>
           <div id="cloudModalStatusBanner" class="help-text mt-4">Branding, rapport-logo &amp; Firebase Cloud</div>
         </div>
@@ -756,6 +782,6 @@
     </div>
   </div>
 
-  <script type="module" src="js/app.js?v=170"></script>
+  <script type="module" src="js/app.js?v=174"></script>
 </body>
 </html>

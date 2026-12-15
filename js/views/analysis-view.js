@@ -1,12 +1,12 @@
-import { areTestsSameProtocolKind } from "../storage.js?v=170";
-import { installGlobalFocusGuard, restorePendingFocus } from "../focus-guard.js?v=170";
+import { areTestsSameProtocolKind } from "../storage.js?v=174";
+import { installGlobalFocusGuard, restorePendingFocus } from "../focus-guard.js?v=174";
 // js/views/analysis-view.js — Tab 2: Visual curves, quick calculation table (NO 2/4 mM), manual LT1/LT2, supporting threshold graphs & protocol-aware diagnostics
-import { analyzeTest, analyzeFatigueAndRecovery, toFiniteNum } from "../physiology.js?v=170";
-import { svgLactateAndHrChart, svgHrAndVo2Chart, svgWassermanChart, svgFatChoAreaChart, svgVentilationRfChart, svgMaxTestMultiDevelopmentChart, svgHighResMaxGasChart, svgCyclingPowerProfileChart, buildCogganBenchmarkCardHtml, buildTaylorTrafficLightsHtml } from "../charts-svg.js?v=170";
+import { analyzeTest, analyzeFatigueAndRecovery, toFiniteNum } from "../physiology.js?v=174";
+import { svgLactateAndHrChart, svgHrAndVo2Chart, svgWassermanChart, svgFatChoAreaChart, svgVentilationRfChart, svgMaxTestMultiDevelopmentChart, svgHighResMaxGasChart, svgCyclingPowerProfileChart, buildCogganBenchmarkCardHtml, buildTaylorTrafficLightsHtml } from "../charts-svg.js?v=174";
 
 let activeCombinedAnalysisSubTab = "submax";
 let visualThresholdClickTarget = null; // null | "lt1" | "lt2"
-import { buildAnomalyAlertsHtml, bindAnomalyAlertEvents } from "../anomaly-banner.js?v=170";
+import { buildAnomalyAlertsHtml, bindAnomalyAlertEvents } from "../anomaly-banner.js?v=174";
 
 export function renderAnalysisPage({ athlete, test, onSave }) {
   installGlobalFocusGuard();
@@ -622,7 +622,7 @@ function buildTopAnalysisWarningsHtml(insights, analysis, fatigueReport) {
     <div class="analysis-top-warnings-box ${hasErr ? "has-error" : ""} mb-12 no-print" role="alert">
       <div class="analysis-top-warnings-head">
         <strong>⚠️ Øvrige kvalitets- &amp; analyseadvarsler (${items.length})</strong>
-        <span class="help-text">Samlet overblik i toppen — tjek inden tolkning af tærskler og zoner</span>
+        <span class="help-text">Samlet overblik i toppen — ${analysis?.isPureMaxTest ? "tjek inden tolkning af VO2max og zoner" : "tjek inden tolkning af tærskler og zoner"}</span>
       </div>
       <div class="analysis-top-warnings-list">
         ${items.map((it) => `
@@ -703,25 +703,78 @@ function buildGraphAndProtocolInsights(test, analysis, unit) {
     }
   }
 
-  // 2. Linearity of VO2 & HR (only check against speed/watt when speed/watt actually varies across steps!)
-  const hasVaryingSpeedOrWatt = !analysis.isPureMaxTest || (analysis.maxRampAnalysis?.driver !== "incline");
-  if (hasVaryingSpeedOrWatt && analysis.vo2Reg) {
-    checks.push({
-      severity: analysis.vo2Reg.r2 >= 0.93 ? "ok" : "warning",
-      badge: `R² = ${analysis.vo2Reg.r2.toFixed(3)}`,
-      title: "VO2 vs. intensitet linearitet",
-      detail: analysis.vo2Reg.r2 >= 0.93
-        ? `Flot lineær sammenhæng (hældning ${analysis.vo2Reg.slope.toFixed(2)} L/min pr. ${unit}). Afvigelse i toppen kan skyldes VO2-plateau.`
-        : `Lavere R² (${analysis.vo2Reg.r2.toFixed(3)}). Tjek om trinnene var lange nok til steady-state eller om masken lækkede.`
-    });
-  }
-  if (hasVaryingSpeedOrWatt && analysis.hrReg) {
-    checks.push({
-      severity: analysis.hrReg.r2 >= 0.92 ? "ok" : "warning",
-      badge: `R² = ${analysis.hrReg.r2.toFixed(3)}`,
-      title: "Puls vs. intensitet linearitet",
-      detail: `Lineær stigning på ${analysis.hrReg.slope.toFixed(1)} bpm pr. ${unit}.`
-    });
+  // 2. Step-test linearity vs. Pure Max-Ramp gradual build-up checks
+  if (!analysis.isPureMaxTest) {
+    if (analysis.vo2Reg) {
+      checks.push({
+        severity: analysis.vo2Reg.r2 >= 0.93 ? "ok" : "warning",
+        badge: `R² = ${analysis.vo2Reg.r2.toFixed(3)}`,
+        title: "VO2 vs. intensitet linearitet",
+        detail: analysis.vo2Reg.r2 >= 0.93
+          ? `Flot lineær sammenhæng (hældning ${analysis.vo2Reg.slope.toFixed(2)} L/min pr. ${unit}). Afvigelse i toppen kan skyldes VO2-plateau.`
+          : `Lavere R² (${analysis.vo2Reg.r2.toFixed(3)}). Tjek om trinnene var lange nok til steady-state eller om masken lækkede.`
+      });
+    }
+    if (analysis.hrReg) {
+      checks.push({
+        severity: analysis.hrReg.r2 >= 0.92 ? "ok" : "warning",
+        badge: `R² = ${analysis.hrReg.r2.toFixed(3)}`,
+        title: "Puls vs. intensitet linearitet",
+        detail: `Lineær stigning på ${analysis.hrReg.slope.toFixed(1)} bpm pr. ${unit}.`
+      });
+    }
+  } else if (test.modality === "running") {
+    // Dedicated Running Max-Ramp check: verify gradual aerobic build-up duration & mid-ramp continuity (no steady-state required!)
+    const rawS = Array.isArray(test.innocor?.series) ? test.innocor.series : [];
+    const stages = analysis.maxRampAnalysis?.stages || [];
+    let activeDurSec = null;
+    if (rawS.length >= 4) {
+      const peakVo2 = rawS.reduce((m, r) => Math.max(m, Number(r.vo2Lmin) || 0), 0);
+      const activePts = rawS.filter((r) => (Number(r.vo2Lmin) || 0) >= Math.max(1.0, peakVo2 * 0.30));
+      if (activePts.length >= 2) {
+        const s0 = Number(activePts[0].sec);
+        const s1 = Number(activePts[activePts.length - 1].sec);
+        if (Number.isFinite(s0) && Number.isFinite(s1) && s1 >= s0) {
+          activeDurSec = (s1 - s0) + 10;
+        }
+      }
+    }
+    if (activeDurSec === null && stages.length >= 2) {
+      activeDurSec = stages.length * 60;
+    }
+
+    if (activeDurSec !== null && activeDurSec > 0 && activeDurSec < 240) {
+      const minsTxt = (activeDurSec / 60).toFixed(1).replace(".", ",");
+      checks.push({
+        severity: "warning",
+        badge: `${minsTxt} min rampe`,
+        title: "Meget kort rampetid (< 4 min)",
+        detail: `Aktiv arbejdstid er ca. ${minsTxt} min (ideelt 6–12 min på en max-rampe). En for stejl/hurtig start kan give lokal muskulær udmattelse, før kredsløbet når sand VO2max — kontrollér Taylors kriterier nedenfor.`
+      });
+    } else if (activeDurSec !== null && activeDurSec > 900) {
+      const minsTxt = (activeDurSec / 60).toFixed(1).replace(".", ",");
+      checks.push({
+        severity: "warning",
+        badge: `${minsTxt} min rampe`,
+        title: "Lang rampetid (> 15 min)",
+        detail: `Aktiv arbejdstid er ca. ${minsTxt} min (ideelt 6–12 min for en dedikeret VO2max-rampe). Overvej en lidt højere starthastighed næste gang.`
+      });
+    }
+
+    // Check for unexpected mid-ramp VO2 drop (> 350 mL/min BEFORE the final stage, which can indicate mask leak or brief stop)
+    const vo2Stages = stages.filter((st) => typeof st.vo2Lmin === "number" && st.vo2Lmin > 0);
+    for (let i = 1; i < vo2Stages.length - 1; i++) {
+      const dropMl = Math.round((vo2Stages[i].vo2Lmin - vo2Stages[i - 1].vo2Lmin) * 1000);
+      if (dropMl <= -350) {
+        checks.push({
+          severity: "warning",
+          badge: `${dropMl} mL dyk`,
+          title: "Uventet VO2-dyk midt i rampen",
+          detail: `VO2 faldt med ${dropMl} mL/min fra ${vo2Stages[i - 1].name} til ${vo2Stages[i].name} midt under opbygningen — tjek råkurven for kortvarig maskelækage, host eller skift i åndedrætsmønster.`
+        });
+        break;
+      }
+    }
   }
 
   const diag = analysis.dataDiagnostics;

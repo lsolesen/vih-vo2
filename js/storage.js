@@ -28,6 +28,110 @@ export function normalizeSexValue(rawSex) {
   return "";
 }
 
+// Splits a single tag into hierarchy segments supporting standard `/` as well as `:`, `::` and `>`
+export function splitTagHierarchy(rawTag) {
+  const s = String(rawTag || "").trim();
+  if (!s) return [];
+  return s
+    .split(/(?:\/|::|:|>)+/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+}
+
+export function normalizeTagPath(rawTag) {
+  const parts = splitTagHierarchy(rawTag);
+  return parts.length ? parts.join("/") : String(rawTag || "").trim();
+}
+
+export function formatTagDisplayLabel(rawTag, { indentChildren = false } = {}) {
+  const parts = splitTagHierarchy(rawTag);
+  if (!parts.length) return String(rawTag || "").trim();
+  if (parts.length === 1) return parts[0];
+  const joined = parts.join(" › ");
+  return indentChildren ? `${"\u00A0\u00A0".repeat(parts.length - 1)}– ${parts.slice(1).join(" › ")} (${parts[0]})` : joined;
+}
+
+export function tagMatchesFilter(tagsList, filterVal) {
+  if (!filterVal || filterVal === "all") return true;
+  const targetNorm = normalizeTagPath(filterVal).toLowerCase();
+  if (!targetNorm) return true;
+  const prefix = `${targetNorm}/`;
+  return (tagsList || []).some((tg) => {
+    const n = normalizeTagPath(tg).toLowerCase();
+    return n === targetNorm || n.startsWith(prefix);
+  });
+}
+
+// Builds a fast, deduplicated hierarchical option list for <select> dropdowns (counts unique owners/items per path & parent prefix)
+export function buildHierarchicalTagOptions(tagListsIterable) {
+  const exactCounts = new Map();
+  const branchCounts = new Map();
+  const displayByNorm = new Map();
+
+  for (const tagArr of tagListsIterable || []) {
+    const seenInItem = new Set();
+    for (const rawTg of tagArr || []) {
+      const parts = splitTagHierarchy(rawTg);
+      if (!parts.length) continue;
+      const norm = parts.join("/").toLowerCase();
+      const canonical = parts.join("/");
+      if (!displayByNorm.has(norm)) displayByNorm.set(norm, canonical);
+
+      if (!seenInItem.has(norm)) {
+        seenInItem.add(norm);
+        exactCounts.set(norm, (exactCounts.get(norm) || 0) + 1);
+      }
+
+      for (let len = 1; len <= parts.length; len++) {
+        const subParts = parts.slice(0, len);
+        const subNorm = subParts.join("/").toLowerCase();
+        const subCanon = subParts.join("/");
+        if (!displayByNorm.has(subNorm)) displayByNorm.set(subNorm, subCanon);
+      }
+    }
+    const seenBranchesInItem = new Set();
+    for (const rawTg of tagArr || []) {
+      const parts = splitTagHierarchy(rawTg);
+      for (let len = 1; len <= parts.length; len++) {
+        const subNorm = parts.slice(0, len).join("/").toLowerCase();
+        if (!seenBranchesInItem.has(subNorm)) {
+          seenBranchesInItem.add(subNorm);
+          branchCounts.set(subNorm, (branchCounts.get(subNorm) || 0) + 1);
+        }
+      }
+    }
+  }
+
+  const allNorms = Array.from(displayByNorm.keys()).sort((a, b) => {
+    const pa = a.split("/");
+    const pb = b.split("/");
+    const minL = Math.min(pa.length, pb.length);
+    for (let i = 0; i < minL; i++) {
+      if (pa[i] !== pb[i]) return pa[i].localeCompare(pb[i], "da");
+    }
+    return pa.length - pb.length;
+  });
+
+  return allNorms.map((norm) => {
+    const value = displayByNorm.get(norm);
+    const parts = splitTagHierarchy(value);
+    const depth = Math.max(0, parts.length - 1);
+    const totalBranch = branchCounts.get(norm) || 0;
+    const exactCount = exactCounts.get(norm) || 0;
+    const hasChildren = totalBranch > exactCount;
+    const label = depth === 0
+      ? parts[0]
+      : `${"\u00A0\u00A0".repeat(depth)}– ${parts.slice(depth).join(" › ")}`;
+    return {
+      value,
+      label,
+      fullLabel: parts.join(" › "),
+      depth,
+      count: totalBranch
+    };
+  });
+}
+
 export function parseAthleteTags(profileOrRaw) {
   let raw = "";
   if (typeof profileOrRaw === "string") {
@@ -41,7 +145,7 @@ export function parseAthleteTags(profileOrRaw) {
   }
   return String(raw || "")
     .split(/[,;]+/)
-    .map((t) => t.trim())
+    .map((t) => normalizeTagPath(t.trim()))
     .filter((t) => Boolean(t) && !t.includes("@")); // Never treat an e-mail address as a tag pill!
 }
 

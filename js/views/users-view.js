@@ -1,5 +1,5 @@
-import { installGlobalFocusGuard, restorePendingFocus } from "../focus-guard.js?v=170";
-import { parseAthleteTags, isArchivedAthlete } from "../storage.js?v=170";
+import { installGlobalFocusGuard, restorePendingFocus } from "../focus-guard.js?v=174";
+import { parseAthleteTags, isArchivedAthlete, buildHierarchicalTagOptions, tagMatchesFilter } from "../storage.js?v=174";
 
 // js/views/users-view.js — Sticky Unified Filter Deck (matching Tværanalyse & Tests) + Streamlined Users & Archive page
 let openTestsMenuUid = null;
@@ -30,6 +30,7 @@ export function renderUsersPage({
   onOpenEditModal,
   onDeleteUser,
   onBulkDeleteUsers,
+  onOpenTagManager,
   onCloseUsersPage
 }) {
   installGlobalFocusGuard();
@@ -43,16 +44,9 @@ export function renderUsersPage({
 
   const categories = state.labSettings?.knownCategories || ["Højskoleelev", "Efterskoleelev", "Ekstern", "Gymnasie"];
 
-  // Strictly ONLY tags actively used on at least one user
-  const activeTagsOnly = Array.from(
-    new Set(
-      allNonExampleFiltered
-        .flatMap((a) => parseAthleteTags(a.profile))
-        .map((g) => String(g || "").trim())
-        .filter((g) => Boolean(g) && !g.includes("@"))
-    )
-  );
-
+  // Strictly ONLY tags actively used on at least one user, built into a fast nested hierarchy (`/` standard + `:`, `::`, `>`)
+  const tagOptions = buildHierarchicalTagOptions(allNonExampleFiltered.map((a) => parseAthleteTags(a.profile)));
+  const activeTagsOnly = tagOptions.map((o) => o.value);
   const effectiveGroupFilter = (groupFilter !== "all" && !activeTagsOnly.includes(groupFilter)) ? "all" : groupFilter;
 
   const q = (searchQuery || "").trim().toLowerCase();
@@ -67,7 +61,7 @@ export function renderUsersPage({
         return false;
       }
     }
-    if (effectiveGroupFilter !== "all" && !parseAthleteTags(p).includes(effectiveGroupFilter)) return false;
+    if (!tagMatchesFilter(parseAthleteTags(p), effectiveGroupFilter)) return false;
     if (q) {
       const hay = `${p.name || ""} ${p.email || ""} ${p.category || ""} ${p.groupTag || ""}`.toLowerCase();
       if (!hay.includes(q)) return false;
@@ -250,10 +244,11 @@ export function renderUsersPage({
             ${hasUnassignedCat ? `<option value="__none__" ${categoryFilter === "__none__" ? "selected" : ""}>Uden kategori</option>` : ""}
           </select>
 
-          <select id="usersGroupFilterSel" class="compact-input hub-sel-sm" title="Filtrér på aktivt tag">
-            <option value="all" ${effectiveGroupFilter === "all" ? "selected" : ""}>🏷️ Alle tags${activeTagsOnly.length ? ` (${activeTagsOnly.length})` : ""}</option>
-            ${activeTagsOnly.map((g) => `<option value="${esc(g)}" ${effectiveGroupFilter === g ? "selected" : ""}>🏷️ ${esc(g)}</option>`).join("")}
+          <select id="usersGroupFilterSel" class="compact-input hub-sel-sm" title="Filtrér på aktivt tag (inkl. under-tags)">
+            <option value="all" ${effectiveGroupFilter === "all" ? "selected" : ""}>🏷️ Alle tags</option>
+            ${tagOptions.map((o) => `<option value="${esc(o.value)}" ${effectiveGroupFilter === o.value ? "selected" : ""}>${esc(o.label)}</option>`).join("")}
           </select>
+          <button type="button" id="usersManageTagsBtn" class="btn btn-secondary btn-xs" title="Saml, omdøb og nest eksisterende tags under overgrupper">🏷️ Saml tags</button>
 
           <div class="hub-filter-right">
             <label class="hub-arch-chk" title="Vis eller skjul eksempel-udøvere">
@@ -357,6 +352,10 @@ export function renderUsersPage({
 
   document.getElementById("usersGroupFilterSel")?.addEventListener("change", (e) => {
     onFilterBarChange({ sex: sexFilter, category: categoryFilter, group: e.target.value });
+  });
+
+  document.getElementById("usersManageTagsBtn")?.addEventListener("click", () => {
+    if (onOpenTagManager) onOpenTagManager();
   });
 
   document.getElementById("usersResetFiltersBtn")?.addEventListener("click", () => {
