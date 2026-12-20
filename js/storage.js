@@ -28,13 +28,20 @@ export function normalizeSexValue(rawSex) {
   return "";
 }
 
-// Splits a single tag into hierarchy segments supporting standard `/` as well as `:`, `::` and `>`
+const SEASON_SLASH_PLACEHOLDER = "\uE000";
+
+// Splits a single tag into hierarchy segments supporting standard `/` as well as `:`, `::` and `>`,
+// while preserving season years like `15/16`, `19/20`, `24/25`, `2024/25` and `2025/2026` inside team names!
 export function splitTagHierarchy(rawTag) {
   const s = String(rawTag || "").trim();
   if (!s) return [];
-  return s
+  const protectedSeasons = s.replace(
+    /((?:19|20)?\d{2})\/((?:19|20)?\d{2})(?![0-9])/g,
+    `$1${SEASON_SLASH_PLACEHOLDER}$2`
+  );
+  return protectedSeasons
     .split(/(?:\/|::|:|>)+/)
-    .map((p) => p.trim())
+    .map((p) => p.replaceAll(SEASON_SLASH_PLACEHOLDER, "/").trim())
     .filter(Boolean);
 }
 

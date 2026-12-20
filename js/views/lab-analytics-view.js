@@ -1,6 +1,6 @@
 // js/views/lab-analytics-view.js — Cross-athlete & cross-test Lab Analytics with Top-Measurements Leaderboards on Core Metrics, Scatterplots, Progress & Equipment check
-import { analyzeTest, speedToPaceMmSs } from "../physiology.js?v=174";
-import { parseAthleteTags, isArchivedAthlete, buildHierarchicalTagOptions, tagMatchesFilter } from "../storage.js?v=174";
+import { analyzeTest, speedToPaceMmSs } from "../physiology.js?v=175";
+import { parseAthleteTags, isArchivedAthlete, buildHierarchicalTagOptions, tagMatchesFilter, formatTagDisplayLabel } from "../storage.js?v=175";
 
 let _labSearchDebounceTimer = null;
 
@@ -592,9 +592,15 @@ export function renderLabAnalyticsPage({ state, filters = {}, onFilterChange, on
           </div>
         ` : ""}
 
-        <!-- Complete Ranked Test List with 1-click Sort Buttons across all core metrics -->
-        <div class="flex-between mb-8">
-          <h3 style="font-size:14px;margin:0;">Alle filtrerede tests (${sortedRecords.length})</h3>
+        <!-- Complete Ranked Test List with 1-click Sort Buttons + Batch CSV / Print Actions -->
+        <div class="flex-between mb-8" style="gap:8px;flex-wrap:wrap;">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <h3 style="font-size:14px;margin:0;">Alle filtrerede tests (${sortedRecords.length})</h3>
+            ${sortedRecords.length > 0 ? `
+              <button type="button" id="labExportCohortCsvBtn" class="btn btn-secondary btn-xs no-print" title="Download de ${sortedRecords.length} filtrerede tests som semikolon-separeret CSV klar til dansk Excel">⬇️ Eksportér CSV (Excel)</button>
+              <button type="button" id="labBatchPrintReportsBtn" class="btn btn-secondary btn-xs no-print" title="Udskriv eller gem samlet PDF med feedbackark for alle ${sortedRecords.length} tests i det aktuelle filter">🖨️ Udskriv feedbackark (${sortedRecords.length})</button>
+            ` : ""}
+          </div>
           <div class="sort-pill-bar">
             <span class="help-text">Sortér efter:</span>
             ${[
@@ -629,7 +635,7 @@ export function renderLabAnalyticsPage({ state, filters = {}, onFilterChange, on
               ${sortedRecords.slice(0, tableLimit).map((r, idx) => `
                 <tr>
                   <td class="mono help-text">${idx + 1}</td>
-                  <td><strong>${esc(r.athleteName)}</strong>${r.category ? ` <span class="badge badge-neutral">${esc(r.category)}</span>` : ""}${(r.tagsList || []).map((tg) => ` <span class="badge badge-tag-pill">🏷️ ${esc(tg)}</span>`).join("")}</td>
+                  <td><strong>${esc(r.athleteName)}</strong>${r.category ? ` <span class="badge badge-neutral">${esc(r.category)}</span>` : ""}${(r.tagsList || []).map((tg) => ` <span class="badge badge-tag-pill" title="${esc(tg)}">🏷️ ${esc(formatTagDisplayLabel(tg))}</span>`).join("")}</td>
                   <td>${esc(r.test.date || "–")} · <span class="help-text">${esc(r.test.label)}</span></td>
                   <td class="mono"><strong>${r.effKondital ? r.effKondital.toFixed(1) : "–"}</strong>${r.isProjected ? ' <span class="help-text" title="Estimeret fra submax">(est)</span>' : ""}</td>
                   <td class="mono"><strong>${r.effVo2Max ? r.effVo2Max.toFixed(2) + " L" : "–"}</strong></td>
@@ -710,6 +716,60 @@ export function renderLabAnalyticsPage({ state, filters = {}, onFilterChange, on
       _labSearchDebounceTimer = null;
       emitFilter({ search: val }, pos);
     }, 150);
+  });
+
+  document.getElementById("labExportCohortCsvBtn")?.addEventListener("click", () => {
+    if (!sortedRecords.length) return;
+    const fmtDk = (val, dec = 1) => (typeof val === "number" && Number.isFinite(val) ? val.toFixed(dec).replace(".", ",") : "");
+    const csvEsc = (v) => {
+      const s = String(v ?? "").replace(/\r?\n/g, " ").trim();
+      return /[;"\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+    };
+    const headers = isCycling
+      ? ["Nr", "Udøver", "Køn", "Kategori", "Tags", "Dato", "Test", "Vægt (kg)", "Kondital (mL/kg/min)", "Estimeret", "VO2max (L/min)", "Maxpuls (bpm)", "Slut-laktat (mM)", "LT1 (W)", "FTP / LT2 (W)", "FTP (W/kg)", "Peak Sprint (W)", "GE (%)", "Iltmaskine", "Laktatmåler", "Tester"]
+      : ["Nr", "Udøver", "Køn", "Kategori", "Tags", "Dato", "Test", "Vægt (kg)", "Kondital (mL/kg/min)", "Estimeret", "VO2max (L/min)", "Maxpuls (bpm)", "Slut-laktat (mM)", "LT1 (km/t)", "LT2 (km/t)", "LT2 Pace (min/km)", "Løbeøkonomi (mL/kg/km)", "Kalorisk økonomi (kcal/kg/km)", "Iltmaskine", "Laktatmåler", "Tester"];
+    const lines = [headers.map(csvEsc).join(";")];
+    sortedRecords.forEach((r, idx) => {
+      const maxHrVal = r.analysis?.maxHrSource === "Målt maxpuls" ? r.analysis.maxHr : (r.test?.sessionMetrics?.measuredMaxHr || null);
+      const tagStr = (r.tagsList || []).map((t) => formatTagDisplayLabel(t)).join(", ");
+      const row = isCycling
+        ? [
+            idx + 1, r.athleteName, r.sex, r.category, tagStr, r.test.date || "", r.test.label || "",
+            fmtDk(r.weightKg, 1), fmtDk(r.effKondital, 1), r.isProjected ? "Ja" : "Nej", fmtDk(r.effVo2Max, 2),
+            maxHrVal ? Math.round(maxHrVal) : "", fmtDk(r.peakLac, 1),
+            r.lt1Int ? Math.round(r.lt1Int) : "", r.lt2Int ? Math.round(r.lt2Int) : "", fmtDk(r.ftpWkg, 2),
+            r.peakSprintW ? Math.round(r.peakSprintW) : "", fmtDk(r.economy, 1),
+            r.gasAnalyzer, r.lactateMeter, r.tester
+          ]
+        : [
+            idx + 1, r.athleteName, r.sex, r.category, tagStr, r.test.date || "", r.test.label || "",
+            fmtDk(r.weightKg, 1), fmtDk(r.effKondital, 1), r.isProjected ? "Ja" : "Nej", fmtDk(r.effVo2Max, 2),
+            maxHrVal ? Math.round(maxHrVal) : "", fmtDk(r.peakLac, 1),
+            fmtDk(r.lt1Int, 1), fmtDk(r.lt2Int, 1), r.lt2Int ? speedToPaceMmSs(r.lt2Int) : "",
+            r.economy ? Math.round(r.economy) : "", fmtDk(r.caloricEcon, 2),
+            r.gasAnalyzer, r.lactateMeter, r.tester
+          ];
+      lines.push(row.map(csvEsc).join(";"));
+    });
+    const csvContent = "\uFEFF" + lines.join("\r\n");
+    const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const tagSlug = groupFilter !== "all" ? groupFilter.toLowerCase().replace(/[^a-z0-9æøå]+/gi, "-").replace(/^-|-$/g, "") : modFilter;
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `vo2-hold-eksport-${tagSlug || "alle"}-${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1800);
+  });
+
+  document.getElementById("labBatchPrintReportsBtn")?.addEventListener("click", () => {
+    if (!sortedRecords.length || typeof onBatchPrintReports !== "function") return;
+    if (sortedRecords.length > 40 && !confirm(`Du er ved at klargøre ${sortedRecords.length} feedbackark til samlet udskrift / PDF. Fortsæt?`)) {
+      return;
+    }
+    onBatchPrintReports(sortedRecords);
   });
 
   document.getElementById("labTableShowMoreBtn")?.addEventListener("click", () => {

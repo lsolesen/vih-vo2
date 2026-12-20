@@ -5904,3 +5904,14 @@
   background: #d97706;
   box-shadow: 0 0 0 4px rgba(217, 119, 6, 0.22);
 }
+
+/* === v175: Topbar keyboard focus highlight & subtle local backup reminder === */
+.athlete-dd-option.is-kb-focus {
+  background: var(--accent-primary-soft);
+  color: var(--accent-primary);
+  outline: 2px solid var(--accent-primary);
+  outline-offset: -2px;
+}
+.cloud-db-btn.has-backup-reminder {
+  box-shadow: 0 0 0 2px #f59e0b;
+}

@@ -14,11 +14,11 @@
   <link rel="apple-touch-icon" href="assets/pwa-icon.svg" />
   <link rel="preconnect" href="https://www.gstatic.com" crossorigin />
   <link rel="preconnect" href="https://firestore.googleapis.com" crossorigin />
-  <link rel="stylesheet" href="css/base.css?v=174" />
-  <link rel="stylesheet" href="css/layout.css?v=174" />
-  <link rel="stylesheet" href="css/components.css?v=174" />
-  <link rel="stylesheet" href="css/charts.css?v=174" />
-  <link rel="stylesheet" href="css/feedback-print.css?v=174" media="all" />
+  <link rel="stylesheet" href="css/base.css?v=175" />
+  <link rel="stylesheet" href="css/layout.css?v=175" />
+  <link rel="stylesheet" href="css/components.css?v=175" />
+  <link rel="stylesheet" href="css/charts.css?v=175" />
+  <link rel="stylesheet" href="css/feedback-print.css?v=175" media="all" />
   <!-- SheetJS & html2canvas are loaded lazily on-demand (and cached by sw.js) so offline boot produces zero CDN errors -->
   <script>
     if (window.location.hash && window.location.hash.indexOf("ipad=") !== -1) {
@@ -313,7 +313,8 @@
           </div>
 
         </div>
-        <div class="flex-end mt-16">
+        <div class="flex-end mt-16" style="gap:8px;flex-wrap:wrap;">
+          <button type="button" id="exportSingleUserJsonBtn" class="btn btn-secondary btn-sm hidden" style="margin-right:auto;" title="Download kun denne udøvers profil og tests (inkl. alle rådata) som JSON-fil">⬇️ Eksportér udøver (JSON)</button>
           <button type="button" id="cancelUserFormBtn" class="btn btn-ghost btn-sm">Annuller</button>
           <button type="button" id="saveUserFormBtn" class="btn btn-primary btn-sm">Gem udøver</button>
         </div>
@@ -509,7 +510,7 @@
         <div>
           <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
             <h2 id="cloudSettingsTitle" style="margin:0;">⚙️ Generelle indstillinger</h2>
-            <span id="appBuildVersionBadge" class="badge badge-neutral mono" title="Aktuel indlæst app-version på denne skærm">v174</span>
+            <span id="appBuildVersionBadge" class="badge badge-neutral mono" title="Aktuel indlæst app-version på denne skærm">v175</span>
           </div>
           <div id="cloudModalStatusBanner" class="help-text mt-4">Branding, rapport-logo &amp; Firebase Cloud</div>
         </div>
@@ -530,6 +531,7 @@
       <!-- TAB: BACKUP & DATA -->
       <div id="settingsTabBackup" class="modal-body hidden">
         <div id="idbStorageStatsBadge" class="cloud-status-pill st-online mb-8" style="margin-top:0;">🟢 Primært lager: IndexedDB (høj kapacitet til rådata)</div>
+        <div id="localBackupReminderBox" class="lac-baseline-notice mb-12 hidden"></div>
         <p class="help-text">
           Alle udøvere, tests og fulde rådata gemmes automatisk i <code>IndexedDB</code> uden 5 MB-loft (og synkroniseres til Firebase Cloud hvis slået til). Eksportér en JSON-fil for at tage backup eller flytte data mellem computere.
         </p>
@@ -717,6 +719,11 @@
           </div>
         </div>
 
+        <div id="cloudDefaultWsWarningBox" class="lac-baseline-notice warn mb-12 hidden">
+          <strong>⚠️ Standard Workspace-ID (<code>vo2-testcenter-default</code>) er aktivt uden Google-login:</strong><br/>
+          Hvis andre får adgang til jeres Firebase-projektkonfiguration (f.eks. via en delt iPad-QR-kode), kan standardnavnet gættes. Du behøver ikke skifte det nu — <strong>bemærk ved evt. senere skift:</strong> Et nyt Workspace-ID åbner et nyt, tomt rum i skyen. Download derfor altid en lokal JSON-backup under <em>Backup &amp; Data</em> før du ændrer ID, og klik <em>🔄 Synkronisér nu</em> bagefter.
+        </div>
+
         <div id="cloudAuthBox" class="hidden" style="background:#f8fafc;border:1px solid var(--border-color);border-radius:8px;padding:10px 12px;margin-bottom:12px;">
           <div class="flex-between mb-8" style="gap:8px;flex-wrap:wrap;">
             <div>
@@ -782,6 +789,6 @@
     </div>
   </div>
 
-  <script type="module" src="js/app.js?v=174"></script>
+  <script type="module" src="js/app.js?v=175"></script>
 </body>
 </html>

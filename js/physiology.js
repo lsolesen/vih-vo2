@@ -849,6 +849,13 @@ function evaluateThresholdSanityCheck({
 
 const _analyzeTestCache = new WeakMap();
 
+function _srmPackSig(pack) {
+  if (!pack || typeof pack !== "object") return "0";
+  if (Array.isArray(pack)) return `arr:${pack.length}`;
+  const enc = Array.isArray(pack.rowsEncoded) ? pack.rowsEncoded : (Array.isArray(pack.tuples) ? pack.tuples : []);
+  return `${pack.fileName || ""}:${pack.origCount || 0}:${pack.dt || ""}:${enc.length}:${enc[0] || ""}:${enc[enc.length - 1] || ""}`;
+}
+
 function _buildAnalyzeTestFingerprint(test, prof) {
   const sm = test.sessionMetrics || {};
   const m1 = test.manualLt1 || {};
@@ -861,21 +868,21 @@ function _buildAnalyzeTestFingerprint(test, prof) {
   let stSig = String(steps.length);
   for (let i = 0; i < steps.length; i++) {
     const s = steps[i];
-    stSig += `|${s.intensity ?? ""},${s.lactate ?? ""},${s.hr ?? ""},${s.inclineOrWkg ?? ""},${s.fromRow ?? ""},${s.toRow ?? ""},${s.vo2Lmin ?? ""},${s.vco2Lmin ?? ""},${s.veLmin ?? ""},${s.rq ?? ""},${s.rf ?? ""}`;
+    stSig += `|${s.intensity ?? ""},${s.lactate ?? ""},${s.hr ?? ""},${s.inclineOrWkg ?? ""},${s.cadence ?? ""},${s.isIncomplete ?? ""},${s.rqManual ? 1 : 0},${s.fromRow ?? ""},${s.toRow ?? ""},${s.vo2Lmin ?? ""},${s.vco2Lmin ?? ""},${s.veLmin ?? ""},${s.rq ?? ""},${s.rf ?? ""}`;
   }
   const mpSteps = mp && Array.isArray(mp.steps) ? mp.steps : null;
-  let mpSig = mp ? `${mp.fileMode || ""}|${mp.fromRow ?? ""}|${mp.toRow ?? ""}|${mp.innocor?.series?.length || 0}` : "";
+  let mpSig = mp ? `${mp.fileMode || ""}|${mp.allOutWatt ?? ""}|${mp.fromRow ?? ""}|${mp.toRow ?? ""}|${mp.innocor?.series?.length || 0}|${_srmPackSig(mp.srmRaw)}` : "";
   if (mpSteps && mpSteps.length) {
     mpSig += `|${mpSteps.length}`;
     for (let i = 0; i < mpSteps.length; i++) {
       const s = mpSteps[i];
-      mpSig += `:${s.intensity ?? ""},${s.lactate ?? ""},${s.hr ?? ""},${s.fromRow ?? ""},${s.toRow ?? ""},${s.vo2Lmin ?? ""}`;
+      mpSig += `:${s.intensity ?? ""},${s.lactate ?? ""},${s.hr ?? ""},${s.inclineOrWkg ?? ""},${s.cadence ?? ""},${s.isIncomplete ?? ""},${s.fromRow ?? ""},${s.toRow ?? ""},${s.vo2Lmin ?? ""},${s.vco2Lmin ?? ""},${s.veLmin ?? ""},${s.rq ?? ""},${s.rf ?? ""}`;
     }
   }
   const pp = Array.isArray(test.peakPowerAttempts) ? test.peakPowerAttempts : null;
   let ppSig = pp ? String(pp.length) : "0";
   if (pp && pp.length) {
-    for (let i = 0; i < pp.length; i++) ppSig += `,${pp[i]?.maxWatt ?? ""}/${pp[i]?.avgWatt ?? ""}`;
+    for (let i = 0; i < pp.length; i++) ppSig += `,${pp[i]?.maxWatt ?? ""}/${pp[i]?.avgWatt ?? ""}/${pp[i]?.durationSec ?? ""}`;
   }
   const sFirst = sArr && sArr.length ? `${sArr[0]?.seqRow ?? ""}:${sArr[0]?.vo2Lmin ?? ""}` : "";
   const sLast = sArr && sArr.length ? `${sArr[sArr.length - 1]?.seqRow ?? ""}:${sArr[sArr.length - 1]?.vo2Lmin ?? ""}` : "";
@@ -901,8 +908,9 @@ function _buildAnalyzeTestFingerprint(test, prof) {
     m1.enabled ? 1 : 0, m1.intensity ?? "", m1.lactate ?? "", m1.hr ?? "",
     m2.enabled ? 1 : 0, m2.intensity ?? "", m2.lactate ?? "", m2.hr ?? "",
     mx.intensity ?? "", mx.lactate ?? "", mx.hr ?? "", mx.fromRow ?? "", mx.toRow ?? "", mx.vo2Lmin ?? "", mx.vco2Lmin ?? "", mx.veLmin ?? "", mx.rq ?? "",
+    mx.lactateCleared ? 1 : 0, mx.intensityCleared ? 1 : 0, mx.hrCleared ? 1 : 0, mx.vo2Cleared ? 1 : 0, mx.vco2Cleared ? 1 : 0,
     sArr ? sArr.length : 0, inn?.importedAt || "", sFirst, sLast,
-    test.srmRaw?.length || 0, test.srmPeakRaw?.length || 0,
+    _srmPackSig(test.srmRaw), _srmPackSig(test.srmPeakRaw),
     stSig, mpSig, ppSig
   ].join(";");
 }

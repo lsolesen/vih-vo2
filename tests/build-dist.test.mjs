@@ -18,7 +18,7 @@ test("Projektstruktur og PWA/GitHub Pages-filer er på plads", () => {
     assert.equal(fs.existsSync(path.join(root, rel)), true, `Mangler påkrævet fil: ${rel}`);
   }
   const swTxt = fs.readFileSync(path.join(root, "sw.js"), "utf8");
-  assert.ok(swTxt.includes('const APP_VERSION = "v174";'));
+  assert.ok(swTxt.includes('const APP_VERSION = "v175";'));
 });
 
 test("Hvis dist/ findes efter vite build, indeholder den manifest, sw.js og assets", () => {

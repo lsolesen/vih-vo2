@@ -6,8 +6,8 @@ import { parseInnocorCsv, autoDetectStepIntervals } from "../js/innocor-parser.j
 import { parseSrmText, packCompactSrmRaw, unpackSrmRawRows } from "../js/srm-parser.js";
 import { APP_VERSION } from "../js/version.js";
 
-test("Central version er defineret og følger v174", () => {
-  assert.equal(APP_VERSION, "v174");
+test("Central version er defineret og følger v175", () => {
+  assert.equal(APP_VERSION, "v175");
 });
 
 test("Grundlæggende hjælpere: danske kommatal, pace og teoretisk maxpuls", () => {
@@ -193,4 +193,37 @@ test("Nested tags understøtter / som standard samt :, :: og > og matcher over- 
   ]);
   const viesOpt = opts.find((o) => o.value === "VIES Atletik");
   assert.ok(viesOpt && viesOpt.count === 2);
+});
+
+test("Sæson-årstal med skråstreg (19/20, 24/25, 2025/26) bevares intakte i nested tags", () => {
+  assert.deepEqual(splitTagHierarchy("VIES Atletik/Atletik 19/20"), ["VIES Atletik", "Atletik 19/20"]);
+  assert.deepEqual(splitTagHierarchy("Atletik 24/25"), ["Atletik 24/25"]);
+  assert.deepEqual(splitTagHierarchy("VIH Løbepakken: Løb 2025/2026"), ["VIH Løbepakken", "Løb 2025/2026"]);
+  assert.equal(normalizeTagPath("VIES Atletik > Atletik 19/20"), "VIES Atletik/Atletik 19/20");
+  assert.equal(tagMatchesFilter(["VIES Atletik/Atletik 19/20"], "VIES Atletik"), true);
+});
+
+test("analyzeTest-cache opfanger ændringer i maxPhase.allOutWatt og pakkede SRM-objekter", () => {
+  const prof = { name: "Rytter", dob: "2003-04-10", sex: "Mand" };
+  const cycComb = {
+    id: "t_cache_srm",
+    modality: "cycling",
+    protocolType: "combined_submax_max",
+    templateKey: "cycle_combined",
+    isMaxTest: true,
+    date: "2026-03-18",
+    sessionMetrics: { weightKg: 75, measuredMaxHr: 195 },
+    maxData: { vo2Lmin: 4.8, vco2Lmin: 5.3, veLmin: 165, rq: 1.10, hr: 195 },
+    maxPhase: { fileMode: "single_file", allOutWatt: 360, steps: [] },
+    steps: [
+      { id: "s1", name: "Trin 1", intensity: 200, lactate: 1.4, hr: 145, vo2Lmin: 2.8, vco2Lmin: 2.4, rq: 0.86 },
+      { id: "s2", name: "Trin 2", intensity: 240, lactate: 2.2, hr: 160, vo2Lmin: 3.3, vco2Lmin: 2.95, rq: 0.89 },
+      { id: "s3", name: "Trin 3", intensity: 280, lactate: 4.1, hr: 175, vo2Lmin: 3.8, vco2Lmin: 3.55, rq: 0.93 }
+    ]
+  };
+  const r1 = analyzeTest(cycComb, prof);
+  assert.equal(r1.allOut5MinWatt, 360);
+  cycComb.maxPhase.allOutWatt = 385;
+  const r2 = analyzeTest(cycComb, prof);
+  assert.equal(r2.allOut5MinWatt, 385);
 });

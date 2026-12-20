@@ -952,3 +952,30 @@
     margin-top: 4px !important;
   }
 }
+
+/* === v175: Batch print A4 feedback sheets from Tværanalyse === */
+#batchPrintContainer {
+  display: none;
+}
+@media print {
+  body.is-batch-printing .app-shell,
+  body.is-batch-printing .modal-backdrop {
+    display: none !important;
+  }
+  body.is-batch-printing #batchPrintContainer {
+    display: block !important;
+    width: 100% !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+  body.is-batch-printing #batchPrintContainer .batch-print-page {
+    break-after: page;
+    page-break-after: always;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+  body.is-batch-printing #batchPrintContainer .batch-print-page:last-child {
+    break-after: auto;
+    page-break-after: auto;
+  }
+}

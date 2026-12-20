@@ -1,6 +1,6 @@
-// sw.js — Sikker PWA Service Worker til VO2 & Laktat Test-Lab (v174)
-const APP_VERSION = "v174";
-const CACHE_NAME = "vo2-test-lab-v174";
+// sw.js — Sikker PWA Service Worker til VO2 & Laktat Test-Lab (v175)
+const APP_VERSION = "v175";
+const CACHE_NAME = "vo2-test-lab-v175";
 const CDN_CACHE_NAME = "vo2-test-lab-cdn-v1";
 const ALLOWED_CDN_ORIGINS = new Set([
   "https://cdn.sheetjs.com",
@@ -14,31 +14,31 @@ const PRECACHE_ASSETS = [
   "./assets/pwa-icon.svg",
   "./assets/default-logo.svg",
   "./data/sample-tests.json",
-  "./css/base.css?v=174",
-  "./css/layout.css?v=174",
-  "./css/components.css?v=174",
-  "./css/charts.css?v=174",
-  "./css/feedback-print.css?v=174",
-  "./js/anomaly-banner.js?v=174",
-  "./js/app.js?v=174",
-  "./js/charts-svg.js?v=174",
-  "./js/cloud-sync.js?v=174",
-  "./js/focus-guard.js?v=174",
-  "./js/innocor-parser.js?v=174",
-  "./js/ipad-helper.js?v=174",
-  "./js/physiology.js?v=174",
-  "./js/qr-svg.js?v=174",
-  "./js/srm-parser.js?v=174",
-  "./js/storage.js?v=174",
-  "./js/version.js?v=174",
-  "./js/views/analysis-view.js?v=174",
-  "./js/views/compare-view.js?v=174",
-  "./js/views/data-view.js?v=174",
-  "./js/views/lab-analytics-view.js?v=174",
-  "./js/views/overview-report-view.js?v=174",
-  "./js/views/tests-hub-view.js?v=174",
-  "./js/views/users-view.js?v=174",
-  "./js/views/zones-view.js?v=174"
+  "./css/base.css?v=175",
+  "./css/layout.css?v=175",
+  "./css/components.css?v=175",
+  "./css/charts.css?v=175",
+  "./css/feedback-print.css?v=175",
+  "./js/anomaly-banner.js?v=175",
+  "./js/app.js?v=175",
+  "./js/charts-svg.js?v=175",
+  "./js/cloud-sync.js?v=175",
+  "./js/focus-guard.js?v=175",
+  "./js/innocor-parser.js?v=175",
+  "./js/ipad-helper.js?v=175",
+  "./js/physiology.js?v=175",
+  "./js/qr-svg.js?v=175",
+  "./js/srm-parser.js?v=175",
+  "./js/storage.js?v=175",
+  "./js/version.js?v=175",
+  "./js/views/analysis-view.js?v=175",
+  "./js/views/compare-view.js?v=175",
+  "./js/views/data-view.js?v=175",
+  "./js/views/lab-analytics-view.js?v=175",
+  "./js/views/overview-report-view.js?v=175",
+  "./js/views/tests-hub-view.js?v=175",
+  "./js/views/users-view.js?v=175",
+  "./js/views/zones-view.js?v=175"
 ];
 
 self.addEventListener("install", (event) => {

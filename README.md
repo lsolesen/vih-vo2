@@ -1,4 +1,4 @@
-# VO2 & Laktat Test-Lab (v174)
+# VO2 & Laktat Test-Lab (v175)
 
 Webapp i HTML, CSS og Vanilla JS (ES Modules) til VO2max, trappetests, laktattærskler, træningszoner og feedbackark på Vejle Idrætshøjskole.
 

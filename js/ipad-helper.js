@@ -2,10 +2,11 @@
 // Includes: zero-flash boot, compact connection icon, toggleable standalone stopwatch with 30s pre-end warning,
 // default-closed HR column toggle, instant touch Time Quick-Picker, highlighted Submax incline,
 // non-overwriting auto-EndTime, locked Start-Now when filled, and Running Max-Ramp Incline (%) entry mode.
-import { generateQrSvg } from "./qr-svg.js?v=174";
-import { getFirestoreForLiveCapture, getCloudState } from "./cloud-sync.js?v=174";
-import { findRowRangeByEndTime, extractStepAveragesFromInnocor } from "./innocor-parser.js?v=174";
-import { findProtocolMeta, parseAthleteTags, DEFAULT_CATEGORIES, DEFAULT_LAB_SETTINGS } from "./storage.js?v=174";
+import { generateQrSvg } from "./qr-svg.js?v=175";
+import { formatTagDisplayLabel } from "./storage.js?v=175";
+import { getFirestoreForLiveCapture, getCloudState } from "./cloud-sync.js?v=175";
+import { findRowRangeByEndTime, extractStepAveragesFromInnocor } from "./innocor-parser.js?v=175";
+import { findProtocolMeta, parseAthleteTags, DEFAULT_CATEGORIES, DEFAULT_LAB_SETTINGS } from "./storage.js?v=175";
 
 const LIVE_COLLECTION = "vo2_live_captures";
 const IPAD_BACKUPS_KEY = "vo2_ipad_local_backups_v1";
@@ -2704,7 +2705,7 @@ export async function initIpadHelperMode() {
             <label for="ipadUserTagSel">Tag / Gruppe</label>
             <select id="ipadUserTagSel" class="ipad-user-select" ${isLocked ? "disabled" : ""}>
               <option value="" ${!ai.selectedTag ? "selected" : ""}>${allTagOptions.length ? "Vælg tag..." : "Ingen faste tags endnu"}</option>
-              ${allTagOptions.map((g) => `<option value="${esc(g)}" ${ai.selectedTag === g ? "selected" : ""}>🏷️ ${esc(g)}</option>`).join("")}
+              ${allTagOptions.map((g) => `<option value="${esc(g)}" ${ai.selectedTag === g ? "selected" : ""}>🏷️ ${esc(formatTagDisplayLabel(g))}</option>`).join("")}
             </select>
           </div>
 

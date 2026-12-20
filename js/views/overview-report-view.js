@@ -1,9 +1,9 @@
-import { areTestsSameProtocolKind } from "../storage.js?v=174";
+import { areTestsSameProtocolKind } from "../storage.js?v=175";
 // js/views/overview-report-view.js — Tab 4: Clean Overview & Athlete Feedback Report (Photo / PNG / PDF)
-import { analyzeTest, calcTheoreticalMaxHr, speedToPaceMmSs } from "../physiology.js?v=174";
-import { svgLactateAndHrChart, svgFatChoAreaChart, svgHrAndVo2Chart, buildTaylorTrafficLightsHtml, svgHighResMaxGasChart, svgCyclingPowerProfileChart } from "../charts-svg.js?v=174";
-import { buildZonesTablesHtml } from "./zones-view.js?v=174";
-import { buildAnomalyAlertsHtml, bindAnomalyAlertEvents } from "../anomaly-banner.js?v=174";
+import { analyzeTest, calcTheoreticalMaxHr, speedToPaceMmSs } from "../physiology.js?v=175";
+import { svgLactateAndHrChart, svgFatChoAreaChart, svgHrAndVo2Chart, buildTaylorTrafficLightsHtml, svgHighResMaxGasChart, svgCyclingPowerProfileChart } from "../charts-svg.js?v=175";
+import { buildZonesTablesHtml } from "./zones-view.js?v=175";
+import { buildAnomalyAlertsHtml, bindAnomalyAlertEvents } from "../anomaly-banner.js?v=175";
 
 const KOND_NORMS_MALE = [
   { ageGroup: "5-14", minAge: 5, maxAge: 14, cuts: [38, 43, 51, 56] },
@@ -174,14 +174,14 @@ function buildCompareHeaderBarHtml(mainTitle, refTest) {
     </div>`;
 }
 
-export function renderOverviewReportPage({ athlete, test, logoSrc = "", logoFallbackUrl = "", showLogo = true, onSave }) {
-  const container = document.getElementById("overviewContent");
-  if (!container) return;
-  if (!test) {
-    container.innerHTML = `<div class="card"><div class="card-body"><p class="help-text">Ingen aktiv test valgt.</p></div></div>`;
-    return;
-  }
-
+export function buildFeedbackSheetArticleHtml({
+  athlete,
+  test,
+  logoSrc = "",
+  logoFallbackUrl = "",
+  showLogo = true,
+  articleId = "printableFeedbackSheet"
+}) {
   const prof = athlete?.profile || {};
   const analysis = analyzeTest(test, prof);
   const isRunning = test.modality === "running";
@@ -808,48 +808,16 @@ export function renderOverviewReportPage({ athlete, test, logoSrc = "", logoFall
       </div>`;
   })() : "";
 
-  container.innerHTML = `
-    ${buildAnomalyAlertsHtml(test, analysis)}
-    <!-- Toolbar (hidden when printing / saving PDF) -->
-    <div class="card mb-12 no-print">
-      <div class="card-body flex-between">
-        <div>
-          <strong>Feedbackark &amp; Tilbagemelding til udøver</strong>
-          <div class="help-text">Klar til skærmfoto, PNG-download eller A4 PDF-print.</div>
-        </div>
-        <div class="btn-group">
-          <button type="button" id="repDownloadPngBtn" class="btn btn-secondary btn-sm">Download PNG</button>
-          <button type="button" id="repPrintPdfBtn" class="btn btn-primary btn-sm">Gem som PDF / Udskriv</button>
-        </div>
-      </div>
-      ${otherSameModTests.length > 0 ? `
-        <div class="rep-compare-picker-bar" role="group" aria-label="Vælg tests til graf og sammenligningstabel">
-          <span class="help-text" style="font-weight:700;margin-right:2px;">Sammenlign i graf &amp; oversigt:</span>
-          <button type="button" class="rep-cmp-pill is-util ${selectedCompareTests.length === 0 ? "active" : ""}" id="repCmpNoneBtn">Ingen</button>
-          ${otherSameModTests.length > 1 ? `<button type="button" class="rep-cmp-pill is-util" id="repCmpAllBtn">${otherSameModTests.length <= 5 ? `Alle (${otherSameModTests.length})` : "Seneste 5"}</button>` : ""}
-          ${otherSameModTests.map((st) => {
-            const isSel = selectedCompareSet.has(st.id);
-            const shortLbl = st.date ? `${st.date}${st.testNumber ? ` (#${st.testNumber})` : ""}` : (st.label || "Test");
-            return `<button type="button" class="rep-cmp-pill rep-cmp-test-pill ${isSel ? "active" : ""}" data-cid="${esc(st.id)}" title="${esc(st.label || "Test")}${st.date ? ` (${esc(st.date)})` : ""}">${isSel ? "✓ " : "+ "}${esc(shortLbl)}</button>`;
-          }).join("")}
-          ${selectedCompareTests.length >= 2 ? `
-            <span style="margin-left:auto;display:inline-flex;align-items:center;gap:4px;">
-              <span class="help-text" style="font-size:11px;">Δ ift.:</span>
-              <button type="button" class="rep-cmp-pill is-util rep-delta-basis-btn ${deltaBasis === "first" ? "active" : ""}" data-basis="first">Første</button>
-              <button type="button" class="rep-cmp-pill is-util rep-delta-basis-btn ${deltaBasis === "prev" ? "active" : ""}" data-basis="prev">Forrige</button>
-            </span>
-          ` : ""}
-        </div>
-      ` : ""}
-      <div style="padding:10px 16px 12px;">
-        <label class="help-text"><strong>Trænerkommentar på feedbackarket</strong></label>
-        <textarea id="repCoachComment" rows="2" class="text-input mt-4" placeholder="Skriv kommentar og træningsanbefaling til udøveren...">${esc(test.coachFeedback || "")}</textarea>
-      </div>
-    </div>
+  const isMainInteractive = articleId === "printableFeedbackSheet";
+  const articleAttrId = articleId ? `id="${esc(articleId)}"` : "";
+  const headerAttrId = isMainInteractive ? `id="repHeader"` : "";
+  const commentBlockAttrId = isMainInteractive ? `id="repCommentBlock"` : "";
+  const commentBoxAttrId = isMainInteractive ? `id="repRenderedComment"` : "";
+  const logoImgAttrId = isMainInteractive ? `id="repBrandLogoImg"` : "";
 
-    <!-- Printable / Photo-ready Report Sheet -->
-    <article id="printableFeedbackSheet" class="report-sheet ${isCombined ? "is-combined-report" : ""}">
-      <header id="repHeader" class="rep-top ${String(test.coachFeedback || "").trim() ? "" : "no-comment"}" style="${!showLogo || !logoSrc ? "grid-template-columns: 1fr;" : ""}">
+  const articleHtml = `
+    <article ${articleAttrId} class="report-sheet ${isCombined ? "is-combined-report" : ""}">
+      <header ${headerAttrId} class="rep-top ${String(test.coachFeedback || "").trim() ? "" : "no-comment"}" style="${!showLogo || !logoSrc ? "grid-template-columns: 1fr;" : ""}">
         <div>
           <h1 class="rep-main-title">${esc(buildReportMainTitle(test, prof, isRunning))}</h1>
           <div class="rep-meta-pairs">
@@ -858,13 +826,13 @@ export function renderOverviewReportPage({ athlete, test, logoSrc = "", logoFall
             <span><strong>Protokol:</strong></span><span>${analysis.stoppedBeforeMax ? (isCombined ? "Kombineret (Stoppet før max)" : "Submax → Max (Stoppet før max)") : (isCombined ? (isRunning ? "Kombineret (Submax + Max-Rampe)" : "Kombineret (Submax → 5 min All-Out → Peak Power)") : (isPureMax ? "Maksimal Rampetest" : (analysis.isMaxTest ? "Submax → Max" : "Submax trappetest")))}${isRunning && !isPureMax && test.fixedInclinePct ? ` (${test.fixedInclinePct}% submax hældning)` : ""}</span>
           </div>
         </div>
-        <div id="repCommentBlock" class="${String(test.coachFeedback || "").trim() ? "" : "hidden"}">
+        <div ${commentBlockAttrId} class="${String(test.coachFeedback || "").trim() ? "" : "hidden"}">
           <div class="help-text" style="font-weight:700;margin-bottom:3px;">Kommentar &amp; Fokus:</div>
-          <div id="repRenderedComment" class="rep-comment-box">${String(test.coachFeedback || "").trim() ? esc(test.coachFeedback).replaceAll("\n", "<br/>") : ""}</div>
+          <div ${commentBoxAttrId} class="rep-comment-box">${String(test.coachFeedback || "").trim() ? esc(test.coachFeedback).replaceAll("\n", "<br/>") : ""}</div>
         </div>
         ${showLogo && logoSrc ? `
           <div class="rep-logo-box">
-            <img id="repBrandLogoImg" src="${esc(logoSrc)}" data-fallback="${esc(logoFallbackUrl)}" alt="Logo" class="rep-brand-logo" />
+            <img ${logoImgAttrId} src="${esc(logoSrc)}" data-fallback="${esc(logoFallbackUrl)}" alt="Logo" class="rep-brand-logo" />
           </div>
         ` : ""}
       </header>
@@ -1016,7 +984,80 @@ export function renderOverviewReportPage({ athlete, test, logoSrc = "", logoFall
 
       <!-- Variant B: Full-width multi-test progression table at the very bottom -->
       ${progressionTableHtml}
-    </article>
+    </article>`;
+
+  return {
+    articleHtml,
+    prof,
+    analysis,
+    otherSameModTests,
+    validOtherIds,
+    selectedCompareTests,
+    selectedCompareSet,
+    deltaBasis
+  };
+}
+
+export function renderOverviewReportPage({ athlete, test, logoSrc = "", logoFallbackUrl = "", showLogo = true, onSave }) {
+  const container = document.getElementById("overviewContent");
+  if (!container) return;
+  if (!test) {
+    container.innerHTML = `<div class="card"><div class="card-body"><p class="help-text">Ingen aktiv test valgt.</p></div></div>`;
+    return;
+  }
+
+  const {
+    articleHtml,
+    prof,
+    analysis,
+    otherSameModTests,
+    validOtherIds,
+    selectedCompareTests,
+    selectedCompareSet,
+    deltaBasis
+  } = buildFeedbackSheetArticleHtml({ athlete, test, logoSrc, logoFallbackUrl, showLogo, articleId: "printableFeedbackSheet" });
+
+  container.innerHTML = `
+    ${buildAnomalyAlertsHtml(test, analysis)}
+    <!-- Toolbar (hidden when printing / saving PDF) -->
+    <div class="card mb-12 no-print">
+      <div class="card-body flex-between">
+        <div>
+          <strong>Feedbackark &amp; Tilbagemelding til udøver</strong>
+          <div class="help-text">Klar til skærmfoto, PNG-download eller A4 PDF-print.</div>
+        </div>
+        <div class="btn-group">
+          <button type="button" id="repDownloadPngBtn" class="btn btn-secondary btn-sm">Download PNG</button>
+          <button type="button" id="repPrintPdfBtn" class="btn btn-primary btn-sm">Gem som PDF / Udskriv</button>
+        </div>
+      </div>
+      ${otherSameModTests.length > 0 ? `
+        <div class="rep-compare-picker-bar" role="group" aria-label="Vælg tests til graf og sammenligningstabel">
+          <span class="help-text" style="font-weight:700;margin-right:2px;">Sammenlign i graf &amp; oversigt:</span>
+          <button type="button" class="rep-cmp-pill is-util ${selectedCompareTests.length === 0 ? "active" : ""}" id="repCmpNoneBtn">Ingen</button>
+          ${otherSameModTests.length > 1 ? `<button type="button" class="rep-cmp-pill is-util" id="repCmpAllBtn">${otherSameModTests.length <= 5 ? `Alle (${otherSameModTests.length})` : "Seneste 5"}</button>` : ""}
+          ${otherSameModTests.map((st) => {
+            const isSel = selectedCompareSet.has(st.id);
+            const shortLbl = st.date ? `${st.date}${st.testNumber ? ` (#${st.testNumber})` : ""}` : (st.label || "Test");
+            return `<button type="button" class="rep-cmp-pill rep-cmp-test-pill ${isSel ? "active" : ""}" data-cid="${esc(st.id)}" title="${esc(st.label || "Test")}${st.date ? ` (${esc(st.date)})` : ""}">${isSel ? "✓ " : "+ "}${esc(shortLbl)}</button>`;
+          }).join("")}
+          ${selectedCompareTests.length >= 2 ? `
+            <span style="margin-left:auto;display:inline-flex;align-items:center;gap:4px;">
+              <span class="help-text" style="font-size:11px;">Δ ift.:</span>
+              <button type="button" class="rep-cmp-pill is-util rep-delta-basis-btn ${deltaBasis === "first" ? "active" : ""}" data-basis="first">Første</button>
+              <button type="button" class="rep-cmp-pill is-util rep-delta-basis-btn ${deltaBasis === "prev" ? "active" : ""}" data-basis="prev">Forrige</button>
+            </span>
+          ` : ""}
+        </div>
+      ` : ""}
+      <div style="padding:10px 16px 12px;">
+        <label class="help-text"><strong>Trænerkommentar på feedbackarket</strong></label>
+        <textarea id="repCoachComment" rows="2" class="text-input mt-4" placeholder="Skriv kommentar og træningsanbefaling til udøveren...">${esc(test.coachFeedback || "")}</textarea>
+      </div>
+    </div>
+
+    <!-- Printable / Photo-ready Report Sheet -->
+    ${articleHtml}
   `;
 
   const logoImgEl = document.getElementById("repBrandLogoImg");
@@ -1173,9 +1214,14 @@ export function renderOverviewReportPage({ athlete, test, logoSrc = "", logoFall
     };
 
     try {
-      // Method 1 (Primary): html2canvas — renders DOM + inline SVG charts pixel-accurately without SVG foreignObject SecurityError!
+      // Method 1 (Primary): html2canvas — warns clearly when offline and library is not cached yet
       let h2c = window.html2canvas;
-      if (typeof h2c !== "function" && (typeof navigator === "undefined" || navigator.onLine !== false)) {
+      if (typeof h2c !== "function") {
+        if (typeof navigator !== "undefined" && navigator.onLine === false) {
+          if (btn) { btn.disabled = false; btn.innerHTML = origBtnHtml; }
+          alert("Download PNG kræver internetforbindelse for at hente billedbiblioteket. Tilslut internet, eller brug 'Gem som PDF / Udskriv', som fungerer offline.");
+          return;
+        }
         try {
           await new Promise((resolve, reject) => {
             const sc = document.createElement("script");
@@ -1185,7 +1231,11 @@ export function renderOverviewReportPage({ athlete, test, logoSrc = "", logoFall
             document.head.appendChild(sc);
           });
           h2c = window.html2canvas;
-        } catch {}
+        } catch {
+          if (btn) { btn.disabled = false; btn.innerHTML = origBtnHtml; }
+          alert("Download PNG kræver internetforbindelse (kunne ikke hente billedbiblioteket). Brug 'Gem som PDF / Udskriv' i stedet.");
+          return;
+        }
       }
 
       if (typeof h2c === "function") {

@@ -602,6 +602,14 @@ export async function parseInnocorFile(file) {
   if (isExcel) {
     const buf = await file.arrayBuffer();
     if (typeof window !== "undefined" && !window.XLSX && typeof document !== "undefined") {
+      if (typeof navigator !== "undefined" && navigator.onLine === false) {
+        const txtOffline = new TextDecoder("utf-8").decode(buf);
+        const parsedOffline = parseInnocorCsv(txtOffline, name);
+        if (parsedOffline.seriesLength > 0) return parsedOffline;
+        throw new Error(
+          "Excel-import (.xlsx / .xls) kræver internetforbindelse for at hente Excel-læseren. Tilslut internet, eller brug CSV / 'Indsæt rådata (Ctrl+V)', som fungerer offline."
+        );
+      }
       try {
         await new Promise((resolve, reject) => {
           const sc = document.createElement("script");
@@ -644,7 +652,7 @@ export async function parseInnocorFile(file) {
       const parsed = parseInnocorCsv(txt, name);
       if (parsed.seriesLength > 0) return parsed;
       throw new Error(
-        "Excel-import (.xlsx/.xls) kræver internetforbindelse første gang for at hente Excel-læseren. CSV/TXT-filer fra Innocor og SRM virker helt offline."
+        "Excel-import (.xlsx / .xls) kræver internetforbindelse for at hente Excel-læseren. Tilslut internet, eller brug CSV / 'Indsæt rådata (Ctrl+V)', som fungerer offline."
       );
     }
   }

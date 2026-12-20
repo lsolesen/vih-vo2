@@ -1,7 +1,7 @@
 // js/views/compare-view.js — Like-for-Like Protocol Curve Comparison + Bottom Cross-Protocol VO2max & Kondital Section across all Max Tests
-import { analyzeTest, toFiniteNum, speedToPaceMmSs } from "../physiology.js?v=174";
-import { getCanonicalTestKind } from "../storage.js?v=174";
-import { svgCogganProfileCompareChart, svgRiderProfileShiftChart } from "../charts-svg.js?v=174";
+import { analyzeTest, toFiniteNum, speedToPaceMmSs } from "../physiology.js?v=175";
+import { getCanonicalTestKind } from "../storage.js?v=175";
+import { svgCogganProfileCompareChart, svgRiderProfileShiftChart } from "../charts-svg.js?v=175";
 
 const PALETTE = [
   "#0f5c8a", // Primary active test (Deep Ocean Blue)
@@ -374,6 +374,27 @@ export function renderComparePage({ athlete, activeTestId, onOpenTest }) {
               }
               return `<td>${analysis.vo2MaxLmin ? `${analysis.vo2MaxLmin.toFixed(2)} L/min` : "–"}${prevVo2 !== null ? fmtSignedDeltaBadge(analysis.vo2MaxLmin, prevVo2, 2, " L") : ""}</td>`;
             }).join("")}</tr>
+            ${isPureMaxKind ? `
+              <tr><td><strong>Tid til udmattelse</strong></td>${visibleAnalyzed.map(({ test, analysis }, idx) => {
+                const durSec = getPureMaxDurationSec(test, analysis);
+                let prevDur = null;
+                for (let p = idx - 1; p >= 0; p--) {
+                  const pd = getPureMaxDurationSec(visibleAnalyzed[p].test, visibleAnalyzed[p].analysis);
+                  if (typeof pd === "number" && pd > 0) { prevDur = pd; break; }
+                }
+                const mmss = durSec ? `${String(Math.floor(durSec / 60)).padStart(2, "0")}:${String(Math.round(durSec % 60)).padStart(2, "0")}` : "–";
+                const dSec = (durSec && prevDur) ? Math.round(durSec - prevDur) : null;
+                const dBadge = dSec !== null && dSec !== 0
+                  ? ` <span class="badge ${dSec > 0 ? "badge-success" : "badge-warning"}" style="font-size:10.5px;">${dSec > 0 ? "+" : ""}${dSec}s</span>`
+                  : "";
+                return `<td class="mono"><strong>${mmss}</strong>${dBadge}</td>`;
+              }).join("")}</tr>
+              <tr><td><strong>Max puls</strong></td>${visibleAnalyzed.map(({ test, analysis }) => {
+                const hr = analysis.maxHrSource === "Målt maxpuls" ? analysis.maxHr : (test.sessionMetrics?.measuredMaxHr || test.maxData?.hr || null);
+                return `<td class="mono">${hr ? `${Math.round(hr)} bpm` : "–"}</td>`;
+              }).join("")}</tr>
+              <tr><td><strong>Slut-laktat</strong></td>${visibleAnalyzed.map(({ analysis }) => `<td class="mono">${analysis.peakLactate ? `${analysis.peakLactate.toFixed(1)} mmol/L` : "–"}</td>`).join("")}</tr>
+            ` : ""}
             ${!isPureMaxKind ? `
               <tr><td><strong>LT1</strong></td>${visibleAnalyzed.map(({ analysis }, idx) => {
                 const prevA = idx > 0 ? visibleAnalyzed[idx - 1].analysis : null;
@@ -414,6 +435,7 @@ export function renderComparePage({ athlete, activeTestId, onOpenTest }) {
       </div>
     </div>
 
+    ${isPureMaxKind ? buildPureMaxContinuousOverlayCardHtml(visibleAnalyzed) : ""}
     ${bottomMaxComparisonHtml}
     ${riderProfileCompareHtml}
     ${perMetricChartsHtml}
@@ -1453,4 +1475,107 @@ function buildCompareCalibrationReviewCardHtml(visibleAnalyzed, { athlete, isCyc
 
 function esc(s) {
   return String(s || "").replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
+}
+
+
+function getPureMaxDurationSec(test, analysis) {
+  const sArr = Array.isArray(test?.innocor?.series) ? test.innocor.series : [];
+  if (sArr.length >= 3) {
+    let peakIdx = 0;
+    for (let i = 1; i < sArr.length; i++) {
+      if ((Number(sArr[i].vo2Lmin) || 0) >= (Number(sArr[peakIdx].vo2Lmin) || 0)) peakIdx = i;
+    }
+    let endIdx = peakIdx;
+    const peakV = Number(sArr[peakIdx]?.vo2Lmin) || 0;
+    while (endIdx + 1 < sArr.length && (Number(sArr[endIdx + 1]?.vo2Lmin) || 0) >= peakV * 0.88) {
+      endIdx++;
+    }
+    const sec = Number(sArr[endIdx]?.sec);
+    if (Number.isFinite(sec) && sec > 0) return sec;
+  }
+  const stCount = (analysis?.enrichedSteps || []).filter((s) => !s.isIncomplete).length;
+  return stCount > 0 ? stCount * 60 : null;
+}
+
+function buildPureMaxContinuousOverlayCardHtml(analyzedList) {
+  const withSeries = (analyzedList || []).filter(({ test }) => Array.isArray(test?.innocor?.series) && test.innocor.series.length >= 5);
+  if (withSeries.length < 2) return "";
+
+  const w = 1020, h = 320;
+  const padL = 54, padR = 58, padT = 26, padB = 40;
+  const pw = w - padL - padR, ph = h - padT - padB;
+
+  const seriesData = withSeries.map((item) => {
+    const raw = item.test.innocor.series.filter((pt) => Number.isFinite(Number(pt.sec)) && typeof pt.vo2Lmin === "number" && pt.vo2Lmin > 0.2);
+    const durSec = getPureMaxDurationSec(item.test, item.analysis) || (raw[raw.length - 1]?.sec ?? 60);
+    // Clip post-exhaustion washout tail (> durSec + 20s) so exhaustion cutoff is crisp
+    const activePts = raw.filter((pt) => Number(pt.sec) <= durSec + 20);
+    return { ...item, pts: activePts.length >= 3 ? activePts : raw, durSec };
+  });
+
+  const maxSec = Math.max(120, ...seriesData.flatMap((d) => d.pts.map((p) => Number(p.sec) || 0)));
+  const allVo2 = seriesData.flatMap((d) => d.pts.map((p) => Number(p.vo2Lmin) || 0));
+  const maxVo2 = Math.ceil(Math.max(3.5, ...allVo2) * 1.1 * 2) / 2;
+  const allHr = seriesData.flatMap((d) => d.pts.map((p) => Number(p.hr) || 0).filter((v) => v > 50));
+  const minHr = allHr.length ? Math.floor(Math.max(70, Math.min(...allHr) - 10) / 10) * 10 : 100;
+  const maxHr = allHr.length ? Math.ceil((Math.max(...allHr) + 6) / 5) * 5 : 205;
+  const spanHr = Math.max(25, maxHr - minHr);
+
+  const xSec = (s) => padL + (Math.max(0, s) / maxSec) * pw;
+  const yVo2 = (v) => padT + ph - (v / maxVo2) * ph;
+  const yHr = (hr) => padT + ph - ((hr - minHr) / spanHr) * ph;
+
+  const grid = [0, 0.25, 0.5, 0.75, 1].map((f) => {
+    const yy = padT + ph - f * ph;
+    return `
+      <line x1="${padL}" y1="${yy.toFixed(1)}" x2="${w - padR}" y2="${yy.toFixed(1)}" stroke="#e2e8f0" />
+      <text x="${padL - 7}" y="${(yy + 3.5).toFixed(1)}" text-anchor="end" font-size="9.5" font-weight="600" fill="#0f5c8a">${(f * maxVo2).toFixed(1)} L</text>
+      ${allHr.length ? `<text x="${w - padR + 7}" y="${(yy + 3.5).toFixed(1)}" text-anchor="start" font-size="9.5" font-weight="600" fill="#64748b">${Math.round(minHr + f * spanHr)} bpm</text>` : ""}
+    `;
+  }).join("");
+
+  const xTicks = [];
+  const stepSec = maxSec > 720 ? 120 : 60;
+  for (let s = 0; s <= maxSec; s += stepSec) {
+    const xx = xSec(s);
+    const lbl = `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
+    xTicks.push(`
+      <line x1="${xx.toFixed(1)}" y1="${padT + ph}" x2="${xx.toFixed(1)}" y2="${padT + ph + 4}" stroke="#64748b" />
+      <text x="${xx.toFixed(1)}" y="${h - 15}" text-anchor="middle" font-size="9.5" font-weight="600" fill="#334155">${lbl}</text>
+    `);
+  }
+
+  const curvesSvg = seriesData.map(({ test, color, pts, durSec }) => {
+    const vo2Poly = pts.map((p) => `${xSec(p.sec).toFixed(1)},${yVo2(p.vo2Lmin).toFixed(1)}`).join(" ");
+    const hrPts = pts.filter((p) => Number(p.hr) > 50);
+    const hrPoly = hrPts.length >= 3 ? hrPts.map((p) => `${xSec(p.sec).toFixed(1)},${yHr(p.hr).toFixed(1)}`).join(" ") : "";
+    const peakPt = pts.reduce((best, p) => (p.vo2Lmin > (best?.vo2Lmin || 0) ? p : best), pts[0]);
+    const mmss = `${String(Math.floor(durSec / 60)).padStart(2, "0")}:${String(Math.round(durSec % 60)).padStart(2, "0")}`;
+    return `
+      ${hrPoly ? `<polyline fill="none" stroke="${color}" stroke-width="1.6" stroke-opacity="0.55" stroke-dasharray="4 3" points="${hrPoly}" />` : ""}
+      <polyline fill="none" stroke="${color}" stroke-width="2.5" points="${vo2Poly}" />
+      ${peakPt ? `<circle cx="${xSec(peakPt.sec).toFixed(1)}" cy="${yVo2(peakPt.vo2Lmin).toFixed(1)}" r="4.2" fill="${color}" stroke="#fff" stroke-width="1.3" />` : ""}
+      <line x1="${xSec(durSec).toFixed(1)}" y1="${padT}" x2="${xSec(durSec).toFixed(1)}" y2="${padT + ph}" stroke="${color}" stroke-width="1.2" stroke-opacity="0.4" stroke-dasharray="2 3" />
+      <text x="${xSec(durSec).toFixed(1)}" y="${padT + 11}" text-anchor="middle" font-size="8.8" font-weight="800" fill="${color}">${esc(test.date || test.label || "")} (${mmss})</text>
+    `;
+  }).join("");
+
+  return `
+    <div class="card mt-16">
+      <div class="card-header">
+        <div>
+          <h2>10-sekunders opbygnings-overlay (Start vs. Slut over testtid)</h2>
+          <span class="help-text">Fuldt optrukket = <strong>VO2 (L/min)</strong> · Stiplet = <strong>Puls (bpm)</strong> · Lodret markør = <strong>Tid til udmattelse</strong></span>
+        </div>
+      </div>
+      <div class="card-body">
+        <svg viewBox="0 0 ${w} ${h}" class="svg-chart" role="img" aria-label="10-sekunders VO2 og puls sammenligning over testtid">
+          ${grid}
+          <line x1="${padL}" y1="${padT + ph}" x2="${w - padR}" y2="${padT + ph}" stroke="#64748b" />
+          ${curvesSvg}
+          ${xTicks.join("")}
+          <text x="${padL + pw / 2}" y="${h - 2}" text-anchor="middle" font-size="9.5" font-weight="600" fill="#475569">Testtid (mm:ss)</text>
+        </svg>
+      </div>
+    </div>`;
 }
